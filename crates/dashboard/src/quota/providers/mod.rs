@@ -6,3 +6,8 @@
 //! themselves.
 
 pub mod claude;
+// T03: shared opencode credential read (db + `auth.json`) plus
+// `OpenCodeGoProvider` — `providers::opencode::credentials` is also
+// imported by T04's `providers::codex::CodexProvider`, which reads the
+// same two files for its own OpenAI accounts.
+pub mod opencode;
