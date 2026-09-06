@@ -418,9 +418,8 @@ const WEEKLY_PERIOD_SECONDS: i64 = 604_800;
 /// label even though a real one has one (see `display_name`'s own doc
 /// comment for why).
 ///
-/// T06 update: rebuilt on `AccountQuota` (T01's provider-agnostic shape)
-/// instead of the old `ProviderQuota`'s named `session`/`weekly` fields —
-/// each account's `windows` map carries both `WindowKind::Session` and
+/// T06 update: rebuilt on `AccountQuota` (T01's provider-agnostic shape),
+/// with each account's `windows` map carrying both `WindowKind::Session` and
 /// `WindowKind::Weekly` entries so the fixture renders correctly in either
 /// toggle mode, not just the session-mode default.
 pub fn quota_band_design_center(now: Timestamp) -> Vec<AccountQuota> {

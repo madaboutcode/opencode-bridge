@@ -145,9 +145,8 @@ pub enum RowState {
 }
 
 /// The provider-agnostic type the render layer consumes — `Vec<AccountQuota>`
-/// per §3. Replaces the old `ProviderQuota`'s two named `session`/`weekly`
-/// fields with a window map keyed by `WindowKind`, so a provider returning
-/// a window it didn't before needs no renderer change.
+/// per §3. Its window map is keyed by `WindowKind`, so a provider returning a
+/// window it didn't before needs no renderer change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountQuota {
     pub account: Account,

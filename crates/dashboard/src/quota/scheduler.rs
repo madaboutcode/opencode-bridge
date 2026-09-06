@@ -177,10 +177,7 @@ impl AccountFetchState {
             RowState::Active => match self.last_attempt_at.or(self.last_success_at) {
                 Some(t) => t + POLL_INTERVAL,
                 // Never attempted: a brand-new account's first fetch runs
-                // immediately rather than waiting a full POLL_INTERVAL,
-                // same precedent as this crate's existing OpenQuota poller
-                // (`quota/mod.rs::spawn_poller`)'s "first read happens
-                // immediately" rule.
+                // immediately rather than waiting a full POLL_INTERVAL.
                 None => DateTime::<Utc>::MIN_UTC,
             },
             RowState::EntitlementMissing { .. } => {

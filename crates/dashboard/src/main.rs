@@ -78,17 +78,9 @@ fn main() -> ExitCode {
         );
     }
 
-    // Quota band (`tasks/2026-09-06-dashboard-quota-band.design.md`): starts
-    // next to the adapters, not inside `shell::run`, so a missing/unreadable
-    // OpenQuota cache is just "no rows published" rather than something the
-    // event loop has to know how to start. `default_db_path` returning
-    // `None` (no `$HOME`, no override) means there's nothing to poll at
-    // all — the band stays permanently hidden in that case, same as a file
-    // that never appears.
-    let quota_rx = dashboard::quota::default_db_path().map(|db| {
-        let _entered = rt.enter();
-        dashboard::quota::spawn_poller(db, std::time::Duration::from_secs(30))
-    });
+    // Native quota integration performs one startup discovery pass and then
+    // starts the provider-neutral scheduler before the shell owns the thread.
+    let quota_rx = rt.block_on(dashboard::quota::spawn_native_poller());
 
     let adapter = Box::new(OpencodeAdapter::new(client));
     // `HarnessAdapter::run` spawns its own background tasks via an internal

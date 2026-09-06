@@ -1,6 +1,8 @@
 use super::*;
+use crate::quota::model::{Account, QuotaWindow, RowState, WindowKind};
 use crate::shell::nav::Direction;
 use crate::snapshot::{AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot};
+use chrono::TimeZone;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal as RTerminal;
 use std::path::PathBuf;
@@ -116,6 +118,64 @@ fn window_key_changes_the_footer_on_the_very_next_frame() {
     assert!(
         last_row.contains("window all \u{b7}"),
         "footer row was: {last_row:?}"
+    );
+}
+
+#[test]
+fn native_quota_watch_snapshot_reaches_the_rendered_band() {
+    let now = Timestamp::from_epoch_millis(0);
+    let mut windows = HashMap::new();
+    windows.insert(
+        WindowKind::Session,
+        QuotaWindow {
+            used_percent: 42.0,
+            resets_at: Some(
+                chrono::Utc
+                    .timestamp_millis_opt(3_780_000)
+                    .single()
+                    .unwrap(),
+            ),
+            period_seconds: 18_000,
+        },
+    );
+    let quota = AccountQuota {
+        account: Account {
+            provider_id: "claude",
+            account_key: "fixture-account".to_string(),
+            label: None,
+        },
+        windows,
+        state: RowState::Active,
+        last_success_at: Some(chrono::Utc.timestamp_millis_opt(0).single().unwrap()),
+    };
+    let (sender, rx) = watch::channel(Vec::new());
+    sender.send(vec![quota]).unwrap();
+
+    let mut app = App::new();
+    app.set_quota_rx(rx);
+    let mut term = RTerminal::new(TestBackend::new(150, 24)).unwrap();
+    term.draw(|f| app.render(f, now)).unwrap();
+
+    let buffer = term.backend().buffer();
+    let rendered: String = (0..24)
+        .map(|y| {
+            (0..150)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("claude"),
+        "quota account label is missing: {rendered}"
+    );
+    assert!(
+        rendered.contains("42%"),
+        "quota percentage is missing: {rendered}"
+    );
+    assert!(
+        rendered.contains("5h"),
+        "session quota label is missing: {rendered}"
     );
 }
 

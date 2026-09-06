@@ -13,11 +13,9 @@
 //! `snapshot`'s and `naming`'s public types. `shell` (T12) is the main
 //! event loop, terminal lifecycle, and keyboard-interaction layer — it
 //! wires the above together via their public interfaces only; `main.rs`
-//! is a thin binary entry point on top of `shell::run`. `quota` reads
-//! OpenQuota's own SQLite cache read-only for the quota band
-//! (`tasks/2026-09-06-dashboard-quota-band.design.md`) — harness-agnostic
-//! and physically separate from `claude`/`opencode` since it never talks
-//! to either harness directly.
+//! is a thin binary entry point on top of `shell::run`. `quota` owns the
+//! native provider registry and scheduler-backed quota snapshots —
+//! harness-agnostic and physically separate from `claude`/`opencode`.
 
 pub mod adapter;
 pub mod claude;

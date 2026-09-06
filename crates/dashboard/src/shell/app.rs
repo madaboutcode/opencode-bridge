@@ -26,7 +26,6 @@ use crate::adapter::SessionEvent;
 use crate::mosaic;
 use crate::mosaic::QuotaWindowMode;
 use crate::quota::model::AccountQuota;
-use crate::quota::ProviderQuota;
 use crate::snapshot::{SessionId, SessionSnapshot, Timestamp};
 
 use super::activity::{ActivityLog, BUCKETS};
@@ -57,29 +56,9 @@ pub struct App {
     /// Per-session rolling change counts feeding the tile sparkline
     /// (`tasks/2026-09-06-dashboard-activity-sparkline.design.md`).
     activity: ActivityLog,
-    /// Quota band data source (`tasks/2026-09-06-dashboard-quota-band.
-    /// design.md` §1/§2). `None` until [`App::set_quota_rx`] is called
-    /// (no OpenQuota cache path was available) or until the poller's first
-    /// read completes.
-    ///
-    /// **Transitional (native-quota T06):** `render` below no longer reads
-    /// this field. `mosaic::draw`'s `quotas` parameter switched from the
-    /// old `ProviderQuota` (this field's own shape, read from OpenQuota's
-    /// SQLite cache) to `AccountQuota` (`quota::model`, T01) per the
-    /// native-quota design's Render layer contract — the two shapes don't
-    /// convert into each other meaningfully (`AccountQuota` carries a real
-    /// `RowState`/`last_success_at` this old poller never produced), so
-    /// this task doesn't invent a lossy bridge between them. The field, the
-    /// poller wiring in `main.rs`, and [`App::set_quota_rx`] all stay in
-    /// place — removing the old `quota`/`store.rs` reader entirely is the
-    /// native-quota run's M2 integration milestone, which also wires a real
-    /// `watch::Receiver<Vec<AccountQuota>>` from the new scheduler (T05) in
-    /// its place. Until that lands, the quota band renders with zero rows
-    /// (a known, honest gap called out in this task's own report, not a
-    /// silent regression) rather than one showing fabricated `RowState`s
-    /// for data that was never actually run through the new state machine.
-    #[allow(dead_code)]
-    quota_rx: Option<watch::Receiver<Option<Vec<ProviderQuota>>>>,
+    /// Latest native scheduler snapshot. `None` keeps unit-test construction
+    /// practical; production wires the receiver through [`run`].
+    quota_rx: Option<watch::Receiver<Vec<AccountQuota>>>,
     /// The quota band's session/weekly toggle (`w`, native-quota T06,
     /// design §6 Render layer contract R10) — one flag for the whole band,
     /// not per-row. Defaults to `Session` (design §1: "a live 5h-session
@@ -109,14 +88,9 @@ impl App {
         }
     }
 
-    /// Wires the quota-band poller's receiver (`crate::quota::spawn_poller`)
-    /// into the app. Called once, from `main.rs`, right after the poller is
-    /// started — a separate setter rather than a `App::new()` parameter so
-    /// `main.rs` can skip the call entirely when `quota::default_db_path()`
-    /// finds no `$HOME`, leaving the band permanently absent instead of
-    /// threading an `Option` through every other `App::new()` call site
-    /// (tests included).
-    pub fn set_quota_rx(&mut self, rx: watch::Receiver<Option<Vec<ProviderQuota>>>) {
+    /// Wires the native scheduler's snapshot receiver into the app. A
+    /// separate setter keeps `App::new()` useful for render-focused tests.
+    pub fn set_quota_rx(&mut self, rx: watch::Receiver<Vec<AccountQuota>>) {
         self.quota_rx = Some(rx);
     }
 
@@ -200,13 +174,15 @@ impl App {
             project_idx: sel.project_idx,
             nick: sel.nick.clone(),
         });
-        // The quota band's latest rows. Transitional (see `quota_rx`'s own
-        // doc comment): always empty until the native-quota run's M2
-        // integration milestone wires a real `Vec<AccountQuota>` source
-        // (T05's scheduler) in place of the old OpenQuota-cache poller,
-        // whose `ProviderQuota` rows no longer match what `mosaic::draw`
-        // consumes.
-        let quotas: Vec<AccountQuota> = Vec::new();
+        // Clone the latest watch snapshot so the render borrow ends before
+        // the mosaic call and the band always reflects scheduler updates.
+        let quotas = self
+            .quota_rx
+            .as_ref()
+            .map(|rx| rx.borrow().clone())
+            // FALLBACK-OK: M2 plan §4 — tests without a wired receiver render
+            // an empty quota band.
+            .unwrap_or_default();
         let report = mosaic::draw(
             f,
             area,
@@ -296,14 +272,12 @@ fn drain(rx: &mut UnboundedReceiver<SessionEvent>) -> Vec<SessionEvent> {
 /// function's own `TerminalGuard` was dropped at the end of its scope).
 pub fn run(
     mut rx: UnboundedReceiver<SessionEvent>,
-    quota_rx: Option<watch::Receiver<Option<Vec<ProviderQuota>>>>,
+    quota_rx: watch::Receiver<Vec<AccountQuota>>,
 ) -> io::Result<()> {
     super::terminal::install_panic_hook();
     let (_guard, mut terminal) = TerminalGuard::enter()?;
     let mut app = App::new();
-    if let Some(quota_rx) = quota_rx {
-        app.set_quota_rx(quota_rx);
-    }
+    app.set_quota_rx(quota_rx);
 
     loop {
         let now = Timestamp::now();

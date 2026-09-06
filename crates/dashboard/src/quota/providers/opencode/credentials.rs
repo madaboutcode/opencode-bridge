@@ -479,10 +479,9 @@ mod tests {
             ("XDG_DATA_HOME", "/xdg/data"),
         ]);
         let resolved = resolve_data_directory(|name| both.get(name).map(ToString::to_string));
-        // `home_directory()` isn't parameterized in this port (matching
-        // this crate's own `quota::default_db_path`'s HOME-only
-        // convention), so this test proves env precedence against the
-        // real `$HOME` rather than an injected one.
+        // `home_directory()` isn't parameterized in this port, so this test
+        // proves env precedence against the real `$HOME` rather than an
+        // injected one.
         let real_home = home_directory();
         assert_eq!(resolved, real_home.join("custom/opencode"));
 
