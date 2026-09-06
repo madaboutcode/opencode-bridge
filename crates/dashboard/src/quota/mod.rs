@@ -15,13 +15,16 @@ mod store;
 
 // Foundation layer for the native-quota port
 // (tasks/2026-09-06-dashboard-native-quota.design.md §6): the `Provider`
-// trait and the provider-agnostic model types it and the (not-yet-built)
-// scheduler/renderer trade in. `store.rs`/the types above are the code
-// these will replace once the scheduler and concrete providers land — not
-// removed yet so the current OpenQuota-cache-reading band keeps working
-// until that cutover.
+// trait and the provider-agnostic model types it and the scheduler trade
+// in. `store.rs`/the types above are the code these will replace once
+// concrete providers land — not removed yet so the current
+// OpenQuota-cache-reading band keeps working until that cutover.
 pub mod model;
 pub mod provider;
+// Per-account fetch/backoff/pause state machine (T05) driving every
+// discovered account's timer — works against `Provider` generically, never
+// a concrete provider type. See `scheduler.rs`'s module doc comment.
+pub mod scheduler;
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]
