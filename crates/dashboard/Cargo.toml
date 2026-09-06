@@ -16,3 +16,10 @@ serde_json = "1"
 # version. First and only TUI dependency in this workspace (R1.1) — belongs
 # only in this crate, never in opencode-client.
 ratatui = "0.28"
+# Quota band (tasks/2026-09-06-dashboard-quota-band.design.md §1) reads
+# OpenQuota's own SQLite cache read-only, never a usage API — `bundled`
+# so the dashboard doesn't need a system libsqlite3 at build/run time.
+rusqlite = { version = "0.31", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
