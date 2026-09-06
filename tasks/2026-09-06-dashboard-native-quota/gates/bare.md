@@ -52,3 +52,19 @@ M2 wires T05's scheduler channel — matches PLAN.md's M2 scope ("registry
 wiring"), not a new gap. Self-recovered from the worktree-base bug (created
 `feature/dashboard-native-quota-t06` off the correct tip itself). Commit
 `6bab657`, merged at `6388660`.
+
+## T04 — CodexProvider
+
+Verdict: pass. `classify_slot` (mapper.rs) matches the duration-not-slot rule
+exactly, verified by reading it directly: recognized duration (18000/604800)
+→ Session/Weekly by name; present-but-unrecognized duration →
+`Other(Duration(seconds))`; slot position used only when the duration field
+is genuinely absent (`None` branch, last in the match). `discover()` filters
+T03's shared credential module to `KIND_OPENAI`, no duplication. No
+serde/sqlite `Display` leak — grepped every `.to_string()` in the new files,
+all are `reqwest::Error`/string literals/test fixtures, none touch a
+`serde_json::Error`/`rusqlite::Error`. Verified independently: `cargo check
+--all-targets`/`clippy -- -D warnings` clean, 479 lib tests after
+integrating onto the full M1 tree. Self-recovered from the worktree-base bug
+(fast-forward merge, no manual copying — the fourth agent to hit and fix
+this correctly). Commit `40d5f16`, merged at `6e7e649`. **M1 complete.**
