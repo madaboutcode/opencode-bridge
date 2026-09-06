@@ -24,6 +24,7 @@ fn render_at(w: u16, h: u16) -> (DrawReport, Terminal<TestBackend>) {
             &mut caches,
             &activity,
             &[],
+            QuotaWindowMode::Session,
         ));
     })
     .expect("draw");
@@ -86,6 +87,7 @@ fn selected_tile_renders_with_the_accent_arrow() {
             &mut caches,
             &activity,
             &[],
+            QuotaWindowMode::Session,
         );
     })
     .expect("draw");

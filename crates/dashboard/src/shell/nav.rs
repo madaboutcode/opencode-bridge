@@ -98,6 +98,7 @@ mod tests {
                 &mut caches,
                 &activity,
                 &[],
+                crate::mosaic::QuotaWindowMode::Session,
             ));
         })
         .expect("draw");

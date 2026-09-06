@@ -23,7 +23,8 @@ const BINDINGS: &[(&str, &str)] = &[
     ("[", "window -= 5m"),
     ("Shift+]", "window += 1m"),
     ("Shift+[", "window -= 1m"),
-    ("w", "reset window to 15m"),
+    ("0", "reset window to 15m"),
+    ("w", "toggle quota band: 5h / weekly"),
     ("a", "show all sessions regardless of age"),
 ];
 
@@ -105,6 +106,7 @@ mod tests {
             "q / Esc",
             "]",
             "[",
+            "0",
             "w",
             "a",
             "Enter",

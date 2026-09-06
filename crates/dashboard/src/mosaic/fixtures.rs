@@ -14,8 +14,10 @@
 //! encapsulation reason to hide it behind a feature flag, and the
 //! `mosaic_dump` example needs it visible as an ordinary crate item.
 
+use chrono::{TimeZone, Utc};
+
 use crate::naming::{LiveSession, NamingClaimMap};
-use crate::quota::{ProviderQuota, QuotaWindow};
+use crate::quota::model::{Account, AccountQuota, QuotaWindow, RowState, WindowKind};
 use crate::snapshot::{
     AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
 };
@@ -415,51 +417,79 @@ const WEEKLY_PERIOD_SECONDS: i64 = 604_800;
 /// widened to fit. Claude has only one account here, so it never shows a
 /// label even though a real one has one (see `display_name`'s own doc
 /// comment for why).
-pub fn quota_band_design_center(now: Timestamp) -> Vec<ProviderQuota> {
+///
+/// T06 update: rebuilt on `AccountQuota` (T01's provider-agnostic shape)
+/// instead of the old `ProviderQuota`'s named `session`/`weekly` fields —
+/// each account's `windows` map carries both `WindowKind::Session` and
+/// `WindowKind::Weekly` entries so the fixture renders correctly in either
+/// toggle mode, not just the session-mode default.
+pub fn quota_band_design_center(now: Timestamp) -> Vec<AccountQuota> {
     let now_ms = now.epoch_millis();
-    let window = |used_percent: f32, in_ms: i64, period_seconds: i64| {
-        Some(QuotaWindow {
-            used_percent,
-            resets_at_ms: Some(now_ms + in_ms),
-            period_seconds: Some(period_seconds),
-        })
+    let at = |in_ms: i64| Utc.timestamp_millis_opt(now_ms + in_ms).single();
+    let windows = |session_pct: f32,
+                    session_in_ms: i64,
+                    weekly_pct: f32,
+                    weekly_in_ms: i64|
+     -> std::collections::HashMap<WindowKind, QuotaWindow> {
+        let mut m = std::collections::HashMap::new();
+        m.insert(
+            WindowKind::Session,
+            QuotaWindow {
+                used_percent: session_pct,
+                resets_at: at(session_in_ms),
+                period_seconds: SESSION_PERIOD_SECONDS as u64,
+            },
+        );
+        m.insert(
+            WindowKind::Weekly,
+            QuotaWindow {
+                used_percent: weekly_pct,
+                resets_at: at(weekly_in_ms),
+                period_seconds: WEEKLY_PERIOD_SECONDS as u64,
+            },
+        );
+        m
     };
     vec![
-        ProviderQuota {
-            provider_id: "claude".to_string(),
-            provider: "claude".to_string(),
-            plan: None,
-            session: window(60.0, 3_780_000, SESSION_PERIOD_SECONDS),
-            weekly: window(27.0, 126_000_000, WEEKLY_PERIOD_SECONDS),
-            refreshed_at_ms: now_ms,
-            label: None,
+        AccountQuota {
+            account: Account {
+                provider_id: "claude",
+                account_key: "claude".to_string(),
+                label: None,
+            },
+            windows: windows(60.0, 3_780_000, 27.0, 126_000_000),
+            state: RowState::Active,
+            last_success_at: Some(Utc.timestamp_millis_opt(now_ms).single().expect("valid ms")),
         },
-        ProviderQuota {
-            provider_id: "codex".to_string(),
-            provider: "codex".to_string(),
-            plan: None,
-            session: window(0.0, 18_000_000, SESSION_PERIOD_SECONDS),
-            weekly: window(17.0, 414_000_000, WEEKLY_PERIOD_SECONDS),
-            refreshed_at_ms: now_ms,
-            label: Some("biztier".to_string()),
+        AccountQuota {
+            account: Account {
+                provider_id: "codex",
+                account_key: "biztier".to_string(),
+                label: Some("biztier".to_string()),
+            },
+            windows: windows(0.0, 18_000_000, 17.0, 414_000_000),
+            state: RowState::Active,
+            last_success_at: Some(Utc.timestamp_millis_opt(now_ms).single().expect("valid ms")),
         },
-        ProviderQuota {
-            provider_id: "opencode".to_string(),
-            provider: "opencode".to_string(),
-            plan: None,
-            session: window(0.0, 17_940_000, SESSION_PERIOD_SECONDS),
-            weekly: window(100.0, 97_200_000, WEEKLY_PERIOD_SECONDS),
-            refreshed_at_ms: now_ms,
-            label: None,
+        AccountQuota {
+            account: Account {
+                provider_id: "opencode-go",
+                account_key: "opencode-go".to_string(),
+                label: None,
+            },
+            windows: windows(0.0, 17_940_000, 100.0, 97_200_000),
+            state: RowState::Active,
+            last_success_at: Some(Utc.timestamp_millis_opt(now_ms).single().expect("valid ms")),
         },
-        ProviderQuota {
-            provider_id: "codex@a53ea916".to_string(),
-            provider: "codex".to_string(),
-            plan: None,
-            session: window(0.0, 18_000_000, SESSION_PERIOD_SECONDS),
-            weekly: window(58.0, 284_400_000, WEEKLY_PERIOD_SECONDS),
-            refreshed_at_ms: now_ms,
-            label: Some("littleluck".to_string()),
+        AccountQuota {
+            account: Account {
+                provider_id: "codex",
+                account_key: "a53ea916".to_string(),
+                label: Some("littleluck".to_string()),
+            },
+            windows: windows(0.0, 18_000_000, 58.0, 284_400_000),
+            state: RowState::Active,
+            last_success_at: Some(Utc.timestamp_millis_opt(now_ms).single().expect("valid ms")),
         },
     ]
 }

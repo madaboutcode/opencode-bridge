@@ -49,8 +49,10 @@ use text::truncate_ellipsis;
 use view::{ProjectView, State};
 
 use crate::naming::NamingClaimMap;
-use crate::quota::ProviderQuota;
+use crate::quota::model::AccountQuota;
 use crate::snapshot::{SessionId, SessionSnapshot, Timestamp};
+
+pub use quota_band::WindowMode as QuotaWindowMode;
 
 /// The sparkline's fixed cell count (design §1/§3's `[u8; 12]` shared with
 /// `shell::activity::BUCKETS`, duplicated here rather than imported so this
@@ -139,7 +141,8 @@ pub fn draw(
     selected: Option<&SelectedTile>,
     caches: &mut RenderCaches,
     activity: &HashMap<SessionId, [ActivityCell; ACTIVITY_BUCKETS]>,
-    quotas: &[ProviderQuota],
+    quotas: &[AccountQuota],
+    quota_mode: QuotaWindowMode,
 ) -> DrawReport {
     let layout_cache = &mut caches.layout;
     f.render_widget(Block::new().style(Style::new().bg(palette::GUTTER)), area);
@@ -204,7 +207,7 @@ pub fn draw(
         let hidden_idle_count: usize = projects.iter().map(|p| p.sessions.len()).sum();
         draw_empty_state(f, body_rect, window_minutes, hidden_idle_count);
         if band_height > 0 {
-            quota_band::draw(f, band_rect, quotas, now);
+            quota_band::draw(f, band_rect, quotas, now, quota_mode);
         }
         draw_header(f, header_rect, &header);
         draw_footer(f, footer_rect, window_label, &header, hidden.len());
@@ -238,7 +241,7 @@ pub fn draw(
     });
 
     if band_height > 0 {
-        quota_band::draw(f, band_rect, quotas, now);
+        quota_band::draw(f, band_rect, quotas, now, quota_mode);
     }
     draw_header(f, header_rect, &header);
     draw_footer(f, footer_rect, window_label, &header, hidden.len());
