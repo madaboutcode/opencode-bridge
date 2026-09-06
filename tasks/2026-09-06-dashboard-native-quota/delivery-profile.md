@@ -1,6 +1,6 @@
 # Delivery Profile — dashboard-native-quota
 
-**Status** — draft · version: 2 (advisor's item-7 fixes applied) · approved: pending Ajeesh
+**Status** — approved · version: 4 (blocking + wording fixes) · approved: Ajeesh (2026-09-07)
 
 **Source facts** — `tasks/2026-09-06-dashboard-native-quota.{requirements,design}.md`.
 
@@ -36,13 +36,33 @@ distinct from a working one and from "no data yet."
   original claim that `serde_json::Error`'s `Display`/`.to_string()` is
   "safe by default" is **refuted**, confirmed empirically: a data-type error
   embeds the offending input value verbatim, a syntax error doesn't. No
-  variant anywhere in `quota/` may carry that `Display` output as a `String`.
+  variant anywhere in `quota/` may carry a serde error's `Display` output
+  as a `String`. Separately, `FailureCause::Transport(String)` carries
+  `reqwest::Error` text, not serde text — it is explicitly deferred,
+  see `deferred.md` (today only a URL, never headers or secrets; promotion
+  trigger: any provider whose transport error could carry more than a URL).
+  `DiscoverError::StoreUnreadable` already carries the closed
+  `StoreUnreadableReason` (the `String` form is gone — landed before T03;
+  see `decisions.md`, T01 gate 1).
   A finding that any type in the credential chain — not just the leaf token
   type — derives `Debug`/`Serialize` over a raw token field, has a `pub`
   field exposing a secret directly, or carries a stringified serde error, is
   Correct-now.
+- **R3, window classification (design §6, `decisions.md` WindowKind fix):**
+  `parse()` retains every window the API returns and identifies each by
+  declared duration or provider field name (`WindowKey::Named`/`Duration`),
+  never by array/slot position — with one narrow exception: Codex may fall
+  back to slot position (primary → Session, secondary → Weekly) only when
+  `limit_window_seconds` is absent. A present-but-unrecognized duration must
+  stay `Other(Duration(...))`, never resolved by slot. A finding that
+  same-duration windows collide (e.g. Claude's three 604800s windows), that
+  a present-but-unrecognized duration is read as Session/Weekly by slot, or
+  that a missing optional window fails the whole snapshot, is Correct-now.
 - **R12.1** — per-account backoff isolation (Codex's two accounts never share
-  a bucket) must hold.
+  a bucket) must hold. Opencode credential rules are part of this bar:
+  `refresh` is never deserialized into memory; per account-kind the db wins
+  over `auth.json`; a label-less non-solo account falls back to its
+  `account_key`, never a blank label.
 - **R13.1, corrected property (design §6):** retries follow their own ladder
   — `RETRY_BASE_DELAY` (30s) doubling to `BACKOFF_CEILING` (8min), separate
   from `POLL_INTERVAL` — giving cumulative time-since-last-success of
@@ -56,6 +76,13 @@ distinct from a working one and from "no data yet."
   mutually distinct fixed-position glyphs. Active and NoDataYet are not
   glyph states — NoDataYet is an empty bar with no glyph, distinct from a
   dimmed/stale Active row and from any of the four failure glyphs.
+  `last_success_at=None` is never treated as stale in any `RowState`
+  (Active, Paused, CredentialDead, Unusable, EntitlementMissing — see
+  `decisions.md`), and whenever it is `None` the row also suppresses both
+  the countdown and the used-percent number, in every `RowState`. `EntitlementMissing`
+  recovers by slow `fetch()` on `ENTITLEMENT_RECHECK_INTERVAL`, not by the
+  `discover()`-only loop Paused/CredentialDead use; wiring it to the wrong
+  recheck is Correct-now.
 - **R10.1, split:** the *existence* of a redundant weekly-mode signal beyond
   the per-row label swap is release bar (design §9 requires some second
   signal to exist); its exact wording is cosmetic (§9 explicitly defers
@@ -88,7 +115,14 @@ the accepted mechanism).
 
 ## Finding Disposition
 
-- **Correct now** — any R5/R7 construction gap; any of the four non-Active
+- **Correct now** — any R5/R7 construction gap (except deferred
+  `Transport(String)` above; including any `StoreUnreadable` regression to a
+  `String` form — the closed-type fix has landed, verify it stayed closed);
+  window-classification collisions or slot-position reads outside the stated
+  Codex absent-duration exception; `None` treated as stale, or countdown /
+  percent shown while `None`, in any state; wrong
+  `EntitlementMissing` recheck; opencode `refresh`/precedence/label breaks;
+  any of the four non-Active
   glyph states collapsing into another or misfiring, or NoDataYet rendering
   a glyph instead of an empty bar; backoff/stale arithmetic that doesn't
   match design §6's stated numbers; a provider change that isn't isolated to
@@ -96,11 +130,14 @@ the accepted mechanism).
 - **Preserve foundation** — a seam needed so provider #4 stays cheap, without
   building provider #4 now.
 - **Defer with trigger** — cosmetic/UX rough edges; anything already named as
-  deferred above.
+  deferred above or tracked in `deferred.md` (`Transport(String)`,
+  old-vs-new `QuotaWindow` shadow until M2, `interactions.md` R8 edit).
 - **Reject** — hypothetical multi-user/scale concerns (there is no second
   user); alternative architectures already rejected in design §4. Does not
   cover real single-process invariants dressed as scale concerns — see
   `Provider::fetch`/`parse` serialization above.
 
 **Amendment** — material changes (e.g., deciding to build provider #4, or to
-turn `fable` on) go back to Ajeesh, logged in `decisions.md`.
+turn `fable` on) go back to Ajeesh. Scope/posture changes are logged in
+`decisions.md`; already-accepted deferrals with triggers live in
+`deferred.md` — do not mix the two.
