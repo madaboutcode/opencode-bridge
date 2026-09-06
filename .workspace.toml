@@ -1,0 +1,4 @@
+# workspace-manager marker + per-repo policy.
+# strict = true  -> refuse `new` on a dirty source tree (caller opts in).
+# strict = false -> warn and proceed (default).
+strict = false
