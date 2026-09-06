@@ -1,7 +1,11 @@
-//! Geometry only: project regions (one squarify call, 2:1 virtual space)
-//! and, inside each drawn region, active-session tiles (a second squarify
-//! call) plus the idle chip row. No drawing, no text — see `render.rs` /
-//! `ladder.rs` for that. `layout.md` R5-R5.11.
+//! Geometry only: project regions (one squarify call, real cell units) and,
+//! inside each drawn region, active-session tiles (a second squarify call)
+//! plus the idle chip row. No drawing, no text — see `frame.rs` /
+//! `block.rs` for that. `layout.md` R5-R5.11. (Superseded 2026-09-06: the
+//! project-region pass used to run squarify in a height-doubled virtual
+//! space to correct for the terminal's ~2:1 character aspect —
+//! `pack_by_weight`'s doc comment explains why that's gone; `squarify.rs`'s
+//! own `TARGET_ASPECT` is the only place that correction lives now.)
 //!
 //! Ported from the verified spike
 //! (`tmp/20260901-prototype-dashboard-layout/src/layout.rs`) and adapted to
@@ -60,13 +64,14 @@ const MAX_TILES_PER_PROJECT: usize = 3;
 /// `layout.md` R5.1/R5.2's per-session base weight — urgency-based, not a
 /// flat count. Used both as a project's total region weight (summed over
 /// only its in-window sessions, R5.1) and as a session's own tile weight
-/// within its region (R5.2), plus `+1` per subagent in the tile case. Idle
+/// within its region (R5.2) — the same number either way; a session's
+/// subagent count is never added (R5.2, superseded 2026-09-04). Idle
 /// (out-of-window) sessions carry no entry here at all: they contribute
 /// zero weight and are never tiled (R5.2, R5.5's "no exemption" rule).
 /// Named constants, not inlined, so retuning the ratio later doesn't mean
 /// hunting for magic numbers.
-pub const WEIGHT_NEEDS_YOU: f64 = 3.0;
-pub const WEIGHT_RUNNING: f64 = 2.0;
+pub const WEIGHT_NEEDS_YOU: f64 = 2.0;
+pub const WEIGHT_RUNNING: f64 = 3.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RegionKind {
@@ -159,23 +164,26 @@ pub struct BodyLayout {
     pub aggregate: Option<AggregateChip>,
 }
 
-/// Runs squarify in a height-doubled virtual space (so rows come out
-/// visually square: a terminal cell is roughly 2 rows tall per
-/// column-wide), then snaps back by rounding *edges* — not sizes — so
-/// adjacent regions share exact boundaries with no gap or overlap.
-/// `squarify.rs` itself is untouched; the "round(x)" step is a no-op on x
-/// and does the real work on y (dividing the doubled space back down by
-/// 2).
-fn squarify_2to1(items: &[(usize, f64)], area: Rect) -> Vec<(usize, Rect)> {
+/// Thin wrapper over `squarify::squarify` that packs `(idx, weight)` pairs
+/// into `area` and translates squarify's positional result indices back to
+/// the caller's own `idx`.
+///
+/// **Superseded 2026-09-06:** this function used to run squarify in a
+/// height-doubled *virtual* space and halve the result back — a second,
+/// independent correction for the terminal's ~2:1 character aspect, on top
+/// of whatever `squarify.rs` itself did. That duplication is exactly what
+/// broke: `squarify.rs` now has its own `TARGET_ASPECT = 4.0` (cells) built
+/// in, so the two corrections were compounding — a region needed real
+/// width > 8x real height (4.0 x this function's own 2x) before it would
+/// ever split side by side, which real terminal regions essentially never
+/// clear. `TARGET_ASPECT` in `squarify.rs` is now the *only* place the
+/// terminal's cell shape is encoded; this function runs on `area`
+/// unmodified, in real cell units, with no virtual space and no rounding
+/// step to undo.
+fn pack_by_weight(items: &[(usize, f64)], area: Rect) -> Vec<(usize, Rect)> {
     if items.is_empty() || area.width == 0 || area.height == 0 {
         return vec![];
     }
-    let virtual_rect = Rect {
-        x: 0,
-        y: 0,
-        width: area.width,
-        height: area.height.saturating_mul(2),
-    };
     let treemap_items: Vec<TreemapItem> = items
         .iter()
         .map(|(idx, w)| TreemapItem {
@@ -183,25 +191,9 @@ fn squarify_2to1(items: &[(usize, f64)], area: Rect) -> Vec<(usize, Rect)> {
             weight: *w,
         })
         .collect();
-    let raw = squarify::squarify(&treemap_items, virtual_rect);
-    raw.into_iter()
-        .filter_map(|(item_i, r)| {
-            let orig_idx = items[item_i].0;
-            let x0 = r.x;
-            let x1 = r.x + r.width;
-            let y0 = ((r.y as f64) / 2.0).round() as u16;
-            let y1 = (((r.y + r.height) as f64) / 2.0).round() as u16;
-            if x1 <= x0 || y1 <= y0 {
-                return None;
-            }
-            let rect = Rect {
-                x: area.x + x0,
-                y: area.y + y0,
-                width: x1 - x0,
-                height: y1 - y0,
-            };
-            Some((orig_idx, rect))
-        })
+    squarify::squarify(&treemap_items, area)
+        .into_iter()
+        .map(|(item_i, r)| (items[item_i].0, r))
         .collect()
 }
 
@@ -223,13 +215,32 @@ fn session_order_key(s: &SessionView) -> (u8, i64) {
 /// `project_weight` below) but is given an explicit `0.0` rather than an
 /// unreachable panic, matching R5.2's "idle sessions carry no weight" rule
 /// literally rather than relying on every caller to filter first.
+///
+/// A session's subagent count does NOT add weight (R5.2, superseded
+/// 2026-09-04): whether a session has 0 or 5 subagents working under it,
+/// its tile is sized the same as any other session in the same state. A
+/// subagent is content inside the tile (`ladder.rs`), never a geometry
+/// input — otherwise two equally-urgent sessions get different widths for
+/// a reason the user has no way to see from the region boundary alone.
+///
+/// **Superseded 2026-09-06:** `running` (3) now outweighs `needs-you` (2) —
+/// the reverse of the original table. Colour, glyph, and sort order are
+/// still what tells the user *where to go* (a `needs-you` tile is still
+/// picked out by colour and sorted first, R5.6), but tile *area* is about
+/// what the user is *watching*: a running session's content — current
+/// action, subagent lines, recent-actions history, the activity
+/// sparkline — keeps growing turn by turn, while a waiting session's tile
+/// (the question text, the wire title, the last user prompt) is already
+/// fully written and doesn't change until someone replies. Giving the
+/// still-growing tile more room to show that growth, not the static one,
+/// is the reasoning; the mechanism (weight feeds `layout.md` R5.1/R5.2's
+/// squarify pass) is unchanged.
 fn tile_weight(s: &SessionView) -> f64 {
-    let base = match s.state {
+    match s.state {
         State::Question | State::NeedsYou => WEIGHT_NEEDS_YOU,
         State::Running => WEIGHT_RUNNING,
         State::Idle => 0.0,
-    };
-    base + s.subs.len() as f64
+    }
 }
 
 /// `layout.md` R5.1: a project's total region weight is the sum of its
@@ -278,7 +289,7 @@ pub fn layout_body(projects: &[ProjectView], body: Rect) -> BodyLayout {
             .unwrap_or(0.0)
     };
 
-    let mut raw_regions = squarify_2to1(&region_items, body);
+    let mut raw_regions = pack_by_weight(&region_items, body);
     raw_regions.sort_by_key(|(idx, _)| *idx);
 
     let (fits, undersized): (Vec<_>, Vec<_>) = raw_regions
@@ -316,7 +327,7 @@ pub fn layout_body(projects: &[ProjectView], body: Rect) -> BodyLayout {
         .collect();
     items2.push((AGGREGATE_MARKER, agg_weight));
 
-    let raw2 = squarify_2to1(&items2, body);
+    let raw2 = pack_by_weight(&items2, body);
     let mut regions = Vec::new();
     let mut aggregate = None;
     for (idx, raw) in raw2 {
@@ -427,7 +438,7 @@ fn build_region(
     };
 
     let tile_items: Vec<(usize, f64)> = active.iter().map(|(i, s)| (*i, tile_weight(s))).collect();
-    let raw_tiles = squarify_2to1(&tile_items, tile_area);
+    let raw_tiles = pack_by_weight(&tile_items, tile_area);
 
     let weight_of = |idx: usize| -> f64 {
         tile_items
@@ -543,316 +554,5 @@ impl LayoutCache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::snapshot::ProjectId;
-    use std::path::PathBuf;
-
-    fn project_with(name: &str, sessions: Vec<SessionView>) -> ProjectView {
-        ProjectView {
-            project_id: ProjectId::from_canonical(PathBuf::from(format!("/tmp/{name}"))),
-            name: name.to_string(),
-            sessions,
-        }
-    }
-
-    fn session(state: State, wait_m: Option<u32>) -> SessionView {
-        SessionView {
-            session_id: SessionId::new(crate::snapshot::HarnessKind("test"), "s"),
-            nick: "nick".into(),
-            title: "title".into(),
-            state,
-            age: "1m".into(),
-            age_secs: 60,
-            wait_m,
-            action: None,
-            subs: vec![],
-            recent: vec![],
-            files: vec![],
-            assistant_text: String::new(),
-            user_prompt: String::new(),
-        }
-    }
-
-    #[test]
-    fn region_below_14x7_collapses_to_summary_not_full() {
-        // A single project so it gets the whole body area; sized to land
-        // well under 14x7 after inset.
-        let project = project_with("solo", vec![session(State::Running, None)]);
-        let body = Rect::new(0, 0, 12, 6);
-        let layout = layout_body(&[project], body);
-        assert_eq!(layout.regions.len(), 1);
-        assert_eq!(layout.regions[0].region.kind, RegionKind::Summary);
-        assert!(
-            layout.regions[0].tiles.is_empty(),
-            "summary regions draw no tiles"
-        );
-    }
-
-    #[test]
-    fn region_at_or_above_14x7_gets_full_tiles() {
-        let project = project_with("solo", vec![session(State::Running, None)]);
-        let body = Rect::new(0, 0, 20, 10);
-        let layout = layout_body(&[project], body);
-        assert_eq!(layout.regions.len(), 1);
-        assert_eq!(layout.regions[0].region.kind, RegionKind::Full);
-        assert_eq!(layout.regions[0].tiles.len(), 1);
-    }
-
-    #[test]
-    fn more_than_three_active_sessions_caps_tiles_and_reports_overflow() {
-        let sessions = vec![
-            session(State::Question, Some(1)),
-            session(State::NeedsYou, Some(20)),
-            session(State::NeedsYou, Some(5)),
-            session(State::Running, None),
-            session(State::Running, None),
-        ];
-        let project = project_with("busy", sessions);
-        let body = Rect::new(0, 0, 80, 24);
-        let layout = layout_body(&[project], body);
-        assert_eq!(layout.regions.len(), 1);
-        let region = &layout.regions[0];
-        assert_eq!(region.tiles.len(), 3, "at most 3 tiles per project (R5.6)");
-        assert_eq!(region.overflow_count, 2);
-    }
-
-    #[test]
-    fn tile_cap_priority_is_question_then_longest_wait_then_running() {
-        let sessions = vec![
-            session(State::Running, None),      // idx 0
-            session(State::NeedsYou, Some(5)),  // idx 1
-            session(State::Question, Some(1)),  // idx 2
-            session(State::NeedsYou, Some(20)), // idx 3
-            session(State::Running, None),      // idx 4
-        ];
-        let project = project_with("busy", sessions);
-        let body = Rect::new(0, 0, 80, 24);
-        let layout = layout_body(&[project], body);
-        let mut shown: Vec<usize> = layout.regions[0]
-            .tiles
-            .iter()
-            .map(|t| t.session_idx)
-            .collect();
-        shown.sort();
-        // question(2), needs-you-20m(3), needs-you-5m(1) beat both running sessions.
-        assert_eq!(shown, vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn idle_only_project_excluded_from_packing() {
-        let sessions = vec![session(State::Idle, None)];
-        let project = project_with("all-idle", sessions);
-        let body = Rect::new(0, 0, 80, 24);
-        let layout = layout_body(&[project], body);
-        assert!(layout.regions.is_empty());
-        assert!(layout.aggregate.is_none());
-    }
-
-    #[test]
-    fn projects_packed_in_first_appearance_order_never_resorted_by_weight() {
-        let heavy = project_with(
-            "heavy",
-            vec![
-                session(State::Running, None),
-                session(State::Running, None),
-                session(State::Running, None),
-            ],
-        );
-        let light = project_with("light", vec![session(State::Running, None)]);
-        let body = Rect::new(0, 0, 80, 24);
-        let layout = layout_body(&[light, heavy], body);
-        // "light" was index 0 in the input despite lower weight; it must
-        // still be region.project_idx == 0, not resorted after "heavy".
-        let light_region = layout
-            .regions
-            .iter()
-            .find(|r| r.region.project_idx == 0)
-            .unwrap();
-        assert_eq!(light_region.tiles.len(), 1);
-    }
-
-    #[test]
-    fn too_many_projects_for_the_width_aggregate_instead_of_vanishing() {
-        // 30 tiny single-session projects in a narrow terminal: squarify
-        // cannot give every one of them even a 6x1 summary slot. None may
-        // silently disappear — R9.2 requires they show up in the
-        // aggregate chip instead.
-        let projects: Vec<ProjectView> = (0..30)
-            .map(|i| project_with(&format!("p{i}"), vec![session(State::Running, None)]))
-            .collect();
-        let body = Rect::new(0, 0, 40, 12);
-        let layout = layout_body(&projects, body);
-        let aggregate = layout
-            .aggregate
-            .expect("some projects must not fit and must aggregate");
-        let accounted: usize = layout.regions.len() + aggregate.project_indices.len();
-        assert_eq!(
-            accounted, 30,
-            "every project is either a region or in the aggregate — none vanish"
-        );
-    }
-
-    // --- point 2/3: in-window, urgency-based region weight ---
-
-    #[test]
-    fn region_weight_sums_urgency_based_per_session_weight() {
-        let sessions = vec![
-            session(State::Running, None),     // WEIGHT_RUNNING
-            session(State::NeedsYou, Some(5)), // WEIGHT_NEEDS_YOU
-        ];
-        let project = project_with("proj", sessions);
-        let body = Rect::new(0, 0, 80, 24);
-        let layout = layout_body(&[project], body);
-        assert_eq!(
-            layout.regions[0].region.weight,
-            WEIGHT_RUNNING + WEIGHT_NEEDS_YOU
-        );
-    }
-
-    #[test]
-    fn idle_sessions_contribute_zero_region_weight() {
-        // Old rule counted every session regardless of state; the point of
-        // this fix is that a project with a pile of idle history no longer
-        // outweighs one with the same live session count.
-        let sessions = vec![
-            session(State::Running, None),
-            session(State::Idle, None),
-            session(State::Idle, None),
-        ];
-        let project = project_with("proj", sessions);
-        let body = Rect::new(0, 0, 80, 24);
-        let layout = layout_body(&[project], body);
-        assert_eq!(
-            layout.regions[0].region.weight, WEIGHT_RUNNING,
-            "idle sessions must not inflate region weight"
-        );
-    }
-
-    #[test]
-    fn question_and_plain_needs_you_share_the_same_base_weight() {
-        let question = project_with("q", vec![session(State::Question, Some(1))]);
-        let plain = project_with("p", vec![session(State::NeedsYou, Some(1))]);
-        let body = Rect::new(0, 0, 80, 24);
-        let lq = layout_body(&[question], body);
-        let lp = layout_body(&[plain], body);
-        assert_eq!(lq.regions[0].region.weight, lp.regions[0].region.weight);
-        assert_eq!(lq.regions[0].region.weight, WEIGHT_NEEDS_YOU);
-    }
-
-    #[test]
-    fn subagents_still_add_to_a_sessions_own_tile_weight() {
-        let mut s = session(State::Running, None);
-        s.subs = vec![
-            crate::mosaic::view::SubagentView {
-                nick: "sub1".into(),
-                action: String::new(),
-                state: State::Running,
-            },
-            crate::mosaic::view::SubagentView {
-                nick: "sub2".into(),
-                action: String::new(),
-                state: State::Running,
-            },
-        ];
-        let project = project_with("proj", vec![s]);
-        let body = Rect::new(0, 0, 80, 24);
-        let layout = layout_body(&[project], body);
-        assert_eq!(
-            layout.regions[0].tiles[0].weight,
-            WEIGHT_RUNNING + 2.0,
-            "R5.2's +1-per-subagent rule is unchanged"
-        );
-    }
-
-    // --- point 6: reflow gating (`LayoutCache`) ---
-
-    #[test]
-    fn layout_cache_reuses_geometry_when_nothing_relevant_changed() {
-        let project = project_with("proj", vec![session(State::Running, None)]);
-        let body = Rect::new(0, 0, 80, 24);
-        let mut cache = LayoutCache::new();
-        let first = cache.get_or_compute(std::slice::from_ref(&project), body);
-        let second = cache.get_or_compute(&[project], body);
-        assert_eq!(first.regions[0].region.raw, second.regions[0].region.raw);
-    }
-
-    #[test]
-    fn layout_cache_ignores_a_subagent_count_change_alone() {
-        // Per point 6: a subagent appearing/disappearing is deliberately
-        // not one of the two named reflow triggers, so the cached tile
-        // weight is allowed to go stale until a real trigger fires.
-        let mut cache = LayoutCache::new();
-        let body = Rect::new(0, 0, 80, 24);
-        let bare = project_with("proj", vec![session(State::Running, None)]);
-        let first = cache.get_or_compute(&[bare], body);
-        let first_weight = first.regions[0].tiles[0].weight;
-
-        let mut with_sub = session(State::Running, None);
-        with_sub.subs = vec![crate::mosaic::view::SubagentView {
-            nick: "sub".into(),
-            action: String::new(),
-            state: State::Running,
-        }];
-        let project_with_sub = project_with("proj", vec![with_sub]);
-        let second = cache.get_or_compute(&[project_with_sub], body);
-        assert_eq!(
-            second.regions[0].tiles[0].weight, first_weight,
-            "subagent-only change must not force a relayout"
-        );
-    }
-
-    #[test]
-    fn layout_cache_recomputes_when_a_session_crosses_the_window_boundary() {
-        let mut cache = LayoutCache::new();
-        let body = Rect::new(0, 0, 80, 24);
-        let running = project_with("proj", vec![session(State::Running, None)]);
-        let first = cache.get_or_compute(&[running], body);
-        assert_eq!(first.regions.len(), 1);
-
-        let idle = project_with("proj", vec![session(State::Idle, None)]);
-        let second = cache.get_or_compute(&[idle], body);
-        assert!(
-            second.regions.is_empty(),
-            "a session leaving the active window must trigger a fresh layout"
-        );
-    }
-
-    #[test]
-    fn layout_cache_recomputes_when_running_toggles_to_needs_you() {
-        let mut cache = LayoutCache::new();
-        let body = Rect::new(0, 0, 80, 24);
-        let running = project_with("proj", vec![session(State::Running, None)]);
-        let first = cache.get_or_compute(&[running], body);
-        assert_eq!(first.regions[0].tiles[0].weight, WEIGHT_RUNNING);
-
-        let needs_you = project_with("proj", vec![session(State::NeedsYou, Some(1))]);
-        let second = cache.get_or_compute(&[needs_you], body);
-        assert_eq!(
-            second.regions[0].tiles[0].weight, WEIGHT_NEEDS_YOU,
-            "running<->needs-you must force a fresh layout with the updated weight"
-        );
-    }
-
-    #[test]
-    fn layout_cache_ignores_question_to_plain_needs_you_transition() {
-        // The question sub-badge is not a named trigger, and shares the
-        // same base weight, so a stale reuse here is harmless by design.
-        let mut cache = LayoutCache::new();
-        let body = Rect::new(0, 0, 80, 24);
-        let question = project_with("proj", vec![session(State::Question, Some(1))]);
-        let first = cache.get_or_compute(&[question], body);
-        let plain = project_with("proj", vec![session(State::NeedsYou, Some(1))]);
-        let second = cache.get_or_compute(&[plain], body);
-        assert_eq!(first.regions[0].region.raw, second.regions[0].region.raw);
-    }
-
-    #[test]
-    fn layout_cache_recomputes_on_resize() {
-        let mut cache = LayoutCache::new();
-        let project = project_with("proj", vec![session(State::Running, None)]);
-        let first = cache.get_or_compute(std::slice::from_ref(&project), Rect::new(0, 0, 80, 24));
-        let second = cache.get_or_compute(&[project], Rect::new(0, 0, 40, 12));
-        assert_ne!(first.regions[0].region.raw, second.regions[0].region.raw);
-    }
-}
+#[path = "layout_tests.rs"]
+mod tests;

@@ -9,7 +9,7 @@ spec in this tree builds on. Source: `tasks/2026-09-01-opencode-dashboard.requir
 
 - [File map](#file-map) — which R-numbers live in which sibling file
 - [Scope](#scope) — R1-R2
-- [Data & active window](#data--active-window) — R3-R3.2
+- [Data & active window](#data--active-window) — R3-R3.3
 - [Real usage scale](#real-usage-scale) — R5.8
 - [Non-goals (V1)](#non-goals-v1) — R10
 
@@ -25,7 +25,7 @@ pointers below for detail this file doesn't carry.
 
 | File | Covers |
 |---|---|
-| `overview.md` (this file) | R1, R1.1, R1.2, R1.3 (summary only), R2, R3-R3.2, R5.8, R10 |
+| `overview.md` (this file) | R1, R1.1, R1.2, R1.3 (summary only), R2, R3-R3.3, R5.8, R10 |
 | `client.md` | R1.3 (full contract), R1.4-R1.8, R4, R6.4-R6.6 |
 | `layout.md` | R5-R5.11, R9-R9.2 |
 | `visuals.md` | R6, R6.1-R6.3, R6.7, R6.8 |
@@ -135,6 +135,26 @@ pointers below for detail this file doesn't carry.
   updated 25 minutes ago (`W` = 10 minutes), when the dashboard renders that
   project, then the idle session is still visible somewhere in that
   project's display, not hidden.
+
+- **R3.3** — A top-level session with a subagent active inside `W` is never
+  classified idle, even when the top-level session's own most recent update
+  is far outside `W` — a recent update to any of its subagents counts as an
+  update to it for R3's active/idle decision. This matters because an idle
+  top-level session is excluded from active display entirely
+  (`layout.md` R5.1/R5.2): without this rule, a session with real ongoing
+  work happening inside it could be hidden from view along with that work.
+  The top-level session's own displayed age and last-updated time are
+  unaffected by this rule — they always reflect only its own activity,
+  never a subagent's. The reverse does not hold: a subagent's own
+  active/idle classification is judged only by its own last-received
+  update, never by its parent's (subagents cannot themselves have
+  subagents, R10, so this never needs to apply more than one level).
+
+  Scenario: Given a top-level session last updated 88 minutes ago (`W` = 15
+  minutes) with one subagent last updated 3 minutes ago, when the dashboard
+  evaluates that top-level session, then it is classified active — not
+  idle — because its subagent's update counts as an update to it; the
+  top-level session's own displayed age still reads 88 minutes, not 3.
 
 ## Real usage scale
 

@@ -5,6 +5,8 @@
 //! (`crate::adapter`/`crate::opencode`), T10 (`crate::naming`), and T11
 //! (`crate::mosaic`) together, calling only their public interfaces.
 //!
+//! - [`activity`] — per-session rolling change counts feeding the tile
+//!   sparkline (`tasks/2026-09-06-dashboard-activity-sparkline.design.md`).
 //! - [`terminal`] — R2's takeover/restore (raw mode, alternate screen,
 //!   panic guard).
 //! - [`window`] — R8's `W`/show-all state machine.
@@ -15,13 +17,14 @@
 //! - [`live`] — the live session map and T10 claim-map wiring, both
 //!   directions (AC9).
 //! - [`keys`] — crossterm `KeyEvent` -> `Action` mapping.
-//! - [`footer`] / [`help`] — this task's own interaction chrome (R7.1's
-//!   footer literal format, the `?` overlay).
+//! - [`help`] — the `?` overlay. The footer itself is drawn by
+//!   `mosaic::draw` (`R7.1`'s footer bullet), not this module — see
+//!   `app::App::render`.
 //! - [`app`] — ties the above into `App` and the event loop; [`app::run`]
 //!   is this crate's entry point, called from `main.rs`.
 
+pub mod activity;
 pub mod app;
-pub mod footer;
 pub mod help;
 pub mod keys;
 pub mod live;

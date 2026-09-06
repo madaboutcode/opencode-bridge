@@ -88,6 +88,13 @@ impl LiveState {
         &self.naming
     }
 
+    /// The current stored snapshot for `id`, if it's live. Used by
+    /// `App::apply_events` to diff an incoming snapshot against what's
+    /// already tracked before deciding whether to record activity.
+    pub fn get(&self, id: &SessionId) -> Option<&SessionSnapshot> {
+        self.sessions.get(id)
+    }
+
     /// A fresh snapshot list for this frame's render call — cloned because
     /// `shell::reclassify` needs an owned, mutable copy to turn stale
     /// sessions into `Idle` (R3) without touching this struct's own stored

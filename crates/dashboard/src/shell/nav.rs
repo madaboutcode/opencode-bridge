@@ -82,17 +82,12 @@ mod tests {
         let (sessions, naming, now) = fixtures::design_center();
         let mut term = Terminal::new(TestBackend::new(w, h)).expect("test backend");
         let mut report = None;
-        let mut layout_cache = crate::mosaic::LayoutCache::new();
+        let mut caches = crate::mosaic::RenderCaches::new();
+        let activity = std::collections::HashMap::new();
         term.draw(|f| {
             let area = f.area();
             report = Some(crate::mosaic::draw(
-                f,
-                area,
-                &sessions,
-                &naming,
-                now,
-                10,
-                &mut layout_cache,
+                f, area, &sessions, &naming, now, 10, "10m", None, &mut caches, &activity, &[],
             ));
         })
         .expect("draw");

@@ -1,23 +1,21 @@
-//! Render-evidence harness for T11 (`layout.md`/`visuals.md`'s Mosaic
-//! layout, promoted from `tmp/20260901-prototype-dashboard-layout/`).
+//! Render-evidence harness for the Mosaic layout (`layout.md`/
+//! `visuals.md`).
 //!
-//! Same pattern the spike's own `main.rs --dump` used: draw into a
-//! `ratatui::TestBackend`, write the plain-text buffer to `renders/`, and
-//! print the structural report metrics that prove what got drawn — this,
-//! not "cargo build succeeds," is the evidence the T11 contract's
-//! acceptance criterion 5 asks for. Plain-text dumps carry no color, so
-//! `crates/dashboard/src/mosaic/render.rs`'s test module verifies
-//! color-dependent rules directly against the rendered buffer instead —
-//! this harness is for structure and copy text, not color.
+//! Draws into a `ratatui::TestBackend`, writes the plain-text buffer to
+//! `renders/`, and prints the structural report metrics that prove what
+//! got drawn — this, not "cargo build succeeds," is the evidence a render
+//! change needs. Plain-text dumps carry no color, so `mosaic::mod`'s own
+//! test module verifies color-dependent rules directly against the
+//! rendered buffer instead — this harness is for structure and copy text,
+//! not color.
 //!
-//! Not a `--dump`-flagged binary like the spike's `main.rs`, because this
-//! crate's `main.rs`/event loop belongs to T12 (T11 contract's "must not
-//! touch" list) — a Cargo example is the harness that doesn't require
-//! touching it.
+//! Not a `--dump`-flagged binary like an in-process debug flag would be,
+//! because this crate's `main.rs`/event loop is the real dashboard, not a
+//! test harness — a Cargo example keeps this separate from it.
 //!
 //! Run with: `cargo run -p dashboard --example mosaic_dump`
 
-use dashboard::mosaic::{draw, fixtures, render::DrawReport};
+use dashboard::mosaic::{draw, fixtures, DrawReport};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::Terminal;
@@ -33,17 +31,21 @@ fn main() {
     std::fs::create_dir_all(renders_dir()).expect("create renders/ dir");
 
     // 1. R5.8 design center: 4 projects, 8 top-level sessions (one with a
-    //    subagent), one idle-only project hidden in the footer.
+    //    subagent), one idle-only project hidden in the footer. Also the
+    //    quota band's design-center render (`tasks/2026-09-06-dashboard-
+    //    quota-band.design.md` §2) — the only one of these four dumps
+    //    that passes a non-empty provider slice.
     let (sessions, naming, now) = fixtures::design_center();
-    render_and_report("design-center", &sessions, &naming, now, 10, 150, 42);
+    let quotas = fixtures::quota_band_design_center(now);
+    render_and_report("design-center", &sessions, &naming, now, 10, 150, 42, &quotas);
 
     // 2. R9: zero sessions active in the current window.
     let (sessions, naming, now) = fixtures::zero_active();
-    render_and_report("zero-active", &sessions, &naming, now, 10, 150, 42);
+    render_and_report("zero-active", &sessions, &naming, now, 10, 150, 42, &[]);
 
     // 3. R9.1: below the 40x12 minimum viewport.
     let (sessions, naming, now) = fixtures::design_center();
-    render_and_report("below-40x12", &sessions, &naming, now, 10, 35, 10);
+    render_and_report("below-40x12", &sessions, &naming, now, 10, 35, 10, &[]);
 
     // 4. Sliver check: one low-weight project against a much heavier one —
     //    squarify must not draw the light project as an unreadable
@@ -57,9 +59,11 @@ fn main() {
         10,
         150,
         42,
+        &[],
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_and_report(
     name: &str,
     sessions: &[dashboard::SessionSnapshot],
@@ -68,10 +72,16 @@ fn render_and_report(
     window_minutes: u32,
     w: u16,
     h: u16,
+    quotas: &[dashboard::quota::ProviderQuota],
 ) {
     let mut term = Terminal::new(TestBackend::new(w, h)).expect("test backend");
     let mut report: Option<DrawReport> = None;
-    let mut layout_cache = dashboard::mosaic::LayoutCache::new();
+    let mut caches = dashboard::mosaic::RenderCaches::new();
+    // Fixtures carry no history — every fixture session's sparkline is 12
+    // baseline cells (design's own "Text dumps therefore show
+    // ▁▁▁▁▁▁▁▁▁▁▁▁ for every fixture session" note).
+    let activity = std::collections::HashMap::new();
+    let window_label = format!("{window_minutes}m");
     let completed = term
         .draw(|f| {
             let area = f.area();
@@ -82,7 +92,11 @@ fn render_and_report(
                 naming,
                 now,
                 window_minutes,
-                &mut layout_cache,
+                &window_label,
+                None,
+                &mut caches,
+                &activity,
+                quotas,
             ));
         })
         .expect("draw");

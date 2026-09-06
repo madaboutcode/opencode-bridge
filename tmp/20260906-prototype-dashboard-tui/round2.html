@@ -1,0 +1,1073 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Dashboard TUI redesign — Round 2 — Frames / Ledger / Glyph</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root { --cell-w: 9.6px; --cell-h: 20px; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #0b0b10; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  #term {
+    font-family: "JetBrainsMono Nerd Font", "JetBrainsMonoNL Nerd Font", "JetBrainsMono NF", 'JetBrains Mono', monospace;
+    font-variant-ligatures: none;
+    font-size: 16px;
+    line-height: var(--cell-h);
+    white-space: pre;
+    background: #16161e;
+    display: grid;
+    grid-template-rows: repeat(42, var(--cell-h));
+  }
+  .row { display: flex; height: var(--cell-h); }
+  .cell {
+    display: inline-block; width: var(--cell-w); height: var(--cell-h);
+    line-height: var(--cell-h); text-align: left; overflow: hidden;
+    flex: 0 0 var(--cell-w);
+  }
+  #scenario-toggle {
+    position: fixed; top: 16px; left: 16px; display: flex; gap: 8px; z-index: 50;
+    font-family: 'JetBrains Mono', monospace; font-size: 12px;
+  }
+  #scenario-toggle button {
+    background: #1a1b26; color: #a9b1d6; border: 1px solid #292e42; border-radius: 4px;
+    padding: 4px 10px; cursor: pointer; font-family: inherit; font-size: inherit;
+  }
+  #scenario-toggle button.active { background: #292e42; color: #c0caf5; }
+  #option-switcher { position: fixed; bottom: 20px; right: 20px; display: flex; gap: 10px; z-index: 50; }
+  .pill {
+    position: relative; width: 30px; height: 30px; border-radius: 50%;
+    background: #1a1b26; border: 1px solid #292e42; color: #a9b1d6;
+    display: flex; align-items: center; justify-content: center;
+    font-family: 'JetBrains Mono', monospace; font-size: 13px; cursor: pointer; user-select: none;
+  }
+  .pill.active { background: #c0caf5; color: #16161e; border-color: #c0caf5; }
+  .pill .panel {
+    display: none; position: absolute; bottom: 40px; right: 0; width: 230px;
+    background: #1a1b26; border: 1px solid #292e42; border-radius: 4px;
+    padding: 10px 12px; font-family: 'JetBrains Mono', monospace; font-size: 11px;
+    color: #c0caf5; line-height: 1.4; white-space: normal;
+  }
+  .pill .panel .name { font-weight: 700; margin-bottom: 4px; color: #7aa2f7; }
+  .pill:hover .panel { display: block; }
+</style>
+</head>
+<body>
+
+<div id="scenario-toggle">
+  <button id="btn-dense" class="active">dense</button>
+  <button id="btn-sparse">sparse</button>
+</div>
+
+<div id="term" data-screen-label=""></div>
+
+<div id="option-switcher">
+  <div class="pill" data-theme="A">A
+    <div class="panel"><div class="name">Frames</div>the frame tells you where a project starts and ends.</div>
+  </div>
+  <div class="pill" data-theme="B">B
+    <div class="panel"><div class="name">Ledger</div>sixty sessions on one screen, scanned by column; open one to read it.</div>
+  </div>
+  <div class="pill" data-theme="C">C
+    <div class="panel"><div class="name">Glyph</div>one calm hue, icons carry meaning, lines show structure.</div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ============================== constants ============================== */
+
+const COLS = 150;
+const ROWS = 42;
+
+const PALETTE = {
+  GUTTER: "#16161e",
+  PLATE: "#1a1b26",
+  TILE: "#1f2335",
+  TILE_SELECTED: "#292e42",
+  TEXT_PRIMARY: "#c0caf5",
+  TEXT_SECONDARY: "#a9b1d6",
+  TEXT_DIM: "#565f89",
+  BLOCKED: "#f7768e",
+  WAITING: "#e0af68",
+  RUNNING: "#7aa2f7",
+};
+
+const SPINNER_FRAMES = ["◐","◓","◑","◒"];
+let spinnerIndex = 0;
+
+function stateColor(state) {
+  if (state === "blocked") return PALETTE.BLOCKED;
+  if (state === "waiting") return PALETTE.WAITING;
+  if (state === "running") return PALETTE.RUNNING;
+  return PALETTE.TEXT_DIM;
+}
+function stateGlyph(state) {
+  if (state === "blocked") return "■";
+  if (state === "waiting") return "●";
+  if (state === "running") return SPINNER_FRAMES[spinnerIndex];
+  return "○";
+}
+
+// Nerd Font glyphs are installed locally (JetBrainsMono Nerd Font family,
+// confirmed via `fc-list`). All ten codepoints below were checked by
+// screenshot at 4x cell size; none rendered as tofu, so no fallback
+// override is needed. ICON_UNICODE is kept as the documented fallback set
+// in case this file is opened on a machine without the Nerd Font.
+const USE_NERD = true;
+const ICON_NERD = {
+  claude: "",
+  opencode: "",
+  edit: "",
+  read: "",
+  search: "",
+  shell: "",
+  fetch: "",
+  subagent: "",
+  project: "",
+  model: "",
+};
+const ICON_UNICODE = {
+  claude: "✳", opencode: "»", edit: "✎", read: "▸", search: "⌕",
+  shell: "$", fetch: "⇣", subagent: "↳", project: "▤", model: "◆",
+};
+function icon(name) {
+  return USE_NERD ? ICON_NERD[name] : ICON_UNICODE[name];
+}
+
+/* ============================== grid primitives ============================== */
+
+function makeGrid(bg) {
+  const grid = [];
+  for (let r = 0; r < ROWS; r++) {
+    const row = [];
+    for (let c = 0; c < COLS; c++) row.push({ ch: " ", fg: PALETTE.TEXT_PRIMARY, bg: bg || PALETTE.GUTTER, bold: false });
+    grid.push(row);
+  }
+  return grid;
+}
+function fillRect(grid, r0, c0, r1, c1, bg) {
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    if (r < 0 || r >= ROWS || c < 0 || c >= COLS) continue;
+    grid[r][c].bg = bg;
+  }
+}
+function putChar(grid, r, c, ch, fg, bg, bold) {
+  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
+  const cell = grid[r][c];
+  cell.ch = ch;
+  if (fg !== undefined && fg !== null) cell.fg = fg;
+  if (bg !== undefined && bg !== null) cell.bg = bg;
+  if (bold !== undefined) cell.bold = bold;
+}
+function writeText(grid, r, c0, maxCol, text, fg, bg, bold) {
+  let c = c0;
+  for (const ch of text) { if (c > maxCol) break; putChar(grid, r, c, ch, fg, bg, bold); c++; }
+  return c;
+}
+function writeTextRight(grid, r, endCol, text, fg, bg, bold) {
+  const startCol = endCol - [...text].length + 1;
+  writeText(grid, r, startCol, endCol, text, fg, bg, bold);
+  return startCol;
+}
+function fillRun(grid, r, c0, c1, ch, fg, bg) {
+  for (let c = c0; c <= c1; c++) putChar(grid, r, c, ch, fg, bg, false);
+}
+
+/* ============================== text helpers ============================== */
+
+function truncate(text, width) {
+  const chars = [...text];
+  if (chars.length <= width) return text;
+  if (width <= 1) return chars.slice(0, width).join("");
+  return chars.slice(0, width - 1).join("") + "…";
+}
+function padRight(text, width) {
+  const chars = [...text];
+  if (chars.length >= width) return truncate(text, width);
+  return text + " ".repeat(width - chars.length);
+}
+function wrapText(text, width) {
+  if (width <= 0) return [text];
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur.length) cur = w;
+    else if ((cur + " " + w).length <= width) cur += " " + w;
+    else { lines.push(cur); cur = w; }
+  }
+  if (cur.length) lines.push(cur);
+  const out = [];
+  for (const line of lines) {
+    if (line.length <= width) { out.push(line); continue; }
+    let s = line;
+    while (s.length > width) { out.push(s.slice(0, width)); s = s.slice(width); }
+    if (s.length) out.push(s);
+  }
+  return out;
+}
+function firstSentence(text, maxLen) {
+  const m = text.match(/^[^.!?]*[.!?]/);
+  const s = m ? m[0] : text;
+  return truncate(s, maxLen);
+}
+
+/* ============================== scenario data (shared across all three options) ============================== */
+
+function denseProjects() {
+  return [
+    {
+      key: "web-dashboard", untiled: 1,
+      sessions: [
+        {
+          nickname: "Dasan", harness: "claude", model: "opus",
+          state: "waiting", age: "9m", ageSeconds: 540,
+          title: "Clean up old title components",
+          body: "I found three candidates for removal: TitleBar.tsx, LegacyTitle.tsx and title.css. Which file would you like me to delete?",
+          you: "Clean up the old title components and remove whatever's unused",
+        },
+        {
+          nickname: "Velu", harness: "claude", model: "sonnet",
+          state: "running", age: "3m", ageSeconds: 180,
+          title: "Session card layout review",
+          action: { verb: "edit", text: "render.rs" },
+          recent: [
+            { verb: "read", text: "requirements.md" },
+            { verb: "search", text: "R5.2" },
+            { verb: "shell", text: "cargo build" },
+          ],
+          subagents: [{ nickname: "explorer", state: "running", action: { verb: "edit", text: "layout.rs" } }],
+        },
+      ],
+    },
+    {
+      key: "opencode-mcp",
+      sessions: [
+        {
+          nickname: "Heimdall", harness: "claude", model: "opus",
+          state: "waiting", age: "22m", ageSeconds: 1320,
+          title: "Reset local D1 DB and rerun migrations",
+          body: "The working directory shifted branches mid-investigation. Let me clarify which branch the running app is actually on before I reproduce, since the fix must go to the same one.",
+          subagents: [{ nickname: "Frigg", state: "waiting" }, { nickname: "Thor", state: "waiting" }],
+        },
+      ],
+    },
+    {
+      key: "infra-tools", untiled: 1,
+      sessions: [
+        {
+          nickname: "Rorschach", harness: "claude", model: "opus",
+          state: "blocked", age: "12s", ageSeconds: 12,
+          title: "Tear down staging",
+          tool: "$ terraform destroy -auto-approve",
+          you: "tear down staging, we're rebuilding it from the new module",
+        },
+      ],
+    },
+    {
+      key: "mobile-app",
+      sessions: [
+        {
+          nickname: "Frigg", harness: "opencode", model: null,
+          state: "waiting", age: "1m", ageSeconds: 60,
+          title: "Update app icon assets",
+          body: "Regenerated all 18 icon sizes from the new 1024px source and updated Contents.json. Done.",
+        },
+        {
+          nickname: "Njord", harness: "opencode", model: null,
+          state: "running", age: "6m", ageSeconds: 360,
+          title: "Fix push notification token refresh",
+          action: { verb: "edit", text: "NotificationManager.swift" },
+          recent: [
+            { verb: "search", text: "didRegister" },
+            { verb: "read", text: "AppDelegate.swift" },
+            { verb: "shell", text: "swift build" },
+          ],
+          subagents: [
+            { nickname: "reviewer", state: "waiting" },
+            { nickname: "tester", state: "running", action: { verb: "shell", text: "xcodebuild test" } },
+          ],
+        },
+      ],
+    },
+    {
+      key: "scratch-cli",
+      sessions: [
+        {
+          nickname: "Verdi", harness: "claude", model: "sonnet",
+          state: "running", age: "45s", ageSeconds: 45,
+          title: "Prototype faster arg parser",
+          action: { verb: "shell", text: "cargo bench" },
+        },
+      ],
+    },
+  ];
+}
+
+function sparseProjects() {
+  return [
+    {
+      key: "web-dashboard",
+      sessions: [{
+        nickname: "Verdi-13", harness: "claude", model: "opus",
+        state: "waiting", age: "17s", ageSeconds: 17,
+        title: "Counting 1-5", body: "1, 2, 3, 4, 5",
+      }],
+    },
+    {
+      key: "mobile-app",
+      sessions: [{
+        nickname: "Handel-14", harness: "opencode", model: null,
+        state: "waiting", age: "7s", ageSeconds: 7,
+        title: "Counting 1-5",
+        body: "Both file writes are pending. Two facts already stand out from the partial report: Claude tiles never get a wire title, and Claude parses the model name and then throws it away.",
+        subagents: [{ nickname: "Sibelius", state: "running", action: { verb: "shell", text: "mkdir proje…" } }],
+      }],
+    },
+    {
+      key: "scratch-cli",
+      sessions: [{
+        nickname: "Skadi-12", harness: "opencode", model: null,
+        state: "waiting", age: "7s", ageSeconds: 7,
+        title: "Counting 1-5", body: "1, 2, 3, 4, 5 — count: 5",
+      }],
+    },
+  ];
+}
+
+const STATS_DENSE = { projectCount: 4, sessionCount: 9, needYou: 3, hasBlocked: true, running: 4, windowLabel: "15m", live: 7, idle: 2, hiddenCount: 1, hiddenLabel: "project" };
+const STATS_SPARSE = { projectCount: 14, sessionCount: 163, needYou: 3, hasBlocked: false, running: 1, windowLabel: "5m", live: 3, idle: 160, hiddenCount: 11, hiddenLabel: "projects" };
+
+function scenarioData(key) {
+  if (key === "dense") return { projects: denseProjects(), stats: STATS_DENSE, selected: "Rorschach" };
+  return { projects: sparseProjects(), stats: STATS_SPARSE, selected: "Handel-14" };
+}
+
+function isFreshAge(session) {
+  if (session.state === "blocked") return true;
+  return session.ageSeconds !== undefined && session.ageSeconds < 300;
+}
+function projectStateCounts(project) {
+  const counts = { blocked: 0, waiting: 0, running: 0 };
+  project.sessions.forEach((s) => { if (counts[s.state] !== undefined) counts[s.state]++; });
+  return counts;
+}
+
+/* ============================================================================
+   OPTION A — FRAMES
+   Rounded boxes on GUTTER, no fills. Project identity carried by a colored
+   dot in the top border. Selection highlights the enclosing border segments.
+   ========================================================================= */
+
+const FRAME_BORDER = PALETTE.TEXT_DIM;
+const FRAME_ACCENT = "#ff9e64";
+const PROJECT_HUES = ["#bb9af7", "#9ece6a", "#73daca", "#ff79c6"];
+
+function framesTileLines(session, contentWidth) {
+  const fresh = isFreshAge(session);
+  const glyphFg = stateColor(session.state);
+  const bold = fresh;
+  const lines = [];
+
+  const titleText = session.title || session.nickname;
+  const harnessIcon = session.harness === "claude" ? icon("claude") : icon("opencode");
+  const harnessLabel = harnessIcon + " " + session.harness;
+  const titleMax = Math.max(1, contentWidth - 2 - harnessLabel.length - 2);
+  const truncatedTitle = truncate(titleText, titleMax);
+  const titleSegs = [
+    { text: stateGlyph(session.state), fg: glyphFg, bold },
+    { text: " ", fg: null },
+    { text: truncatedTitle, fg: PALETTE.TEXT_PRIMARY, bold: true },
+  ];
+  const usedLen = 2 + truncatedTitle.length;
+  const padLen = Math.max(2, contentWidth - usedLen - harnessLabel.length);
+  titleSegs.push({ text: " ".repeat(padLen), fg: null });
+  titleSegs.push({ text: harnessIcon, fg: PALETTE.TEXT_SECONDARY });
+  titleSegs.push({ text: " " + session.harness, fg: PALETTE.TEXT_SECONDARY });
+  lines.push({ segs: titleSegs });
+
+  const handleSegs = [
+    { text: session.nickname, fg: PALETTE.TEXT_SECONDARY },
+    { text: " · ", fg: PALETTE.TEXT_DIM },
+    { text: session.state, fg: glyphFg, bold },
+    { text: " " + session.age, fg: PALETTE.TEXT_DIM },
+  ];
+  if (session.model) handleSegs.push({ text: " · " + session.model, fg: PALETTE.TEXT_DIM });
+  lines.push({ segs: handleSegs });
+
+  lines.push({ segs: [] });
+
+  if (session.state === "blocked") {
+    lines.push({ segs: [{ text: session.tool, fg: PALETTE.TEXT_PRIMARY }] });
+    lines.push({ segs: [{ text: "wants permission to run", fg: PALETTE.TEXT_DIM }] });
+  } else if (session.state === "waiting" && session.body) {
+    const wrapped = wrapText(session.body, contentWidth).slice(0, 6);
+    const bodyFg = fresh ? PALETTE.TEXT_PRIMARY : PALETTE.TEXT_SECONDARY;
+    wrapped.forEach((line) => lines.push({ segs: [{ text: line, fg: bodyFg }] }));
+  } else if (session.state === "running") {
+    if (session.action) lines.push({ segs: [{ text: icon(session.action.verb) + " " + session.action.text, fg: PALETTE.TEXT_PRIMARY }] });
+    (session.recent || []).slice(0, 4).forEach((a) => lines.push({ segs: [{ text: icon(a.verb) + " " + a.text, fg: PALETTE.TEXT_DIM }] }));
+  }
+
+  const hasSubagents = session.subagents && session.subagents.length;
+  const hasYou = !!session.you;
+  if (hasSubagents || hasYou) lines.push({ segs: [] });
+  if (hasSubagents) {
+    session.subagents.slice(0, 3).forEach((sub) => {
+      const segs = [
+        { text: "└ ", fg: PALETTE.TEXT_DIM },
+        { text: stateGlyph(sub.state), fg: stateColor(sub.state) },
+        { text: " " + sub.nickname, fg: PALETTE.TEXT_SECONDARY },
+      ];
+      if (sub.action) segs.push({ text: "  " + icon(sub.action.verb) + " " + sub.action.text, fg: PALETTE.TEXT_SECONDARY });
+      lines.push({ segs });
+    });
+  }
+  if (hasYou) {
+    wrapText("you: " + session.you, contentWidth).slice(0, 2).forEach((line) => lines.push({ segs: [{ text: line, fg: PALETTE.TEXT_DIM }] }));
+  }
+  return lines;
+}
+
+// Draws one project box (border + tiles + dividers). Returns box height used.
+function drawFrameBox(grid, r0, c0, width, project, dotColor, selectedNickname) {
+  const contentWidth = width - 4;
+  const tileLineSets = project.sessions.map((s) => framesTileLines(s, contentWidth));
+  const tileHeights = tileLineSets.map((l) => l.length);
+  const dividerCount = Math.max(0, project.sessions.length - 1);
+  const height = 2 + tileHeights.reduce((a, b) => a + b, 0) + dividerCount;
+  const c1 = c0 + width - 1;
+  const r1 = r0 + height - 1;
+
+  const selIdx = project.sessions.findIndex((s) => s.nickname === selectedNickname);
+
+  // top border
+  fillRun(grid, r0, c0 + 1, c1 - 1, "─", FRAME_BORDER, PALETTE.GUTTER);
+  putChar(grid, r0, c0, "╭", FRAME_BORDER, PALETTE.GUTTER);
+  putChar(grid, r0, c1, "╮", FRAME_BORDER, PALETTE.GUTTER);
+  let tc = c0 + 2;
+  putChar(grid, r0, tc, "●", dotColor, PALETTE.GUTTER, false); tc += 2;
+  tc = writeText(grid, r0, tc, c1 - 2, project.key, PALETTE.TEXT_PRIMARY, PALETTE.GUTTER, true);
+  tc = writeText(grid, r0, tc, c1 - 2, " ", null, PALETTE.GUTTER, false);
+
+  const counts = [];
+  const pc = projectStateCounts(project);
+  ["blocked", "waiting", "running"].forEach((st) => { if (pc[st] > 0) counts.push({ text: stateGlyph(st) + " " + pc[st], fg: stateColor(st) }); });
+  let tail = project.untiled ? "  +" + project.untiled : "";
+  let countsLen = 0;
+  counts.forEach((seg, i) => { countsLen += seg.text.length; if (i < counts.length - 1) countsLen += 2; });
+  countsLen += tail.length;
+  let cc = c1 - 2 - countsLen + 1;
+  counts.forEach((seg, i) => {
+    cc = writeText(grid, r0, cc, c1 - 2, seg.text, seg.fg, PALETTE.GUTTER, false);
+    if (i < counts.length - 1) cc = writeText(grid, r0, cc, c1 - 2, "  ", null, PALETTE.GUTTER, false);
+  });
+  if (tail) writeText(grid, r0, cc, c1 - 2, tail, PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+
+  // bottom border
+  const bottomColor = selIdx === project.sessions.length - 1 ? FRAME_ACCENT : FRAME_BORDER;
+  fillRun(grid, r1, c0 + 1, c1 - 1, "─", bottomColor, PALETTE.GUTTER);
+  putChar(grid, r1, c0, "╰", bottomColor, PALETTE.GUTTER);
+  putChar(grid, r1, c1, "╯", bottomColor, PALETTE.GUTTER);
+
+  // tiles
+  let row = r0 + 1;
+  tileLineSets.forEach((lines, idx) => {
+    const isSelected = idx === selIdx;
+    const sideColor = isSelected ? FRAME_ACCENT : FRAME_BORDER;
+    lines.forEach((line, i) => {
+      const rr = row + i;
+      putChar(grid, rr, c0, "│", sideColor, PALETTE.GUTTER, false);
+      putChar(grid, rr, c1, "│", sideColor, PALETTE.GUTTER, false);
+      let c = c0 + 2;
+      for (const seg of line.segs) {
+        for (const ch of seg.text) {
+          if (c > c1 - 2) break;
+          putChar(grid, rr, c, ch, seg.fg === null ? PALETTE.TEXT_PRIMARY : seg.fg, PALETTE.GUTTER, !!seg.bold);
+          c++;
+        }
+        if (c > c1 - 2) break;
+      }
+    });
+    row += lines.length;
+    if (idx < tileLineSets.length - 1) {
+      const nextSelected = idx + 1 === selIdx;
+      const dividerColor = (isSelected || nextSelected) ? FRAME_ACCENT : FRAME_BORDER;
+      fillRun(grid, row, c0 + 1, c1 - 1, "─", dividerColor, PALETTE.GUTTER);
+      putChar(grid, row, c0, "├", dividerColor, PALETTE.GUTTER, false);
+      putChar(grid, row, c1, "┤", dividerColor, PALETTE.GUTTER, false);
+      row += 1;
+    }
+  });
+
+  return height;
+}
+
+function frameBoxHeight(project, width) {
+  const contentWidth = width - 4;
+  const dividerCount = Math.max(0, project.sessions.length - 1);
+  let h = 2 + dividerCount;
+  project.sessions.forEach((s) => { h += framesTileLines(s, contentWidth).length; });
+  return h;
+}
+
+function drawHeaderFrames(grid, stats) {
+  const r = 0;
+  fillRect(grid, r, 0, r, COLS - 1, PALETTE.GUTTER);
+  let c = 1;
+  c = writeText(grid, r, c, COLS - 2, "↪ sessions", FRAME_ACCENT, PALETTE.GUTTER, true);
+  c = writeText(grid, r, c, COLS - 2, "   ", null, PALETTE.GUTTER, false);
+  c = writeText(grid, r, c, COLS - 2, stats.projectCount + " projects · " + stats.sessionCount + " sessions", PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+  const needYouGlyph = stats.hasBlocked ? "■" : "●";
+  const needYouFg = stats.hasBlocked ? PALETTE.BLOCKED : PALETTE.WAITING;
+  const segs = [{ text: needYouGlyph, fg: needYouFg }, { text: " " + stats.needYou + " need you", fg: PALETTE.WAITING }];
+  if (stats.running > 0) {
+    segs.push({ text: "   ", fg: null });
+    segs.push({ text: SPINNER_FRAMES[spinnerIndex], fg: PALETTE.RUNNING });
+    segs.push({ text: " " + stats.running + " running", fg: PALETTE.RUNNING });
+  }
+  let len = 0; segs.forEach((s) => len += s.text.length);
+  let rc = COLS - 2 - len + 1;
+  segs.forEach((seg) => { rc = writeText(grid, r, rc, COLS - 2, seg.text, seg.fg, PALETTE.GUTTER, false); });
+}
+
+function drawFooterFrames(grid, stats) {
+  const r = ROWS - 1;
+  fillRect(grid, r, 0, r, COLS - 1, PALETTE.PLATE);
+  const keys = [
+    { k: "j/k", w: "move" }, { k: "]", w: "window" }, { k: "a", w: "all" },
+    { k: "?", w: "help" }, { k: "q", w: "quit" },
+  ];
+  let c = 1;
+  keys.forEach((item, i) => {
+    c = writeText(grid, r, c, COLS - 2, item.k, FRAME_ACCENT, PALETTE.PLATE, true);
+    c = writeText(grid, r, c, COLS - 2, "/" + item.w + "   ", PALETTE.TEXT_SECONDARY, PALETTE.PLATE, false);
+  });
+  const right = "window " + stats.windowLabel + " · " + stats.live + " live · " + stats.idle + " idle";
+  writeTextRight(grid, r, COLS - 2, right, PALETTE.TEXT_DIM, PALETTE.PLATE, false);
+}
+
+function renderFrames(scenario) {
+  const grid = makeGrid();
+  drawHeaderFrames(grid, scenario.stats);
+  drawFooterFrames(grid, scenario.stats);
+
+  const bodyTop = 1, bodyBottom = ROWS - 2;
+  let columns;
+  if (scenario.key === "dense") {
+    columns = [
+      { x0: 0, width: 48, projects: [scenario.projects[0], scenario.projects[1]] },
+      { x0: 49, width: 81, projects: [scenario.projects[2], scenario.projects[3]] },
+      { x0: 131, width: 19, projects: [scenario.projects[4]] },
+    ];
+  } else {
+    columns = [
+      { x0: 0, width: 48, projects: [scenario.projects[0]] },
+      { x0: 49, width: 48, projects: [scenario.projects[1]] },
+      { x0: 98, width: 52, projects: [scenario.projects[2]] },
+    ];
+  }
+
+  columns.forEach((col) => {
+    let row = bodyTop;
+    col.projects.forEach((project) => {
+      const dotColor = PROJECT_HUES[scenario.projects.indexOf(project) % PROJECT_HUES.length];
+      const h = frameBoxHeight(project, col.width);
+      if (row + h - 1 > bodyBottom) return;
+      drawFrameBox(grid, row, col.x0, col.width, project, dotColor, scenario.selected);
+      row += h + 1;
+    });
+  });
+
+  return grid;
+}
+
+/* ============================================================================
+   OPTION B — LEDGER
+   Zebra table rows, no borders. Grouping is heading + alternating background.
+   ========================================================================= */
+
+function ledgerRowSegs(session, titleWidth) {
+  const fresh = isFreshAge(session);
+  const glyphFg = stateColor(session.state);
+  const titleText = session.title || session.nickname;
+  const segs = [];
+  segs.push({ text: stateGlyph(session.state), fg: glyphFg, bold: fresh });
+  segs.push({ text: " ", fg: null });
+  segs.push({ text: padRight(truncate(titleText, titleWidth), titleWidth), fg: PALETTE.TEXT_PRIMARY, bold: true });
+  segs.push({ text: " ", fg: null });
+  segs.push({ text: padRight(session.nickname, 10), fg: PALETTE.TEXT_SECONDARY });
+  segs.push({ text: " ", fg: null });
+  segs.push({ text: padRight(session.state, 8), fg: glyphFg, bold: fresh });
+  segs.push({ text: " ", fg: null });
+  segs.push({ text: padRight(session.age, 5), fg: PALETTE.TEXT_DIM });
+  segs.push({ text: " ", fg: null });
+  segs.push({ text: padRight(session.model || "", 7), fg: PALETTE.TEXT_DIM });
+  segs.push({ text: " ", fg: null });
+  segs.push({ text: session.harness === "claude" ? icon("claude") : icon("opencode"), fg: PALETTE.TEXT_SECONDARY });
+  return segs;
+}
+
+function ledgerDetailLine(session, width) {
+  if (session.state === "blocked") return { text: session.tool, fg: PALETTE.TEXT_PRIMARY };
+  if (session.state === "running" && session.action) return { text: icon(session.action.verb) + " " + session.action.text, fg: PALETTE.TEXT_PRIMARY };
+  if (session.body) return { text: firstSentence(session.body, width), fg: PALETTE.TEXT_SECONDARY };
+  return null;
+}
+
+function buildLedgerBlock(session, contentWidth, titleWidth, selected) {
+  const lines = [];
+  lines.push({ segs: ledgerRowSegs(session, titleWidth) });
+
+  if (!selected) {
+    const detail = ledgerDetailLine(session, contentWidth - 2);
+    if (detail) lines.push({ segs: [{ text: "  " + detail.text, fg: detail.fg }] });
+    if (session.subagents && session.subagents.length) {
+      const parts = session.subagents.map((s) => stateGlyph(s.state) + " " + s.nickname);
+      lines.push({ segs: [{ text: "  └ ", fg: PALETTE.TEXT_DIM }, { text: parts.join("  · "), fg: PALETTE.TEXT_SECONDARY }] });
+    }
+    return lines;
+  }
+
+  // expanded (selected) session
+  if (session.state === "blocked") {
+    lines.push({ segs: [{ text: "  " + session.tool, fg: PALETTE.TEXT_PRIMARY }] });
+    lines.push({ segs: [{ text: "  wants permission to run", fg: PALETTE.TEXT_DIM }] });
+  } else if (session.state === "waiting" && session.body) {
+    const fresh = isFreshAge(session);
+    wrapText(session.body, contentWidth - 2).forEach((line) => {
+      lines.push({ segs: [{ text: "  " + line, fg: fresh ? PALETTE.TEXT_PRIMARY : PALETTE.TEXT_SECONDARY }] });
+    });
+  } else if (session.state === "running") {
+    if (session.action) lines.push({ segs: [{ text: "  " + icon(session.action.verb) + " " + session.action.text, fg: PALETTE.TEXT_PRIMARY }] });
+    (session.recent || []).forEach((a) => lines.push({ segs: [{ text: "  " + icon(a.verb) + " " + a.text, fg: PALETTE.TEXT_DIM }] }));
+  }
+  if (session.subagents && session.subagents.length) {
+    session.subagents.forEach((sub) => {
+      const segs = [{ text: "  └ ", fg: PALETTE.TEXT_DIM }, { text: stateGlyph(sub.state), fg: stateColor(sub.state) }, { text: " " + sub.nickname, fg: PALETTE.TEXT_SECONDARY }];
+      if (sub.action) segs.push({ text: "  " + icon(sub.action.verb) + " " + sub.action.text, fg: PALETTE.TEXT_SECONDARY });
+      lines.push({ segs });
+    });
+  }
+  if (session.you) {
+    wrapText("you: " + session.you, contentWidth - 2).forEach((line) => lines.push({ segs: [{ text: "  " + line, fg: PALETTE.TEXT_DIM }] }));
+  }
+  return lines;
+}
+
+function drawLedgerRegion(grid, r0, c0, width, project, selectedNickname) {
+  const c1 = c0 + width - 1;
+  fillRun(grid, r0, c0, c1, " ", PALETTE.TEXT_PRIMARY, PALETTE.GUTTER);
+  let c = writeText(grid, r0, c0, c1 - 1, project.key, PALETTE.TEXT_PRIMARY, PALETTE.GUTTER, true);
+  c = writeText(grid, r0, c, c1 - 1, " ", null, PALETTE.GUTTER, false);
+
+  const pc = projectStateCounts(project);
+  const counts = [];
+  ["blocked", "waiting", "running"].forEach((st) => { if (pc[st] > 0) counts.push({ text: stateGlyph(st) + " " + pc[st], fg: stateColor(st) }); });
+  let tail = project.untiled ? "  +" + project.untiled : "";
+  let countsLen = 0;
+  counts.forEach((seg, i) => { countsLen += seg.text.length; if (i < counts.length - 1) countsLen += 2; });
+  countsLen += tail.length;
+  const ruleEnd = c1 - countsLen - 2;
+  fillRun(grid, r0, c, ruleEnd, "─", PALETTE.TEXT_DIM, PALETTE.GUTTER);
+  let cc = ruleEnd + 2;
+  counts.forEach((seg, i) => {
+    cc = writeText(grid, r0, cc, c1, seg.text, seg.fg, PALETTE.GUTTER, false);
+    if (i < counts.length - 1) cc = writeText(grid, r0, cc, c1, "  ", null, PALETTE.GUTTER, false);
+  });
+  if (tail) writeText(grid, r0, cc, c1, tail, PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+
+  const titleWidth = Math.max(10, width - 40);
+  let row = r0 + 1;
+  project.sessions.forEach((session, i) => {
+    const selected = session.nickname === selectedNickname;
+    const bg = selected ? PALETTE.TILE_SELECTED : (i % 2 === 0 ? PALETTE.TILE : PALETTE.PLATE);
+    const lines = buildLedgerBlock(session, width, titleWidth, selected);
+    fillRect(grid, row, c0, row + lines.length - 1, c1, bg);
+    lines.forEach((line, li) => {
+      let cx = c0 + 1;
+      for (const seg of line.segs) {
+        for (const ch of seg.text) {
+          if (cx > c1 - 1) break;
+          putChar(grid, row + li, cx, ch, seg.fg === null ? PALETTE.TEXT_PRIMARY : seg.fg, bg, !!seg.bold);
+          cx++;
+        }
+        if (cx > c1 - 1) break;
+      }
+    });
+    row += lines.length;
+  });
+  return row - r0;
+}
+
+function ledgerRegionHeight(project, width, selectedNickname) {
+  const titleWidth = Math.max(10, width - 40);
+  let h = 1;
+  project.sessions.forEach((session) => {
+    const selected = session.nickname === selectedNickname;
+    h += buildLedgerBlock(session, width, titleWidth, selected).length;
+  });
+  return h;
+}
+
+function drawHeaderLedger(grid, stats) {
+  const r = 0;
+  fillRect(grid, r, 0, r, COLS - 1, PALETTE.GUTTER);
+  let c = 1;
+  c = writeText(grid, r, c, COLS - 2, "⌂ sessions", PALETTE.TEXT_PRIMARY, PALETTE.GUTTER, true);
+  c = writeText(grid, r, c, COLS - 2, "   ", null, PALETTE.GUTTER, false);
+  c = writeText(grid, r, c, COLS - 2, stats.projectCount + " projects · " + stats.sessionCount + " sessions", PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+  const needYouGlyph = stats.hasBlocked ? "■" : "●";
+  const needYouFg = stats.hasBlocked ? PALETTE.BLOCKED : PALETTE.WAITING;
+  const segs = [{ text: needYouGlyph, fg: needYouFg }, { text: " " + stats.needYou + " need you", fg: PALETTE.WAITING }];
+  if (stats.running > 0) {
+    segs.push({ text: "   ", fg: null });
+    segs.push({ text: SPINNER_FRAMES[spinnerIndex], fg: PALETTE.RUNNING });
+    segs.push({ text: " " + stats.running + " running", fg: PALETTE.RUNNING });
+  }
+  let len = 0; segs.forEach((s) => len += s.text.length);
+  let rc = COLS - 2 - len + 1;
+  segs.forEach((seg) => { rc = writeText(grid, r, rc, COLS - 2, seg.text, seg.fg, PALETTE.GUTTER, false); });
+}
+
+function drawFooterLedger(grid, stats) {
+  const r = ROWS - 1;
+  fillRect(grid, r, 0, r, COLS - 1, PALETTE.GUTTER);
+  const text = " window " + stats.windowLabel + " · " + stats.live + " live · " + stats.idle + " idle · " + stats.hiddenCount + " " + stats.hiddenLabel + " hidden";
+  writeText(grid, r, 1, COLS - 2, text, PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+  writeTextRight(grid, r, COLS - 2, "? help", PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+}
+
+function renderLedger(scenario) {
+  const grid = makeGrid();
+  drawHeaderLedger(grid, scenario.stats);
+  drawFooterLedger(grid, scenario.stats);
+
+  const bodyTop = 1, bodyBottom = ROWS - 2;
+  let columns;
+  if (scenario.key === "dense") {
+    columns = [
+      { x0: 0, width: 72, projects: [scenario.projects[0], scenario.projects[1]] },
+      { x0: 74, width: 76, projects: [scenario.projects[2], scenario.projects[3], scenario.projects[4]] },
+    ];
+  } else {
+    columns = [
+      { x0: 0, width: 48, projects: [scenario.projects[0]] },
+      { x0: 49, width: 48, projects: [scenario.projects[1]] },
+      { x0: 98, width: 52, projects: [scenario.projects[2]] },
+    ];
+  }
+
+  columns.forEach((col) => {
+    let row = bodyTop;
+    col.projects.forEach((project) => {
+      const h = ledgerRegionHeight(project, col.width, scenario.selected);
+      if (row + h - 1 > bodyBottom) return;
+      drawLedgerRegion(grid, row, col.x0, col.width, project, scenario.selected);
+      row += h + 1;
+    });
+  });
+
+  return grid;
+}
+
+/* ============================================================================
+   OPTION C — GLYPH
+   fastfetch-style: one flat background, rule-titled frames, tree connectors,
+   icons only on title and subagent rows.
+   ========================================================================= */
+
+const GLYPH_BG = "#1a1b26";
+const GLYPH_RULE = "#3b4261";
+const GLYPH_TEXT = "#a9b1d6";
+const GLYPH_BRIGHT = "#c0caf5";
+const GLYPH_ICON = "#7dcfff";
+const GLYPH_RUNNING = "#7dcfff";
+const GLYPH_WAITING = "#e0af68";
+const GLYPH_BLOCKED = "#f7768e";
+const GLYPH_DIM = "#565f89";
+
+function glyphStateColor(state) {
+  if (state === "blocked") return GLYPH_BLOCKED;
+  if (state === "waiting") return GLYPH_WAITING;
+  if (state === "running") return GLYPH_RUNNING;
+  return GLYPH_DIM;
+}
+function glyphStateGlyph(state) {
+  if (state === "blocked") return "■";
+  if (state === "waiting") return "●";
+  if (state === "running") return SPINNER_FRAMES[spinnerIndex];
+  return "○";
+}
+
+function buildGlyphSessionLines(session, contentWidth, selected) {
+  const fresh = isFreshAge(session);
+  const stColor = glyphStateColor(session.state);
+  const lines = [];
+  const conn = selected ? GLYPH_ICON : GLYPH_RULE;
+  const harnessIcon = session.harness === "claude" ? icon("claude") : icon("opencode");
+
+  // title row
+  const rightText = glyphStateGlyph(session.state) + " " + session.state + " " + session.age;
+  const prefix = (selected ? "▸" : " ") + harnessIcon + " ";
+  const titleMax = Math.max(1, contentWidth - prefix.length - rightText.length - 1);
+  const titleText = truncate(session.title || session.nickname, titleMax);
+  const titleSegs = [
+    { text: selected ? "▸" : " ", fg: GLYPH_ICON },
+    { text: harnessIcon, fg: GLYPH_ICON },
+    { text: " ", fg: null },
+    { text: titleText, fg: GLYPH_BRIGHT, bold: true },
+  ];
+  const pad = Math.max(1, contentWidth - (prefix.length + titleText.length) - rightText.length);
+  titleSegs.push({ text: " ".repeat(pad), fg: null });
+  titleSegs.push({ text: glyphStateGlyph(session.state), fg: stColor, bold: fresh });
+  titleSegs.push({ text: " " + session.state + " " + session.age, fg: stColor, bold: fresh });
+  lines.push({ segs: titleSegs });
+
+  // handle row
+  const handleSegs = [{ text: "├", fg: conn }, { text: "  ", fg: null }];
+  handleSegs.push({ text: session.nickname, fg: GLYPH_TEXT });
+  if (session.model) handleSegs.push({ text: " · " + session.model, fg: GLYPH_DIM });
+  lines.push({ segs: handleSegs });
+
+  if (session.state === "blocked") {
+    lines.push({ segs: [{ text: "├", fg: conn }, { text: "  " + session.tool, fg: GLYPH_TEXT }] });
+    lines.push({ segs: [{ text: "└", fg: conn }, { text: "  wants permission to run", fg: GLYPH_DIM }] });
+  } else if (session.state === "waiting" && session.body) {
+    const wrapped = wrapText(session.body, contentWidth - 3).slice(0, 6);
+    wrapped.forEach((line, i) => {
+      const isLast = i === wrapped.length - 1;
+      lines.push({ segs: [{ text: isLast ? "└" : "├", fg: conn }, { text: "  " + line, fg: fresh ? GLYPH_BRIGHT : GLYPH_TEXT }] });
+    });
+  } else if (session.state === "running") {
+    const rows = [];
+    if (session.action) rows.push(icon(session.action.verb) + " " + session.action.text);
+    (session.recent || []).slice(0, 4).forEach((a) => rows.push(icon(a.verb) + " " + a.text));
+    rows.forEach((text, i) => {
+      const isLast = i === rows.length - 1 && !(session.subagents && session.subagents.length);
+      lines.push({ segs: [{ text: isLast ? "└" : "├", fg: conn }, { text: "  " + text, fg: i === 0 ? GLYPH_BRIGHT : GLYPH_DIM }] });
+    });
+  }
+
+  if (session.subagents && session.subagents.length) {
+    session.subagents.forEach((sub, i) => {
+      const isLast = i === session.subagents.length - 1;
+      const segs = [
+        { text: isLast ? "└" : "├", fg: conn },
+        { text: " ", fg: null },
+        { text: icon("subagent"), fg: GLYPH_ICON },
+        { text: " " + sub.nickname + " · " + sub.state, fg: GLYPH_TEXT },
+      ];
+      if (sub.action) segs.push({ text: " · " + icon(sub.action.verb) + " " + sub.action.text, fg: GLYPH_TEXT });
+      lines.push({ segs });
+    });
+  }
+
+  return lines;
+}
+
+function drawGlyphBox(grid, r0, c0, width, project, selectedNickname) {
+  const contentWidth = width - 4;
+  const sessionLineSets = project.sessions.map((s) => buildGlyphSessionLines(s, contentWidth, s.nickname === selectedNickname));
+  const height = 2 + sessionLineSets.reduce((a, l) => a + l.length, 0) + Math.max(0, project.sessions.length - 1);
+  const c1 = c0 + width - 1;
+  const r1 = r0 + height - 1;
+
+  // top rule with title + plain counts
+  fillRun(grid, r0, c0, c1, "─", GLYPH_RULE, GLYPH_BG);
+  putChar(grid, r0, c0, "┌", GLYPH_RULE, GLYPH_BG, false);
+  putChar(grid, r0, c1, "┐", GLYPH_RULE, GLYPH_BG, false);
+  let tc = c0 + 2;
+  tc = writeText(grid, r0, tc, c1 - 2, project.key, GLYPH_BRIGHT, GLYPH_BG, true);
+  tc = writeText(grid, r0, tc, c1 - 2, " ", null, GLYPH_BG, false);
+
+  const pc = projectStateCounts(project);
+  const nums = [];
+  ["blocked", "waiting", "running"].forEach((st) => { if (pc[st] > 0) nums.push({ text: String(pc[st]), fg: glyphStateColor(st) }); });
+  let numsLen = 0; nums.forEach((n, i) => { numsLen += n.text.length; if (i < nums.length - 1) numsLen += 1; });
+  let nc = c1 - 2 - numsLen + 1;
+  nums.forEach((n, i) => {
+    nc = writeText(grid, r0, nc, c1 - 2, n.text, n.fg, GLYPH_BG, false);
+    if (i < nums.length - 1) nc = writeText(grid, r0, nc, c1 - 2, " ", null, GLYPH_BG, false);
+  });
+
+  // bottom rule
+  fillRun(grid, r1, c0, c1, "─", GLYPH_RULE, GLYPH_BG);
+  putChar(grid, r1, c0, "└", GLYPH_RULE, GLYPH_BG, false);
+  putChar(grid, r1, c1, "┘", GLYPH_RULE, GLYPH_BG, false);
+
+  let row = r0 + 1;
+  sessionLineSets.forEach((lines, idx) => {
+    lines.forEach((line, i) => {
+      const rr = row + i;
+      putChar(grid, rr, c0, "│", GLYPH_RULE, GLYPH_BG, false);
+      putChar(grid, rr, c1, "│", GLYPH_RULE, GLYPH_BG, false);
+      let c = c0 + 2;
+      for (const seg of line.segs) {
+        for (const ch of seg.text) {
+          if (c > c1 - 2) break;
+          putChar(grid, rr, c, ch, seg.fg === null ? GLYPH_TEXT : seg.fg, GLYPH_BG, !!seg.bold);
+          c++;
+        }
+        if (c > c1 - 2) break;
+      }
+    });
+    row += lines.length;
+    if (idx < sessionLineSets.length - 1) {
+      putChar(grid, row, c0, "│", GLYPH_RULE, GLYPH_BG, false);
+      putChar(grid, row, c1, "│", GLYPH_RULE, GLYPH_BG, false);
+      row += 1;
+    }
+  });
+
+  return height;
+}
+
+function glyphBoxHeight(project, width, selectedNickname) {
+  const contentWidth = width - 4;
+  let h = 2 + Math.max(0, project.sessions.length - 1);
+  project.sessions.forEach((s) => { h += buildGlyphSessionLines(s, contentWidth, s.nickname === selectedNickname).length; });
+  return h;
+}
+
+function drawHeaderGlyph(grid, stats) {
+  const r = 0;
+  fillRun(grid, r, 0, COLS - 1, "─", GLYPH_RULE, GLYPH_BG);
+  let c = 1;
+  c = writeText(grid, r, c, COLS - 2, " sessions ", GLYPH_BRIGHT, GLYPH_BG, true);
+  c = writeText(grid, r, c, COLS - 2, "  " + stats.projectCount + " projects · " + stats.sessionCount + " sessions  ", GLYPH_TEXT, GLYPH_BG, false);
+
+  const needYouGlyph = stats.hasBlocked ? "■" : "●";
+  const needYouFg = stats.hasBlocked ? GLYPH_BLOCKED : GLYPH_WAITING;
+  const segs = [{ text: " " + needYouGlyph, fg: needYouFg }, { text: " " + stats.needYou + " need you ", fg: GLYPH_WAITING }];
+  if (stats.running > 0) {
+    segs.push({ text: SPINNER_FRAMES[spinnerIndex], fg: GLYPH_RUNNING });
+    segs.push({ text: " " + stats.running + " running ", fg: GLYPH_RUNNING });
+  }
+  let len = 0; segs.forEach((s) => len += s.text.length);
+  let rc = COLS - 2 - len + 1;
+  segs.forEach((seg) => { rc = writeText(grid, r, rc, COLS - 2, seg.text, seg.fg, GLYPH_BG, false); });
+}
+
+function drawFooterGlyph(grid, stats) {
+  const r = ROWS - 1;
+  fillRect(grid, r, 0, r, COLS - 1, GLYPH_BG);
+  const text = " window " + stats.windowLabel + " · " + stats.live + " live · " + stats.idle + " idle";
+  writeText(grid, r, 1, COLS - 2, text, GLYPH_DIM, GLYPH_BG, false);
+  writeTextRight(grid, r, COLS - 2, "? help", GLYPH_DIM, GLYPH_BG, false);
+}
+
+function renderGlyph(scenario) {
+  const grid = makeGrid(GLYPH_BG);
+  drawHeaderGlyph(grid, scenario.stats);
+  drawFooterGlyph(grid, scenario.stats);
+
+  const bodyTop = 1, bodyBottom = ROWS - 2;
+  let columns;
+  if (scenario.key === "dense") {
+    columns = [
+      { x0: 0, width: 48, projects: [scenario.projects[0], scenario.projects[1]] },
+      { x0: 49, width: 81, projects: [scenario.projects[2], scenario.projects[3]] },
+      { x0: 131, width: 19, projects: [scenario.projects[4]] },
+    ];
+  } else {
+    columns = [
+      { x0: 0, width: 48, projects: [scenario.projects[0]] },
+      { x0: 49, width: 48, projects: [scenario.projects[1]] },
+      { x0: 98, width: 52, projects: [scenario.projects[2]] },
+    ];
+  }
+
+  columns.forEach((col) => {
+    let row = bodyTop;
+    col.projects.forEach((project) => {
+      const h = glyphBoxHeight(project, col.width, scenario.selected);
+      if (row + h - 1 > bodyBottom) return;
+      drawGlyphBox(grid, row, col.x0, col.width, project, scenario.selected);
+      row += h + 1;
+    });
+  });
+
+  return grid;
+}
+
+/* ============================== DOM output ============================== */
+
+function cellStyle(cell) {
+  return `color:${cell.fg};background:${cell.bg};${cell.bold ? "font-weight:700" : ""}`;
+}
+function paint(grid) {
+  const term = document.getElementById("term");
+  term.innerHTML = "";
+  for (let r = 0; r < ROWS; r++) {
+    const rowEl = document.createElement("div");
+    rowEl.className = "row";
+    let html = "";
+    for (let c = 0; c < COLS; c++) {
+      const cell = grid[r][c];
+      const ch = cell.ch === " " ? "&nbsp;" : escapeHtml(cell.ch);
+      html += `<span class="cell" style="${cellStyle(cell)}">${ch}</span>`;
+    }
+    rowEl.innerHTML = html;
+    term.appendChild(rowEl);
+  }
+}
+function escapeHtml(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+/* ============================== state & wiring ============================== */
+
+const THEME_META = {
+  A: { name: "Frames", thesis: "the frame tells you where a project starts and ends.", render: renderFrames },
+  B: { name: "Ledger", thesis: "sixty sessions on one screen, scanned by column; open one to read it.", render: renderLedger },
+  C: { name: "Glyph", thesis: "one calm hue, icons carry meaning, lines show structure.", render: renderGlyph },
+};
+
+let currentScenarioKey = "dense";
+let currentThemeKey = "A";
+
+function labelFor(themeKey, scenarioKey) { return `Option ${themeKey} ${THEME_META[themeKey].name} — ${scenarioKey}`; }
+
+function redraw() {
+  const scenario = scenarioData(currentScenarioKey);
+  scenario.key = currentScenarioKey;
+  const grid = THEME_META[currentThemeKey].render(scenario);
+  paint(grid);
+  document.getElementById("term").setAttribute("data-screen-label", labelFor(currentThemeKey, currentScenarioKey));
+}
+
+document.getElementById("btn-dense").addEventListener("click", () => {
+  currentScenarioKey = "dense";
+  document.getElementById("btn-dense").classList.add("active");
+  document.getElementById("btn-sparse").classList.remove("active");
+  redraw();
+});
+document.getElementById("btn-sparse").addEventListener("click", () => {
+  currentScenarioKey = "sparse";
+  document.getElementById("btn-sparse").classList.add("active");
+  document.getElementById("btn-dense").classList.remove("active");
+  redraw();
+});
+document.querySelectorAll(".pill").forEach((pill) => {
+  pill.addEventListener("click", () => {
+    currentThemeKey = pill.getAttribute("data-theme");
+    document.querySelectorAll(".pill").forEach((p) => p.classList.remove("active"));
+    pill.classList.add("active");
+    redraw();
+  });
+});
+document.querySelector('.pill[data-theme="A"]').classList.add("active");
+
+setInterval(() => {
+  spinnerIndex = (spinnerIndex + 1) % SPINNER_FRAMES.length;
+  redraw();
+}, 250);
+
+redraw();
+</script>
+<script src="review-overlay.js"></script>
+</body>
+</html>

@@ -9,6 +9,7 @@
 //! need to, and push whole-session-state upserts (or "this session is
 //! gone") onto the channel you're handed.
 
+use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
@@ -20,7 +21,7 @@ use crate::snapshot::{HarnessKind, SessionId, SessionSnapshot};
 /// `opencode/reconcile.rs` for where the opencode adapter fires this).
 /// There is no third, incremental variant — an adapter that wants to change
 /// one field of a session re-sends the whole snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum SessionEvent {
     // Boxed: `SessionSnapshot` is a few hundred bytes (it carries several
     // `String`/`Vec<String>` fields worth of tile content), and `Gone` is

@@ -13,25 +13,28 @@
 //! an async `select!` for no benefit this task needs; see this task's
 //! report.
 
+use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
-use ratatui::style::Modifier;
 use ratatui::Frame;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
 use crate::adapter::SessionEvent;
-use crate::mosaic::{self, DrawReport};
-use crate::snapshot::Timestamp;
+use crate::mosaic;
+use crate::quota::ProviderQuota;
+use crate::snapshot::{SessionId, SessionSnapshot, Timestamp};
 
+use super::activity::{ActivityLog, BUCKETS};
+use super::help;
 use super::keys::{self, Action};
 use super::live::LiveState;
 use super::nav::{self, TileId};
 use super::reclassify::reclassify;
 use super::terminal::TerminalGuard;
 use super::window::WindowState;
-use super::{footer, help};
 
 /// ~250ms responsiveness (`overview.md` R2) without busy-waiting: each loop
 /// iteration blocks in `event::poll` for at most this long, then always
@@ -47,8 +50,16 @@ pub struct App {
     should_quit: bool,
     /// Owned across the whole session so real frames actually benefit from
     /// `layout.md` R5.4's reflow gate (point 6) — a fresh cache per call
-    /// would be equivalent to always recomputing.
-    layout_cache: mosaic::LayoutCache,
+    /// would be equivalent to always recomputing the squarify geometry.
+    render_caches: mosaic::RenderCaches,
+    /// Per-session rolling change counts feeding the tile sparkline
+    /// (`tasks/2026-09-06-dashboard-activity-sparkline.design.md`).
+    activity: ActivityLog,
+    /// Quota band data source (`tasks/2026-09-06-dashboard-quota-band.
+    /// design.md` §1/§2). `None` until [`App::set_quota_rx`] is called
+    /// (no OpenQuota cache path was available) or until the poller's first
+    /// read completes.
+    quota_rx: Option<watch::Receiver<Option<Vec<ProviderQuota>>>>,
 }
 
 impl Default for App {
@@ -66,15 +77,47 @@ impl App {
             selected: None,
             last_order: Vec::new(),
             should_quit: false,
-            layout_cache: mosaic::LayoutCache::new(),
+            render_caches: mosaic::RenderCaches::new(),
+            activity: ActivityLog::new(),
+            quota_rx: None,
         }
+    }
+
+    /// Wires the quota-band poller's receiver (`crate::quota::spawn_poller`)
+    /// into the app. Called once, from `main.rs`, right after the poller is
+    /// started — a separate setter rather than a `App::new()` parameter so
+    /// `main.rs` can skip the call entirely when `quota::default_db_path()`
+    /// finds no `$HOME`, leaving the band permanently absent instead of
+    /// threading an `Option` through every other `App::new()` call site
+    /// (tests included).
+    pub fn set_quota_rx(&mut self, rx: watch::Receiver<Option<Vec<ProviderQuota>>>) {
+        self.quota_rx = Some(rx);
     }
 
     pub fn should_quit(&self) -> bool {
         self.should_quit
     }
 
-    pub fn apply_events(&mut self, events: Vec<SessionEvent>) {
+    /// Records activity (design §2) before handing `events` to `live`: a
+    /// new session, or a snapshot whose content differs from the stored
+    /// one ignoring `last_updated`, counts as one change; a `Gone`
+    /// tombstone drops the session's history. `now` is the loop's clock
+    /// reading for this wake-up (`run`'s `Timestamp::now()` call), not
+    /// re-read here — every event in one batch shares the same instant.
+    pub fn apply_events(&mut self, events: Vec<SessionEvent>, now: Timestamp) {
+        for event in &events {
+            match event {
+                SessionEvent::Snapshot(new) => match self.live.get(&new.session_id) {
+                    None => self.activity.record(&new.session_id, now),
+                    Some(old) => {
+                        if differs_ignoring_last_updated(old, new) {
+                            self.activity.record(&new.session_id, now);
+                        }
+                    }
+                },
+                SessionEvent::Gone(id) => self.activity.forget(id),
+            }
+        }
         if !events.is_empty() {
             self.live.apply_events(events);
         }
@@ -116,6 +159,31 @@ impl App {
 
         let window = self.window.as_window();
         let live_sessions = reclassify(self.live.snapshots(), now, window);
+        let activity = fold_activity(&live_sessions, &self.activity, now);
+
+        // `mosaic::draw` draws its own selection highlight and its own
+        // key-bar footer inline, so there's no post-hoc overlay step here
+        // the way a two-pass render (draw, then overlay selection/footer
+        // on top) would need.
+        let window_label = match window {
+            super::window::Window::Minutes(m) => format!("{m}m"),
+            super::window::Window::All => "all".to_string(),
+        };
+        let selected = self.selected.as_ref().map(|sel| mosaic::SelectedTile {
+            project_idx: sel.project_idx,
+            nick: sel.nick.clone(),
+        });
+        // The quota band's latest published rows, if the poller has been
+        // wired up and has published at least once. `borrow().clone()`
+        // rather than holding the borrow across `mosaic::draw` — cloning
+        // once per frame is cheap (a handful of providers, not a hot
+        // loop) and lets the `watch::Ref` guard drop immediately, so a
+        // slow render never holds up the poller task's next `send`.
+        let quotas: Vec<ProviderQuota> = self
+            .quota_rx
+            .as_ref()
+            .and_then(|rx| rx.borrow().clone())
+            .unwrap_or_default();
         let report = mosaic::draw(
             f,
             area,
@@ -123,53 +191,64 @@ impl App {
             self.live.naming(),
             now,
             self.window.minutes(),
-            &mut self.layout_cache,
+            &window_label,
+            selected.as_ref(),
+            &mut self.render_caches,
+            &activity,
+            &quotas,
         );
 
         self.last_order = nav::reading_order(&report);
-        if let Some(sel) = &self.selected {
-            highlight_selected(f, &report, sel);
-        }
-
-        // R9.1: below the minimum viewport, `mosaic::draw` already drew
-        // nothing but the "terminal too small" panel — don't paint a
-        // footer over it.
-        if !report.too_small {
-            let text = footer::text(
-                window,
-                &report.header,
-                &report.hidden_projects,
-                report.aggregate.as_ref(),
-            );
-            footer::draw(f, area, &text);
-        }
     }
 }
 
-/// Highlights the selected tile (R7.1's navigate) by reversing its plate's
-/// existing colors. `mosaic::draw`'s own public signature has no selection
-/// parameter (T11's contract: "must not touch T11 internals" — adding one
-/// would require editing `render.rs`), so this task overlays the highlight
-/// itself, after the fact, using only the `Rect`s `DrawReport` already
-/// handed back and the public `Frame`/`Buffer` API T11's own code uses.
-fn highlight_selected(f: &mut Frame, report: &DrawReport, sel: &TileId) {
-    for region in &report.regions {
-        if region.project_idx != sel.project_idx {
-            continue;
-        }
-        for tile in &region.tiles {
-            if tile.dropped || tile.session_nick != sel.nick {
-                continue;
+/// `true` when `new` is a real change against `old`, `last_updated`
+/// excluded — the OpenCode reconcile sweep re-emits every unchanged
+/// session every 60s with a fresh `last_updated`, and that resend must not
+/// count as activity (design §2, requirements R2).
+fn differs_ignoring_last_updated(old: &SessionSnapshot, new: &SessionSnapshot) -> bool {
+    let mut old_aligned = old.clone();
+    old_aligned.last_updated = new.last_updated;
+    &old_aligned != new
+}
+
+/// Builds the render-time activity map (design §3): one entry per
+/// top-level session in `sessions`, each cell keeping its own bucket
+/// count and the element-wise saturating sum of every child's (any
+/// session whose `parent_id` is this session, regardless of the child's
+/// own state) separately — `ActivityCell::own`/`::subs` rather than one
+/// summed number (2026-09-06 follow-up: the sparkline now colours a cell
+/// by which source did most of the work, so the split has to survive
+/// past this fold). `ActivityCell::total()` is what a parent shown
+/// Running only because of a running child (R6) reads on the sparkline —
+/// summing both sources still means that parent never reads as stalled.
+fn fold_activity(
+    sessions: &[SessionSnapshot],
+    activity: &ActivityLog,
+    now: Timestamp,
+) -> HashMap<SessionId, [mosaic::ActivityCell; BUCKETS]> {
+    let mut result: HashMap<SessionId, [mosaic::ActivityCell; BUCKETS]> = HashMap::new();
+    for s in sessions {
+        if s.parent_id.is_none() {
+            let own = activity.counts(&s.session_id, now);
+            let mut cells = [mosaic::ActivityCell::default(); BUCKETS];
+            for (cell, &n) in cells.iter_mut().zip(own.iter()) {
+                cell.own = n;
             }
-            let buf = f.buffer_mut();
-            let area = buf.area;
-            for y in tile.raw.y..(tile.raw.y + tile.raw.height).min(area.y + area.height) {
-                for x in tile.raw.x..(tile.raw.x + tile.raw.width).min(area.x + area.width) {
-                    buf[(x, y)].modifier.toggle(Modifier::REVERSED);
+            result.insert(s.session_id.clone(), cells);
+        }
+    }
+    for s in sessions {
+        if let Some(parent) = &s.parent_id {
+            if let Some(cells) = result.get_mut(parent) {
+                let child = activity.counts(&s.session_id, now);
+                for (cell, &n) in cells.iter_mut().zip(child.iter()) {
+                    cell.subs = cell.subs.saturating_add(n);
                 }
             }
         }
     }
+    result
 }
 
 /// Drains everything currently queued on `rx` without blocking. Called
@@ -191,15 +270,21 @@ fn drain(rx: &mut UnboundedReceiver<SessionEvent>) -> Vec<SessionEvent> {
 /// to [`TICK`] for the next keypress/resize. Returns once the user quits —
 /// by the time this returns, the terminal is already restored (this
 /// function's own `TerminalGuard` was dropped at the end of its scope).
-pub fn run(mut rx: UnboundedReceiver<SessionEvent>) -> io::Result<()> {
+pub fn run(
+    mut rx: UnboundedReceiver<SessionEvent>,
+    quota_rx: Option<watch::Receiver<Option<Vec<ProviderQuota>>>>,
+) -> io::Result<()> {
     super::terminal::install_panic_hook();
     let (_guard, mut terminal) = TerminalGuard::enter()?;
     let mut app = App::new();
+    if let Some(quota_rx) = quota_rx {
+        app.set_quota_rx(quota_rx);
+    }
 
     loop {
-        app.apply_events(drain(&mut rx));
-
         let now = Timestamp::now();
+        app.apply_events(drain(&mut rx), now);
+
         terminal.draw(|f| app.render(f, now))?;
 
         if app.should_quit() {
@@ -222,144 +307,5 @@ pub fn run(mut rx: UnboundedReceiver<SessionEvent>) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shell::nav::Direction;
-    use crate::snapshot::{AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot};
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal as RTerminal;
-    use std::path::PathBuf;
-
-    fn snap(session: &str, project: &str) -> SessionSnapshot {
-        SessionSnapshot {
-            session_id: SessionId::new(HarnessKind("test"), session),
-            project_id: ProjectId::from_canonical(PathBuf::from(project)),
-            parent_id: None,
-            attention: AttentionState::Running {
-                turn_started: Timestamp::from_epoch_millis(0),
-            },
-            current_action: None,
-            wire_title: None,
-            final_assistant_text: None,
-            last_user_prompt: None,
-            files_touched: vec![],
-            recent_actions: vec![],
-            created_at: Timestamp::from_epoch_millis(0),
-            last_updated: Timestamp::from_epoch_millis(0),
-        }
-    }
-
-    #[test]
-    fn quit_key_sets_should_quit_from_main_screen() {
-        let mut app = App::new();
-        app.handle_action(Action::Quit);
-        assert!(app.should_quit());
-    }
-
-    #[test]
-    fn quit_key_closes_help_instead_of_quitting_when_overlay_open() {
-        let mut app = App::new();
-        app.handle_action(Action::ToggleHelp);
-        assert!(app.help_open);
-        app.handle_action(Action::Quit);
-        assert!(!app.help_open, "Esc/q must close the overlay first");
-        assert!(
-            !app.should_quit(),
-            "must not also quit the process in the same keypress"
-        );
-    }
-
-    #[test]
-    fn navigation_selects_a_real_tile_after_one_render() {
-        let mut app = App::new();
-        app.apply_events(vec![
-            SessionEvent::Snapshot(Box::new(snap("s1", "/tmp/proj"))),
-            SessionEvent::Snapshot(Box::new(snap("s2", "/tmp/proj"))),
-        ]);
-
-        let mut term = RTerminal::new(TestBackend::new(150, 42)).unwrap();
-        term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
-            .unwrap();
-        assert!(
-            !app.last_order.is_empty(),
-            "render must have populated the reading order"
-        );
-
-        app.handle_action(Action::Nav(Direction::Next));
-        assert!(app.selected.is_some());
-        assert_eq!(app.selected.as_ref(), app.last_order.first());
-    }
-
-    #[test]
-    fn help_overlay_hides_the_footer() {
-        let mut app = App::new();
-        app.handle_action(Action::ToggleHelp);
-        let mut term = RTerminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
-            .unwrap();
-        let buf = term.backend().buffer();
-        let full: String = (0..24)
-            .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            !full.contains("window:"),
-            "the R7.1 footer must not be visible while the help overlay is open"
-        );
-    }
-
-    #[test]
-    fn footer_shows_the_exact_literal_window_format_on_the_main_screen() {
-        let mut app = App::new();
-        app.apply_events(vec![SessionEvent::Snapshot(Box::new(snap(
-            "s1",
-            "/tmp/proj",
-        )))]);
-        let mut term = RTerminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
-            .unwrap();
-        let buf = term.backend().buffer();
-        let last_row: String = (0..80).map(|x| buf[(x, 23)].symbol()).collect();
-        assert!(
-            last_row.starts_with("window: 15m (1 live / 0 idle)"),
-            "footer row was: {last_row:?}"
-        );
-    }
-
-    #[test]
-    fn window_key_changes_the_footer_on_the_very_next_frame() {
-        let mut app = App::new();
-        app.handle_action(Action::Window(super::super::window::WindowKey::ShowAll));
-        let mut term = RTerminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
-            .unwrap();
-        let buf = term.backend().buffer();
-        let last_row: String = (0..80).map(|x| buf[(x, 23)].symbol()).collect();
-        assert!(
-            last_row.starts_with("window: all"),
-            "footer row was: {last_row:?}"
-        );
-    }
-
-    #[test]
-    fn subagent_reaches_render_with_a_claimed_nickname_not_the_raw_id() {
-        // End-to-end smoke of AC9 through the actual App, not just
-        // `LiveState` in isolation: a subagent snapshot arrives, gets
-        // claimed by this task's wiring, and the render pipeline (T11) can
-        // resolve a real nickname for it via T10's public claim map.
-        let mut app = App::new();
-        let parent = snap("parent-1", "/tmp/proj");
-        let mut child = snap("very-long-native-child-session-id", "/tmp/proj");
-        child.parent_id = Some(SessionId::new(HarnessKind("test"), "parent-1"));
-        app.apply_events(vec![
-            SessionEvent::Snapshot(Box::new(parent)),
-            SessionEvent::Snapshot(Box::new(child.clone())),
-        ]);
-
-        let nickname = app.live.naming().nickname_of(&child.session_id);
-        assert!(
-            nickname.is_some(),
-            "subagent must be claimed by App's own wiring"
-        );
-    }
-}
+#[path = "app_tests.rs"]
+mod tests;

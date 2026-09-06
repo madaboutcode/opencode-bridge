@@ -15,6 +15,7 @@
 //! `mosaic_dump` example needs it visible as an ordinary crate item.
 
 use crate::naming::{LiveSession, NamingClaimMap};
+use crate::quota::{ProviderQuota, QuotaWindow};
 use crate::snapshot::{
     AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
 };
@@ -89,6 +90,37 @@ impl Builder {
         self
     }
 
+    /// Overrides a top-level session's harness after the fact, used only
+    /// to give the design-center fixture one Claude-harness session (task
+    /// C: `palette::harness_glyph` needs a non-`"fixture"` harness on
+    /// screen to prove the `❊` title-row icon actually renders). Rewrites
+    /// both the stored `SessionSnapshot::session_id` and the matching
+    /// `LiveSession` this builder queued for claiming — the two must stay
+    /// in lockstep or `NamingClaimMap` resolves a nickname for a session
+    /// id that no longer matches anything in `self.sessions`.
+    fn set_harness(&mut self, id: &str, harness: HarnessKind) -> &mut Self {
+        let old_id = sid(id);
+        let new_id = SessionId::new(harness, id);
+        for s in &mut self.sessions {
+            if s.session_id == old_id {
+                s.session_id = new_id.clone();
+            }
+            // Keep any subagent's parent_id pointing at the renamed
+            // session, or `view::build_projects`' child lookup (keyed by
+            // exact `SessionId` equality) silently drops it from the
+            // parent's `subs` list.
+            if s.parent_id.as_ref() == Some(&old_id) {
+                s.parent_id = Some(new_id.clone());
+            }
+        }
+        for l in &mut self.live {
+            if l.session_id == old_id {
+                l.session_id = new_id.clone();
+            }
+        }
+        self
+    }
+
     fn finish(self) -> (Vec<SessionSnapshot>, NamingClaimMap, Timestamp) {
         let mut naming = NamingClaimMap::new();
         naming.claim_batch(self.live);
@@ -150,6 +182,11 @@ pub fn design_center() -> (Vec<SessionSnapshot>, NamingClaimMap, Timestamp) {
         vec![],
         60,
     );
+    // The one running session with a subagent doubles as this fixture's
+    // Claude-harness case (task C) — proves `palette::harness_glyph`'s
+    // `❊` actually reaches the title row, not just the "fixture" harness
+    // string every other session here carries.
+    b.set_harness("wd-2", HarnessKind("claude"));
 
     b.push(
         "/repo/infra-tools",
@@ -343,4 +380,86 @@ pub fn single_low_weight_project() -> (Vec<SessionSnapshot>, NamingClaimMap, Tim
         30,
     );
     b.finish()
+}
+
+/// A session window's period, OpenQuota's own `periodSeconds` for the
+/// `session` quota id (5 hours).
+const SESSION_PERIOD_SECONDS: i64 = 18_000;
+
+/// A weekly window's period, OpenQuota's own `periodSeconds` for the
+/// `weekly` quota id (7 days).
+const WEEKLY_PERIOD_SECONDS: i64 = 604_800;
+
+/// The quota band's design-center fixture (`tasks/2026-09-06-dashboard-
+/// quota-band.design.md` §2): 4 providers, matching the design's own
+/// mockup values — claude at 60%/27%, codex at 0%/17%, opencode at
+/// 0%/100%, and a second Codex account (`codex@a53ea916`) at 0%/58%.
+/// `now` must be [`design_center`]'s own fixed `Timestamp` — the
+/// `resets_at_ms` values below are chosen relative to it so the rendered
+/// countdowns read exactly `1h03` / `1d11h` / `5h` / `4d19h` / `4h59` /
+/// `1d03h` / `5h` / `3d07h`, matching the task brief's required render
+/// evidence. Every provider is fresh (`refreshed_at_ms` equals `now`), so
+/// none of them render the `stale` suffix here.
+///
+/// Every window also carries a realistic `period_seconds` (5h sessions,
+/// 7d weeklies) so `quota_band::fill_color`'s pace-based amber has an
+/// `elapsed_fraction` to compare each window's percent against, not just
+/// `None`'s percent-only fallback.
+///
+/// The two Codex accounts carry account labels (`"biztier"`/
+/// `"littleluck"`, the two accounts on the machine this fixture is
+/// modelled on) so the render shows them in place of `codex`/`codex 2` —
+/// `quota_band::display_name`'s label rule. `"littleluck"` (10 chars) is
+/// exactly `NAME_WIDTH - 1`, so it renders whole with one real padding
+/// space after it — the case `NAME_WIDTH`'s own doc comment says it was
+/// widened to fit. Claude has only one account here, so it never shows a
+/// label even though a real one has one (see `display_name`'s own doc
+/// comment for why).
+pub fn quota_band_design_center(now: Timestamp) -> Vec<ProviderQuota> {
+    let now_ms = now.epoch_millis();
+    let window = |used_percent: f32, in_ms: i64, period_seconds: i64| {
+        Some(QuotaWindow {
+            used_percent,
+            resets_at_ms: Some(now_ms + in_ms),
+            period_seconds: Some(period_seconds),
+        })
+    };
+    vec![
+        ProviderQuota {
+            provider_id: "claude".to_string(),
+            provider: "claude".to_string(),
+            plan: None,
+            session: window(60.0, 3_780_000, SESSION_PERIOD_SECONDS),
+            weekly: window(27.0, 126_000_000, WEEKLY_PERIOD_SECONDS),
+            refreshed_at_ms: now_ms,
+            label: None,
+        },
+        ProviderQuota {
+            provider_id: "codex".to_string(),
+            provider: "codex".to_string(),
+            plan: None,
+            session: window(0.0, 18_000_000, SESSION_PERIOD_SECONDS),
+            weekly: window(17.0, 414_000_000, WEEKLY_PERIOD_SECONDS),
+            refreshed_at_ms: now_ms,
+            label: Some("biztier".to_string()),
+        },
+        ProviderQuota {
+            provider_id: "opencode".to_string(),
+            provider: "opencode".to_string(),
+            plan: None,
+            session: window(0.0, 17_940_000, SESSION_PERIOD_SECONDS),
+            weekly: window(100.0, 97_200_000, WEEKLY_PERIOD_SECONDS),
+            refreshed_at_ms: now_ms,
+            label: None,
+        },
+        ProviderQuota {
+            provider_id: "codex@a53ea916".to_string(),
+            provider: "codex".to_string(),
+            plan: None,
+            session: window(0.0, 18_000_000, SESSION_PERIOD_SECONDS),
+            weekly: window(58.0, 284_400_000, WEEKLY_PERIOD_SECONDS),
+            refreshed_at_ms: now_ms,
+            label: Some("littleluck".to_string()),
+        },
+    ]
 }

@@ -1,0 +1,42 @@
+ ↪ sessions  2 projects · 7 sessions                                                                                       ● 0 need you    7 running 
+╭─ ● big-monorepo ────────────────────────────────────────────────────────────────────────────────────────────────── 6 · +3 ─╮  ╭─ ● tiny-s…  1 ─╮  
+│ Build the monorepo         ⠋ running 1m    Build the monorepo         ⠋ running 2m    Build the monorepo        ⠋ running 3m │ │ Bump lock… ⠋ 30s │ 
+│├ Thor                                     ├ Odin                                     ├ Njord                                 │ │├ Bumrah          │ 
+│├  bazel build //...                      ├  bazel build //...                      ├  bazel build //...                   │ │└  cargo check   │ 
+│├  bazel test //...                       ├  bazel test //...                       ├  bazel test //...                    │ │                  │ 
+│└  bazel build //...                      └  bazel build //...                      └  bazel build //...                   │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+│                                                                                                                              │ │                  │ 
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────╯ 
+                                                                                                                                                      
+ j/k move   ] window   a all   ? help   q quit                                                                           window 10m · 7 live · 0 idle 

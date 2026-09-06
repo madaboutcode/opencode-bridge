@@ -1,0 +1,234 @@
+use super::*;
+use crate::shell::nav::Direction;
+use crate::snapshot::{AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot};
+use ratatui::backend::TestBackend;
+use ratatui::Terminal as RTerminal;
+use std::path::PathBuf;
+
+fn snap(session: &str, project: &str) -> SessionSnapshot {
+    SessionSnapshot {
+        session_id: SessionId::new(HarnessKind("test"), session),
+        project_id: ProjectId::from_canonical(PathBuf::from(project)),
+        parent_id: None,
+        attention: AttentionState::Running {
+            turn_started: Timestamp::from_epoch_millis(0),
+        },
+        current_action: None,
+        wire_title: None,
+        final_assistant_text: None,
+        last_user_prompt: None,
+        files_touched: vec![],
+        recent_actions: vec![],
+        created_at: Timestamp::from_epoch_millis(0),
+        last_updated: Timestamp::from_epoch_millis(0),
+    }
+}
+
+#[test]
+fn quit_key_sets_should_quit_from_main_screen() {
+    let mut app = App::new();
+    app.handle_action(Action::Quit);
+    assert!(app.should_quit());
+}
+
+#[test]
+fn quit_key_closes_help_instead_of_quitting_when_overlay_open() {
+    let mut app = App::new();
+    app.handle_action(Action::ToggleHelp);
+    assert!(app.help_open);
+    app.handle_action(Action::Quit);
+    assert!(!app.help_open, "Esc/q must close the overlay first");
+    assert!(
+        !app.should_quit(),
+        "must not also quit the process in the same keypress"
+    );
+}
+
+#[test]
+fn navigation_selects_a_real_tile_after_one_render() {
+    let mut app = App::new();
+    app.apply_events(
+        vec![
+            SessionEvent::Snapshot(Box::new(snap("s1", "/tmp/proj"))),
+            SessionEvent::Snapshot(Box::new(snap("s2", "/tmp/proj"))),
+        ],
+        Timestamp::from_epoch_millis(0),
+    );
+
+    let mut term = RTerminal::new(TestBackend::new(150, 42)).unwrap();
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    assert!(
+        !app.last_order.is_empty(),
+        "render must have populated the reading order"
+    );
+
+    app.handle_action(Action::Nav(Direction::Next));
+    assert!(app.selected.is_some());
+    assert_eq!(app.selected.as_ref(), app.last_order.first());
+}
+
+#[test]
+fn help_overlay_hides_the_footer() {
+    let mut app = App::new();
+    app.handle_action(Action::ToggleHelp);
+    let mut term = RTerminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    let buf = term.backend().buffer();
+    let full: String = (0..24)
+        .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !full.contains("j/k move"),
+        "the R7.1 footer key bar must not be visible while the help overlay is open: {full}"
+    );
+}
+
+#[test]
+fn footer_shows_the_exact_literal_window_format_on_the_main_screen() {
+    let mut app = App::new();
+    app.apply_events(
+        vec![SessionEvent::Snapshot(Box::new(snap("s1", "/tmp/proj")))],
+        Timestamp::from_epoch_millis(0),
+    );
+    let mut term = RTerminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    let buf = term.backend().buffer();
+    let last_row: String = (0..80).map(|x| buf[(x, 23)].symbol()).collect();
+    assert!(
+        last_row.contains("window 15m \u{b7} 1 live \u{b7} 0 idle"),
+        "footer row was: {last_row:?}"
+    );
+}
+
+#[test]
+fn window_key_changes_the_footer_on_the_very_next_frame() {
+    let mut app = App::new();
+    app.handle_action(Action::Window(super::super::window::WindowKey::ShowAll));
+    let mut term = RTerminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    let buf = term.backend().buffer();
+    let last_row: String = (0..80).map(|x| buf[(x, 23)].symbol()).collect();
+    assert!(
+        last_row.contains("window all \u{b7}"),
+        "footer row was: {last_row:?}"
+    );
+}
+
+#[test]
+fn subagent_reaches_render_with_a_claimed_nickname_not_the_raw_id() {
+    // End-to-end smoke of AC9 through the actual App, not just
+    // `LiveState` in isolation: a subagent snapshot arrives, gets
+    // claimed by this task's wiring, and the render pipeline (T11) can
+    // resolve a real nickname for it via T10's public claim map.
+    let mut app = App::new();
+    let parent = snap("parent-1", "/tmp/proj");
+    let mut child = snap("very-long-native-child-session-id", "/tmp/proj");
+    child.parent_id = Some(SessionId::new(HarnessKind("test"), "parent-1"));
+    app.apply_events(
+        vec![
+            SessionEvent::Snapshot(Box::new(parent)),
+            SessionEvent::Snapshot(Box::new(child.clone())),
+        ],
+        Timestamp::from_epoch_millis(0),
+    );
+
+    let nickname = app.live.naming().nickname_of(&child.session_id);
+    assert!(
+        nickname.is_some(),
+        "subagent must be claimed by App's own wiring"
+    );
+}
+
+// --- Activity sparkline (`tasks/2026-09-06-dashboard-activity-sparkline
+// .design.md` §2, §3, §5).
+
+#[test]
+fn resending_the_same_snapshot_with_only_a_newer_last_updated_records_nothing() {
+    let mut app = App::new();
+    let t0 = Timestamp::from_epoch_millis(0);
+    app.apply_events(
+        vec![SessionEvent::Snapshot(Box::new(snap("s1", "/tmp/proj")))],
+        t0,
+    );
+    let id = SessionId::new(HarnessKind("test"), "s1");
+
+    // The OpenCode reconcile sweep's exact shape: identical content, a
+    // fresh `last_updated` only.
+    let mut resend = snap("s1", "/tmp/proj");
+    let t1 = Timestamp::from_epoch_millis(5_000);
+    resend.last_updated = t1;
+    app.apply_events(vec![SessionEvent::Snapshot(Box::new(resend))], t1);
+
+    let total: u32 = app.activity.counts(&id, t1).iter().map(|&c| c as u32).sum();
+    assert_eq!(
+        total, 1,
+        "only the original arrival (a new session) should have recorded — the resend must not"
+    );
+}
+
+#[test]
+fn a_snapshot_with_a_changed_current_action_records_one_change() {
+    let mut app = App::new();
+    let t0 = Timestamp::from_epoch_millis(0);
+    app.apply_events(
+        vec![SessionEvent::Snapshot(Box::new(snap("s1", "/tmp/proj")))],
+        t0,
+    );
+    let id = SessionId::new(HarnessKind("test"), "s1");
+
+    let mut changed = snap("s1", "/tmp/proj");
+    changed.current_action = Some("editing: foo.rs".into());
+    let t1 = Timestamp::from_epoch_millis(5_000);
+    app.apply_events(vec![SessionEvent::Snapshot(Box::new(changed))], t1);
+
+    let total: u32 = app.activity.counts(&id, t1).iter().map(|&c| c as u32).sum();
+    assert_eq!(
+        total, 2,
+        "the initial arrival plus the real content change must both record"
+    );
+}
+
+#[test]
+fn parent_fold_sums_its_own_change_plus_its_childs() {
+    let mut app = App::new();
+    let t0 = Timestamp::from_epoch_millis(0);
+    let parent = snap("parent-1", "/tmp/proj");
+    let mut child = snap("child-1", "/tmp/proj");
+    child.parent_id = Some(SessionId::new(HarnessKind("test"), "parent-1"));
+
+    // Parent's only change (its arrival) plus the child's first change
+    // (its arrival), same bucket.
+    app.apply_events(
+        vec![
+            SessionEvent::Snapshot(Box::new(parent.clone())),
+            SessionEvent::Snapshot(Box::new(child.clone())),
+        ],
+        t0,
+    );
+    // Child's second change, still the same bucket — parent untouched.
+    let mut child2 = child.clone();
+    child2.current_action = Some("editing: b.rs".into());
+    app.apply_events(vec![SessionEvent::Snapshot(Box::new(child2.clone()))], t0);
+
+    let sessions = vec![parent.clone(), child2.clone()];
+    let folded = fold_activity(&sessions, &app.activity, t0);
+    let parent_cells = folded
+        .get(&parent.session_id)
+        .expect("parent must have a folded entry");
+    let newest = parent_cells[BUCKETS - 1];
+    assert_eq!(
+        (newest.own, newest.subs),
+        (1, 2),
+        "parent's own 1 change and its child's 2 changes must land in the newest bucket, kept separate: {newest:?}"
+    );
+    assert_eq!(
+        newest.total(),
+        3,
+        "the newest bucket's total must still be the sum of both sources: {newest:?}"
+    );
+}

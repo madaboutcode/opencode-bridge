@@ -62,6 +62,12 @@ pub struct SessionView {
     pub files: Vec<String>,
     pub assistant_text: String,
     pub user_prompt: String,
+    /// Rolling 12-bucket change counts feeding the handle row's sparkline
+    /// (`tasks/2026-09-06-dashboard-activity-sparkline.design.md` §3–§4),
+    /// oldest first. All-default (own=0, subs=0) cells when the caller's
+    /// activity map has no entry for this session (a subagent, or a
+    /// session with no recorded history yet).
+    pub activity: [super::ActivityCell; super::ACTIVITY_BUCKETS],
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +184,7 @@ fn session_view(
     naming: &NamingClaimMap,
     now: Timestamp,
     subs: Vec<SubagentView>,
+    activity: [super::ActivityCell; super::ACTIVITY_BUCKETS],
 ) -> SessionView {
     let (state, basis, wait_m) = resolve_state(snap.attention, now);
 
@@ -195,6 +202,7 @@ fn session_view(
         files: snap.files_touched.clone(),
         assistant_text: snap.final_assistant_text.clone().unwrap_or_default(),
         user_prompt: snap.last_user_prompt.clone().unwrap_or_default(),
+        activity,
     }
 }
 
@@ -214,6 +222,7 @@ pub fn build_projects(
     sessions: &[SessionSnapshot],
     naming: &NamingClaimMap,
     now: Timestamp,
+    activity: &HashMap<SessionId, [super::ActivityCell; super::ACTIVITY_BUCKETS]>,
 ) -> Vec<ProjectView> {
     let mut children: HashMap<&SessionId, Vec<&SessionSnapshot>> = HashMap::new();
     for s in sessions {
@@ -233,15 +242,28 @@ pub fn build_projects(
         let subs = children
             .get(&s.session_id)
             .map(|kids| {
+                // A subagent's own `Idle` means its turn ended with nothing
+                // pending — it's done, not "waiting" or otherwise relevant
+                // right now. Unlike a top-level session (R3.2: idle stays
+                // visible as context), a subagent has no chip/tile of its
+                // own to shrink into — the only display is this text line —
+                // so an idle one is dropped rather than shown smaller.
+                // Without this, a long-lived parent accumulates every
+                // subagent it has ever spawned, since the server only
+                // tombstones a session when it vanishes from its own list,
+                // not when it goes idle.
                 let mut views: Vec<SubagentView> = kids
                     .iter()
-                    .map(|k| {
+                    .filter_map(|k| {
                         let (state, _, _) = resolve_state(k.attention, now);
-                        SubagentView {
+                        if state == State::Idle {
+                            return None;
+                        }
+                        Some(SubagentView {
                             nick: nickname_or_fallback(naming, &k.session_id),
                             action: k.current_action.clone().unwrap_or_default(),
                             state,
-                        }
+                        })
                     })
                     .collect();
                 // Stable sort: ties (same state) keep spawn order, since
@@ -254,7 +276,11 @@ pub fn build_projects(
             })
             .unwrap_or_default();
 
-        let view = session_view(s, naming, now, subs);
+        let session_activity = activity
+            .get(&s.session_id)
+            .copied()
+            .unwrap_or([super::ActivityCell::default(); super::ACTIVITY_BUCKETS]);
+        let view = session_view(s, naming, now, subs, session_activity);
 
         by_id
             .entry(s.project_id.clone())
@@ -281,173 +307,5 @@ pub fn build_projects(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::naming::LiveSession;
-    use crate::snapshot::HarnessKind;
-    use std::path::PathBuf;
-
-    const KIND: HarnessKind = HarnessKind("test");
-
-    fn sid(id: &str) -> SessionId {
-        SessionId::new(KIND, id)
-    }
-
-    fn pid(path: &str) -> ProjectId {
-        ProjectId::from_canonical(PathBuf::from(path))
-    }
-
-    fn base_snapshot(
-        session_id: SessionId,
-        project_id: ProjectId,
-        attention: AttentionState,
-    ) -> SessionSnapshot {
-        SessionSnapshot {
-            session_id,
-            project_id,
-            parent_id: None,
-            attention,
-            current_action: None,
-            wire_title: None,
-            final_assistant_text: None,
-            last_user_prompt: None,
-            files_touched: vec![],
-            recent_actions: vec![],
-            created_at: Timestamp::from_epoch_millis(0),
-            last_updated: Timestamp::from_epoch_millis(0),
-        }
-    }
-
-    #[test]
-    fn groups_by_project_in_first_appearance_order() {
-        let now = Timestamp::from_epoch_millis(10_000);
-        let mut naming = NamingClaimMap::new();
-        let sessions = vec![
-            base_snapshot(
-                sid("s1"),
-                pid("/tmp/proj-b"),
-                AttentionState::Running {
-                    turn_started: Timestamp::from_epoch_millis(0),
-                },
-            ),
-            base_snapshot(
-                sid("s2"),
-                pid("/tmp/proj-a"),
-                AttentionState::Running {
-                    turn_started: Timestamp::from_epoch_millis(0),
-                },
-            ),
-            base_snapshot(
-                sid("s3"),
-                pid("/tmp/proj-b"),
-                AttentionState::Running {
-                    turn_started: Timestamp::from_epoch_millis(0),
-                },
-            ),
-        ];
-        naming.claim_batch(vec![
-            LiveSession {
-                project_id: pid("/tmp/proj-b"),
-                session_id: sid("s1"),
-                created_at: Timestamp::from_epoch_millis(0),
-            },
-            LiveSession {
-                project_id: pid("/tmp/proj-a"),
-                session_id: sid("s2"),
-                created_at: Timestamp::from_epoch_millis(1),
-            },
-            LiveSession {
-                project_id: pid("/tmp/proj-b"),
-                session_id: sid("s3"),
-                created_at: Timestamp::from_epoch_millis(2),
-            },
-        ]);
-
-        let projects = build_projects(&sessions, &naming, now);
-        assert_eq!(projects.len(), 2);
-        assert_eq!(projects[0].name, "proj-b");
-        assert_eq!(projects[0].sessions.len(), 2);
-        assert_eq!(projects[1].name, "proj-a");
-        assert_eq!(projects[1].sessions.len(), 1);
-    }
-
-    #[test]
-    fn subagents_fold_into_parent_not_a_separate_project_entry() {
-        let now = Timestamp::from_epoch_millis(10_000);
-        let naming = NamingClaimMap::new();
-        let parent = base_snapshot(
-            sid("parent"),
-            pid("/tmp/proj"),
-            AttentionState::Running {
-                turn_started: Timestamp::from_epoch_millis(0),
-            },
-        );
-        let mut child = base_snapshot(
-            sid("child"),
-            pid("/tmp/proj"),
-            AttentionState::Running {
-                turn_started: Timestamp::from_epoch_millis(0),
-            },
-        );
-        child.parent_id = Some(sid("parent"));
-        child.current_action = Some("editing: foo.rs".into());
-
-        let projects = build_projects(&[parent, child], &naming, now);
-        assert_eq!(projects.len(), 1);
-        assert_eq!(
-            projects[0].sessions.len(),
-            1,
-            "subagent must not appear as a top-level session"
-        );
-        assert_eq!(projects[0].sessions[0].subs.len(), 1);
-        assert_eq!(projects[0].sessions[0].subs[0].action, "editing: foo.rs");
-    }
-
-    #[test]
-    fn elapsed_time_is_computed_at_call_time_from_stored_timestamp() {
-        let naming = NamingClaimMap::new();
-        let snap = base_snapshot(
-            sid("s1"),
-            pid("/tmp/proj"),
-            AttentionState::Running {
-                turn_started: Timestamp::from_epoch_millis(0),
-            },
-        );
-
-        let projects_early = build_projects(
-            std::slice::from_ref(&snap),
-            &naming,
-            Timestamp::from_epoch_millis(5_000),
-        );
-        assert_eq!(projects_early[0].sessions[0].age, "5s");
-
-        let projects_later = build_projects(&[snap], &naming, Timestamp::from_epoch_millis(65_000));
-        assert_eq!(projects_later[0].sessions[0].age, "1m");
-    }
-
-    #[test]
-    fn question_and_plain_needs_you_map_to_distinct_states() {
-        let naming = NamingClaimMap::new();
-        let now = Timestamp::from_epoch_millis(120_000);
-        let question = base_snapshot(
-            sid("q"),
-            pid("/tmp/proj"),
-            AttentionState::NeedsYou {
-                question: true,
-                turn_ended: Timestamp::from_epoch_millis(0),
-            },
-        );
-        let plain = base_snapshot(
-            sid("p"),
-            pid("/tmp/proj"),
-            AttentionState::NeedsYou {
-                question: false,
-                turn_ended: Timestamp::from_epoch_millis(0),
-            },
-        );
-        let projects = build_projects(&[question, plain], &naming, now);
-        assert_eq!(projects[0].sessions[0].state, State::Question);
-        assert_eq!(projects[0].sessions[1].state, State::NeedsYou);
-        assert_eq!(projects[0].sessions[0].wait_m, Some(2));
-    }
-}
+#[path = "view_tests.rs"]
+mod tests;

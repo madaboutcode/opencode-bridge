@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Dashboard TUI redesign — Options A/B/C</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --cell-w: 9.6px;
+    --cell-h: 20px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #0b0b10;
+    height: 100%;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+  }
+  #term {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-ligatures: none;
+    font-size: 16px;
+    line-height: var(--cell-h);
+    white-space: pre;
+    background: #16161e;
+    display: grid;
+    grid-template-rows: repeat(42, var(--cell-h));
+  }
+  .row {
+    display: flex;
+    height: var(--cell-h);
+  }
+  .cell {
+    display: inline-block;
+    width: var(--cell-w);
+    height: var(--cell-h);
+    line-height: var(--cell-h);
+    text-align: left;
+    overflow: hidden;
+    flex: 0 0 var(--cell-w);
+  }
+  .cell b { font-weight: 700; }
+
+  /* --- floating controls --- */
+  #scenario-toggle {
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    display: flex;
+    gap: 8px;
+    z-index: 50;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+  }
+  #scenario-toggle button {
+    background: #1a1b26;
+    color: #a9b1d6;
+    border: 1px solid #292e42;
+    border-radius: 4px;
+    padding: 4px 10px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: inherit;
+  }
+  #scenario-toggle button.active {
+    background: #292e42;
+    color: #c0caf5;
+  }
+
+  #option-switcher {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    display: flex;
+    gap: 10px;
+    z-index: 50;
+  }
+  .pill {
+    position: relative;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: #1a1b26;
+    border: 1px solid #292e42;
+    color: #a9b1d6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 13px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .pill.active {
+    background: #c0caf5;
+    color: #16161e;
+    border-color: #c0caf5;
+  }
+  .pill .panel {
+    display: none;
+    position: absolute;
+    bottom: 40px;
+    right: 0;
+    width: 220px;
+    background: #1a1b26;
+    border: 1px solid #292e42;
+    border-radius: 4px;
+    padding: 10px 12px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: #c0caf5;
+    line-height: 1.4;
+    white-space: normal;
+  }
+  .pill .panel .name {
+    font-weight: 700;
+    margin-bottom: 4px;
+    color: #7aa2f7;
+  }
+  .pill:hover .panel {
+    display: block;
+  }
+</style>
+</head>
+<body>
+
+<div id="scenario-toggle">
+  <button id="btn-dense" class="active">dense</button>
+  <button id="btn-sparse">sparse</button>
+</div>
+
+<div id="term" data-screen-label=""></div>
+
+<div id="option-switcher">
+  <div class="pill" data-theme="A">A
+    <div class="panel"><div class="name">Edge</div>state is scannable at a distance in a dense grid.</div>
+  </div>
+  <div class="pill" data-theme="B">B
+    <div class="panel"><div class="name">Ink</div>with a handful of tiles every mark must earn its place.</div>
+  </div>
+  <div class="pill" data-theme="C">C
+    <div class="panel"><div class="name">Wash</div>at sixty tiles you triage by color field, not by marks.</div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ============================== constants ============================== */
+
+const COLS = 150;
+const ROWS = 42;
+
+const PALETTE = {
+  GUTTER: "#16161e",
+  PLATE: "#1a1b26",
+  TILE: "#1f2335",
+  TILE_SELECTED: "#292e42",
+  TEXT_PRIMARY: "#c0caf5",
+  TEXT_SECONDARY: "#a9b1d6",
+  TEXT_DIM: "#565f89",
+  BLOCKED: "#f7768e",
+  WAITING: "#e0af68",
+  RUNNING: "#7aa2f7",
+};
+
+const SPINNER_FRAMES = ["◐","◓","◑","◒"];
+let spinnerIndex = 0;
+
+function stateColor(state) {
+  if (state === "blocked") return PALETTE.BLOCKED;
+  if (state === "waiting") return PALETTE.WAITING;
+  if (state === "running") return PALETTE.RUNNING;
+  return PALETTE.TEXT_DIM; // idle
+}
+
+function stateGlyph(state) {
+  if (state === "blocked") return "■"; // ■
+  if (state === "waiting") return "●"; // ●
+  if (state === "running") return SPINNER_FRAMES[spinnerIndex];
+  return "○"; // ○ idle
+}
+
+const VERB_GLYPH = {
+  edit: "✎",   // ✎
+  read: "▸",   // ▸
+  search: "⌕", // ⌕
+  shell: "$",
+  fetch: "⇣",  // ⇣
+};
+
+/* ============================== themes ============================== */
+
+const THEMES = {
+  A: {
+    name: "Edge",
+    thesis: "state is scannable at a distance in a dense grid.",
+    stripe(state) { return { ch: "▌", fg: stateColor(state) }; }, // ▌
+    tileBg(state, selected) {
+      return selected ? PALETTE.TILE_SELECTED : PALETTE.TILE;
+    },
+  },
+  B: {
+    name: "Ink",
+    thesis: "with a handful of tiles every mark must earn its place.",
+    stripe() { return { ch: " ", fg: null }; },
+    tileBg(state, selected) {
+      return selected ? PALETTE.TILE_SELECTED : PALETTE.TILE;
+    },
+  },
+  C: {
+    name: "Wash",
+    thesis: "at sixty tiles you triage by color field, not by marks.",
+    stripe() { return { ch: " ", fg: null }; },
+    tileBg(state, selected) {
+      const wash = {
+        blocked: "#2a1f2c",
+        waiting: "#2a2620",
+        running: "#1f2740",
+      };
+      const washSel = {
+        blocked: "#342933",
+        waiting: "#34302a",
+        running: "#29314a",
+      };
+      if (state === "idle" || !wash[state]) {
+        return selected ? PALETTE.TILE_SELECTED : PALETTE.TILE;
+      }
+      return selected ? washSel[state] : wash[state];
+    },
+  },
+};
+
+/* ============================== grid primitives ============================== */
+
+function makeGrid() {
+  const grid = [];
+  for (let r = 0; r < ROWS; r++) {
+    const row = [];
+    for (let c = 0; c < COLS; c++) {
+      row.push({ ch: " ", fg: PALETTE.TEXT_PRIMARY, bg: PALETTE.GUTTER, bold: false });
+    }
+    grid.push(row);
+  }
+  return grid;
+}
+
+function fillRect(grid, r0, c0, r1, c1, bg) {
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      if (r < 0 || r >= ROWS || c < 0 || c >= COLS) continue;
+      grid[r][c].bg = bg;
+    }
+  }
+}
+
+function putChar(grid, r, c, ch, fg, bg, bold) {
+  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
+  const cell = grid[r][c];
+  cell.ch = ch;
+  if (fg !== undefined && fg !== null) cell.fg = fg;
+  if (bg !== undefined && bg !== null) cell.bg = bg;
+  if (bold !== undefined) cell.bold = bold;
+}
+
+// write left-aligned text starting at (r,c0), clipped to maxCol (inclusive)
+function writeText(grid, r, c0, maxCol, text, fg, bg, bold) {
+  let c = c0;
+  for (const ch of text) {
+    if (c > maxCol) break;
+    putChar(grid, r, c, ch, fg, bg, bold);
+    c++;
+  }
+  return c; // next free column
+}
+
+// write right-aligned text ending exactly at endCol (inclusive)
+function writeTextRight(grid, r, endCol, text, fg, bg, bold) {
+  const startCol = endCol - [...text].length + 1;
+  writeText(grid, r, startCol, endCol, text, fg, bg, bold);
+  return startCol;
+}
+
+/* ============================== text helpers ============================== */
+
+function truncate(text, width) {
+  const chars = [...text];
+  if (chars.length <= width) return text;
+  if (width <= 1) return chars.slice(0, width).join("");
+  return chars.slice(0, width - 1).join("") + "…";
+}
+
+// word-wrap plain text to a given width, return array of lines
+function wrapText(text, width) {
+  if (width <= 0) return [text];
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur.length) {
+      cur = w;
+    } else if ((cur + " " + w).length <= width) {
+      cur += " " + w;
+    } else {
+      lines.push(cur);
+      cur = w;
+    }
+  }
+  if (cur.length) lines.push(cur);
+  // handle words longer than width (hard-break)
+  const out = [];
+  for (const line of lines) {
+    if (line.length <= width) { out.push(line); continue; }
+    let s = line;
+    while (s.length > width) {
+      out.push(s.slice(0, width));
+      s = s.slice(width);
+    }
+    if (s.length) out.push(s);
+  }
+  return out;
+}
+
+/* ============================== tile content model ============================== */
+
+// A tile "line" is an array of segments: {text, fg, bold}
+// computeTileLines returns { lines: [...], compact: bool } sized for a given content width.
+
+function stateWord(state) {
+  return state; // blocked / waiting / running / idle
+}
+
+function isFreshAge(session) {
+  if (session.state === "blocked") return true;
+  return session.ageSeconds !== undefined && session.ageSeconds < 300;
+}
+
+function buildTileLines(session, contentWidth) {
+  const fresh = isFreshAge(session);
+  const glyphFg = stateColor(session.state);
+  const bold = fresh;
+  const lines = [];
+
+  // Row 1: title
+  const titleText = session.title || session.nickname;
+  const harness = contentWidth >= 30 ? session.harness : null;
+  const harnessWidth = harness ? harness.length : 0;
+  const gap = harness ? 2 : 0;
+  const titleMax = Math.max(1, contentWidth - 2 /* glyph + space */ - harnessWidth - gap);
+  const truncatedTitle = truncate(titleText, titleMax);
+  const titleSegs = [
+    { text: stateGlyph(session.state), fg: glyphFg, bold: bold, glyph: true },
+    { text: " ", fg: null },
+    { text: truncatedTitle, fg: PALETTE.TEXT_PRIMARY, bold: true },
+  ];
+  if (harness) {
+    const usedLen = 2 + truncatedTitle.length;
+    const padLen = Math.max(gap, contentWidth - usedLen - harnessWidth);
+    titleSegs.push({ text: " ".repeat(padLen), fg: null });
+    titleSegs.push({ text: harness, fg: PALETTE.TEXT_SECONDARY });
+  }
+  lines.push({ kind: "title", segs: titleSegs });
+
+  // Row 2: handle
+  const handleParts = [];
+  handleParts.push({ text: session.nickname, fg: PALETTE.TEXT_SECONDARY });
+  handleParts.push({ text: " · ", fg: PALETTE.TEXT_DIM });
+  handleParts.push({ text: stateWord(session.state), fg: glyphFg, bold: bold });
+  handleParts.push({ text: " " + session.age, fg: PALETTE.TEXT_DIM });
+  if (session.model) {
+    handleParts.push({ text: " · " + session.model, fg: PALETTE.TEXT_DIM });
+  }
+  lines.push({ kind: "handle", segs: handleParts });
+
+  const compact = session.compact === true;
+
+  if (compact) {
+    // compact regime: title, handle, one body line
+    let bodyLine = null;
+    if (session.state === "blocked" && session.tool) {
+      bodyLine = { segs: [{ text: session.tool, fg: PALETTE.TEXT_PRIMARY }] };
+    } else if (session.body) {
+      const w = wrapText(session.body, contentWidth);
+      const tail = w[w.length - 1] || "";
+      bodyLine = { segs: [{ text: "…" + truncate(tail, contentWidth - 1), fg: fresh ? PALETTE.TEXT_PRIMARY : PALETTE.TEXT_SECONDARY }] };
+    } else if (session.action) {
+      bodyLine = { segs: [{ text: VERB_GLYPH[session.action.verb] + " " + session.action.text, fg: PALETTE.TEXT_PRIMARY }] };
+    }
+    if (bodyLine) lines.push({ kind: "body", segs: bodyLine.segs });
+    return lines;
+  }
+
+  // blank separator
+  lines.push({ kind: "blank", segs: [] });
+
+  if (session.state === "blocked") {
+    lines.push({ kind: "body", segs: [{ text: session.tool, fg: PALETTE.TEXT_PRIMARY }] });
+    lines.push({ kind: "body", segs: [{ text: "wants permission to run", fg: PALETTE.TEXT_DIM }] });
+  } else if (session.state === "waiting") {
+    const wrapped = wrapText(session.body, contentWidth).slice(0, 6);
+    const keep = wrapped.slice(-6);
+    const bodyFg = fresh ? PALETTE.TEXT_PRIMARY : PALETTE.TEXT_SECONDARY;
+    keep.forEach((line, i) => {
+      const text = (i === 0 && wrapped.length > keep.length) ? "…" + line : line;
+      lines.push({ kind: "body", segs: [{ text, fg: bodyFg }] });
+    });
+  } else if (session.state === "running") {
+    if (session.action) {
+      lines.push({ kind: "body", segs: [{ text: VERB_GLYPH[session.action.verb] + " " + session.action.text, fg: PALETTE.TEXT_PRIMARY }] });
+    }
+    (session.recent || []).slice(0, 4).forEach((a) => {
+      lines.push({ kind: "body", segs: [{ text: VERB_GLYPH[a.verb] + " " + a.text, fg: PALETTE.TEXT_DIM }] });
+    });
+  }
+
+  const hasSubagents = session.subagents && session.subagents.length;
+  const hasYou = !!session.you;
+
+  if (hasSubagents || hasYou) {
+    lines.push({ kind: "blank", segs: [] });
+  }
+
+  if (hasSubagents) {
+    session.subagents.slice(0, 3).forEach((sub) => {
+      const segs = [
+        { text: "↳ ", fg: PALETTE.TEXT_DIM },
+        { text: stateGlyph(sub.state), fg: stateColor(sub.state) },
+        { text: " " + sub.nickname, fg: PALETTE.TEXT_SECONDARY },
+      ];
+      if (sub.action) {
+        segs.push({ text: "  " + VERB_GLYPH[sub.action.verb] + " " + sub.action.text, fg: PALETTE.TEXT_SECONDARY });
+      }
+      lines.push({ kind: "subagent", segs });
+    });
+  }
+
+  if (hasYou) {
+    const wrapped = wrapText("you: " + session.you, contentWidth).slice(0, 2);
+    wrapped.forEach((line) => {
+      lines.push({ kind: "you", segs: [{ text: line, fg: PALETTE.TEXT_DIM }] });
+    });
+  }
+
+  return lines;
+}
+
+/* ============================== drawing ============================== */
+
+function drawTile(grid, theme, r0, c0, tileWidth, maxHeight, session, selected) {
+  const contentWidth = Math.max(1, tileWidth - 3);
+  let lines;
+
+  if (tileWidth < 12) {
+    // narrow regime: glyph+age, then nickname
+    lines = [
+      { kind: "narrow1", segs: [
+          { text: stateGlyph(session.state), fg: stateColor(session.state), bold: isFreshAge(session) },
+          { text: " " + session.age, fg: PALETTE.TEXT_DIM },
+      ]},
+      { kind: "narrow2", segs: [ { text: session.nickname, fg: PALETTE.TEXT_SECONDARY } ] },
+    ];
+  } else {
+    lines = buildTileLines(session, contentWidth);
+  }
+
+  // enforce maxHeight by dropping from the bottom
+  if (lines.length > maxHeight) lines = lines.slice(0, maxHeight);
+  const height = Math.max(1, lines.length);
+
+  const bg = theme.tileBg(session.state, selected);
+  fillRect(grid, r0, c0, r0 + height - 1, c0 + tileWidth - 1, bg);
+
+  const stripe = theme.stripe(session.state);
+  for (let r = r0; r < r0 + height; r++) {
+    putChar(grid, r, c0, stripe.ch, stripe.fg || bg, bg, false);
+    putChar(grid, r, c0 + 1, " ", null, bg, false);
+  }
+
+  const lastCol = c0 + tileWidth - 2; // ends 1 col before right edge
+  const startCol = c0 + 2;
+
+  lines.forEach((line, i) => {
+    let c = startCol;
+    for (const seg of line.segs) {
+      for (const ch of seg.text) {
+        if (c > lastCol) break;
+        putChar(grid, r0 + i, c, ch, seg.fg === null ? PALETTE.TEXT_PRIMARY : seg.fg, bg, !!seg.bold);
+        c++;
+      }
+      if (c > lastCol) break;
+    }
+  });
+
+  return height;
+}
+
+// dry-run height computation (build lines without drawing)
+function tileHeight(session, tileWidth, maxHeight) {
+  const contentWidth = Math.max(1, tileWidth - 3);
+  let lines;
+  if (tileWidth < 12) {
+    lines = [{}, {}];
+  } else {
+    lines = buildTileLines(session, contentWidth);
+  }
+  return Math.min(lines.length, maxHeight);
+}
+
+function drawRegion(grid, theme, r0, c0, regionWidth, maxRows, project, selectedNickname) {
+  // tag row
+  const tagRow = r0;
+  const lastCol = c0 + regionWidth - 1;
+  fillRect(grid, tagRow, c0, tagRow, lastCol, PALETTE.PLATE);
+  writeText(grid, tagRow, c0 + 1, lastCol - 1, project.name, PALETTE.TEXT_PRIMARY, PALETTE.PLATE, true);
+
+  // build right-aligned counts string with colored segments
+  const counts = [];
+  const order = ["blocked", "waiting", "running"];
+  const stateCount = { blocked: 0, waiting: 0, running: 0 };
+  project.sessions.forEach((s) => { if (stateCount[s.state] !== undefined) stateCount[s.state]++; });
+  order.forEach((st) => {
+    if (stateCount[st] > 0) counts.push({ text: stateGlyph(st) + " " + stateCount[st], fg: stateColor(st) });
+  });
+  let tail = "";
+  if (project.untiled) tail = "  +" + project.untiled;
+
+  // compute total length to right-align
+  let totalLen = 0;
+  counts.forEach((c, i) => { totalLen += c.text.length; if (i < counts.length - 1) totalLen += 2; });
+  totalLen += tail.length;
+  let c = lastCol - 1 - totalLen + 1;
+  counts.forEach((seg, i) => {
+    c = writeText(grid, tagRow, c, lastCol - 1, seg.text, seg.fg, PALETTE.PLATE, false);
+    if (i < counts.length - 1) c = writeText(grid, tagRow, c, lastCol - 1, "  ", null, PALETTE.PLATE, false);
+  });
+  if (tail) writeText(grid, tagRow, c, lastCol - 1, tail, PALETTE.TEXT_DIM, PALETTE.PLATE, false);
+
+  // tiles stacked vertically
+  const tileWidth = regionWidth - 1; // 1-col right gutter
+  let row = r0 + 1;
+  const regionBottom = r0 + maxRows - 1;
+
+  project.sessions.forEach((session) => {
+    if (row > regionBottom) return;
+    const available = regionBottom - row + 1;
+    if (available <= 0) return;
+    const h = drawTile(grid, theme, row, c0, tileWidth, available, session, session.nickname === selectedNickname);
+    row += h;
+    row += 1; // 1-row bottom gutter between tiles
+  });
+
+  return regionBottom - r0 + 1;
+}
+
+// dry-run region content height (tag + tiles + gutters), unclamped
+function regionContentHeight(project, regionWidth) {
+  const tileWidth = regionWidth - 1;
+  let h = 1; // tag row
+  project.sessions.forEach((s, i) => {
+    h += tileHeight(s, tileWidth, 999);
+    h += 1; // gutter row after each tile
+  });
+  return h;
+}
+
+/* ============================== header / footer ============================== */
+
+function drawHeader(grid, stats) {
+  const r = 0;
+  fillRect(grid, r, 0, r, COLS - 1, PALETTE.GUTTER);
+  let c = 1;
+  c = writeText(grid, r, c, COLS - 2, "⌂ sessions", PALETTE.TEXT_PRIMARY, PALETTE.GUTTER, true);
+  c = writeText(grid, r, c, COLS - 2, "   ", null, PALETTE.GUTTER, false);
+  c = writeText(grid, r, c, COLS - 2, stats.projectCount + " projects · " + stats.sessionCount + " sessions", PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+
+  // right side: need-you + running
+  const needYouGlyph = stats.hasBlocked ? "■" : "●";
+  const needYouFg = stats.hasBlocked ? PALETTE.BLOCKED : PALETTE.WAITING;
+  let rightSegs = [];
+  rightSegs.push({ text: needYouGlyph, fg: needYouFg });
+  rightSegs.push({ text: " " + stats.needYou + " need you", fg: PALETTE.WAITING });
+  if (stats.running > 0) {
+    rightSegs.push({ text: "   ", fg: null });
+    rightSegs.push({ text: SPINNER_FRAMES[spinnerIndex], fg: PALETTE.RUNNING });
+    rightSegs.push({ text: " " + stats.running + " running", fg: PALETTE.RUNNING });
+  }
+  let totalLen = 0;
+  rightSegs.forEach((s) => totalLen += s.text.length);
+  let rc = COLS - 2 - totalLen + 1;
+  rightSegs.forEach((seg) => {
+    rc = writeText(grid, r, rc, COLS - 2, seg.text, seg.fg, PALETTE.GUTTER, false);
+  });
+}
+
+function drawFooter(grid, text, help) {
+  const r = ROWS - 1;
+  fillRect(grid, r, 0, r, COLS - 1, PALETTE.GUTTER);
+  writeText(grid, r, 1, COLS - 2, text, PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+  writeTextRight(grid, r, COLS - 2, help, PALETTE.TEXT_DIM, PALETTE.GUTTER, false);
+}
+
+/* ============================== scenarios ============================== */
+
+function denseScenario() {
+  const columns = [
+    {
+      x0: 0, width: 48,
+      projects: [
+        {
+          name: "web-dashboard",
+          untiled: 1,
+          sessions: [
+            {
+              nickname: "Dasan", harness: "claude", model: "opus",
+              state: "waiting", age: "9m", ageSeconds: 540,
+              title: "Clean up old title components",
+              body: "I found three candidates for removal: TitleBar.tsx, LegacyTitle.tsx and title.css. Which file would you like me to delete?",
+              you: "Clean up the old title components and remove whatever's unused",
+            },
+            {
+              nickname: "Velu", harness: "claude", model: "sonnet",
+              state: "running", age: "3m", ageSeconds: 180,
+              title: "Session card layout review",
+              action: { verb: "edit", text: "render.rs" },
+              recent: [
+                { verb: "read", text: "requirements.md" },
+                { verb: "search", text: "R5.2" },
+                { verb: "shell", text: "cargo build" },
+              ],
+              subagents: [
+                { nickname: "explorer", state: "running", action: { verb: "edit", text: "layout.rs" } },
+              ],
+            },
+          ],
+        },
+        {
+          name: "opencode-mcp",
+          sessions: [
+            {
+              nickname: "Heimdall", harness: "claude", model: "opus",
+              state: "waiting", age: "22m", ageSeconds: 1320,
+              title: "Reset local D1 DB and rerun migrations",
+              body: "The working directory shifted branches mid-investigation. Let me clarify which branch the running app is actually on before I reproduce, since the fix must go to the same one.",
+              subagents: [
+                { nickname: "Frigg", state: "waiting" },
+                { nickname: "Thor", state: "waiting" },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      x0: 49, width: 81,
+      projects: [
+        {
+          name: "infra-tools",
+          untiled: 1,
+          sessions: [
+            {
+              nickname: "Rorschach", harness: "claude", model: "opus",
+              state: "blocked", age: "12s", ageSeconds: 12,
+              title: "Tear down staging",
+              tool: "$ terraform destroy -auto-approve",
+              you: "tear down staging, we're rebuilding it from the new module",
+              selected: true,
+            },
+          ],
+        },
+        {
+          name: "mobile-app",
+          sessions: [
+            {
+              nickname: "Frigg", harness: "opencode", model: null,
+              state: "waiting", age: "1m", ageSeconds: 60,
+              title: "Update app icon assets",
+              body: "Regenerated all 18 icon sizes from the new 1024px source and updated Contents.json. Done.",
+            },
+            {
+              nickname: "Njord", harness: "opencode", model: null,
+              state: "running", age: "6m", ageSeconds: 360,
+              title: "Fix push notification token refresh",
+              action: { verb: "edit", text: "NotificationManager.swift" },
+              recent: [
+                { verb: "search", text: "didRegister" },
+                { verb: "read", text: "AppDelegate.swift" },
+                { verb: "shell", text: "swift build" },
+              ],
+              subagents: [
+                { nickname: "reviewer", state: "waiting" },
+                { nickname: "tester", state: "running", action: { verb: "shell", text: "xcodebuild test" } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      x0: 131, width: 19,
+      projects: [
+        {
+          name: "scratch-cli",
+          sessions: [
+            {
+              nickname: "Verdi", harness: "claude", model: "sonnet",
+              state: "running", age: "45s", ageSeconds: 45,
+              title: "Prototype faster arg parser",
+              action: { verb: "shell", text: "cargo bench" },
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const stats = {
+    projectCount: 4, sessionCount: 9,
+    needYou: 3, hasBlocked: true, running: 4,
+  };
+  const footer = " window 15m · 7 live · 2 idle · 1 project hidden";
+
+  return { columns, stats, footer, selectedNickname: "Rorschach" };
+}
+
+function sparseScenario() {
+  const columns = [
+    { x0: 0, width: 48, projects: [ { name: "web-dashboard", sessions: [
+      {
+        nickname: "Verdi-13", harness: "claude", model: "opus",
+        state: "waiting", age: "17s", ageSeconds: 17,
+        title: "Counting 1-5",
+        body: "1, 2, 3, 4, 5",
+      },
+    ] } ] },
+    { x0: 49, width: 48, projects: [ { name: "mobile-app", sessions: [
+      {
+        nickname: "Handel-14", harness: "opencode", model: null,
+        state: "waiting", age: "7s", ageSeconds: 7,
+        title: "Counting 1-5",
+        body: "Both file writes are pending. Two facts already stand out from the partial report: Claude tiles never get a wire title, and Claude parses the model name and then throws it away.",
+        subagents: [
+          { nickname: "Sibelius", state: "running", action: { verb: "shell", text: "mkdir proje…" } },
+        ],
+      },
+    ] } ] },
+    { x0: 98, width: 52, projects: [ { name: "scratch-cli", sessions: [
+      {
+        nickname: "Skadi-12", harness: "opencode", model: null,
+        state: "waiting", age: "7s", ageSeconds: 7,
+        title: "Counting 1-5",
+        body: "1, 2, 3, 4, 5 — count: 5",
+      },
+    ] } ] },
+  ];
+
+  const stats = {
+    projectCount: 14, sessionCount: 163,
+    needYou: 3, hasBlocked: false, running: 1,
+  };
+  const footer = " window 5m · 3 live · 160 idle · 11 projects hidden";
+
+  return { columns, stats, footer, selectedNickname: null, areaCap: 72 };
+}
+
+/* ============================== master render ============================== */
+
+function render(scenario, themeKey) {
+  const theme = THEMES[themeKey];
+  const grid = makeGrid();
+
+  drawHeader(grid, scenario.stats);
+  drawFooter(grid, scenario.footer, "? help");
+
+  const bodyTop = 1;
+  const bodyBottom = ROWS - 2;
+
+  scenario.columns.forEach((col) => {
+    let regionWidth = col.width;
+    if (scenario.areaCap) regionWidth = Math.min(regionWidth, scenario.areaCap + 1);
+    let row = bodyTop;
+    col.projects.forEach((project) => {
+      if (row > bodyBottom) return;
+      const naturalHeight = regionContentHeight(project, regionWidth);
+      const available = bodyBottom - row + 1;
+      const h = Math.min(naturalHeight, available);
+      if (h <= 0) return;
+      drawRegion(grid, theme, row, col.x0, regionWidth, h, project, scenario.selectedNickname);
+      row += h;
+      row += 1; // 1-row bottom gutter between regions
+    });
+  });
+
+  return grid;
+}
+
+/* ============================== DOM output ============================== */
+
+function cellStyle(cell) {
+  return `color:${cell.fg};background:${cell.bg};${cell.bold ? "font-weight:700" : ""}`;
+}
+
+function paint(grid) {
+  const term = document.getElementById("term");
+  term.innerHTML = "";
+  for (let r = 0; r < ROWS; r++) {
+    const rowEl = document.createElement("div");
+    rowEl.className = "row";
+    let html = "";
+    for (let c = 0; c < COLS; c++) {
+      const cell = grid[r][c];
+      const ch = cell.ch === " " ? "&nbsp;" : escapeHtml(cell.ch);
+      html += `<span class="cell" style="${cellStyle(cell)}">${ch}</span>`;
+    }
+    rowEl.innerHTML = html;
+    term.appendChild(rowEl);
+  }
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/* ============================== state & wiring ============================== */
+
+let currentScenarioKey = "dense";
+let currentThemeKey = "A";
+
+function scenarioObj() {
+  return currentScenarioKey === "dense" ? denseScenario() : sparseScenario();
+}
+
+function labelFor(themeKey, scenarioKey) {
+  return `Option ${themeKey} ${THEMES[themeKey].name} — ${scenarioKey}`;
+}
+
+function redraw() {
+  const scenario = scenarioObj();
+  const grid = render(scenario, currentThemeKey);
+  paint(grid);
+  const term = document.getElementById("term");
+  term.setAttribute("data-screen-label", labelFor(currentThemeKey, currentScenarioKey));
+}
+
+document.getElementById("btn-dense").addEventListener("click", () => {
+  currentScenarioKey = "dense";
+  document.getElementById("btn-dense").classList.add("active");
+  document.getElementById("btn-sparse").classList.remove("active");
+  redraw();
+});
+document.getElementById("btn-sparse").addEventListener("click", () => {
+  currentScenarioKey = "sparse";
+  document.getElementById("btn-sparse").classList.add("active");
+  document.getElementById("btn-dense").classList.remove("active");
+  redraw();
+});
+
+document.querySelectorAll(".pill").forEach((pill) => {
+  pill.addEventListener("click", () => {
+    currentThemeKey = pill.getAttribute("data-theme");
+    document.querySelectorAll(".pill").forEach((p) => p.classList.remove("active"));
+    pill.classList.add("active");
+    redraw();
+  });
+});
+document.querySelector('.pill[data-theme="A"]').classList.add("active");
+
+setInterval(() => {
+  spinnerIndex = (spinnerIndex + 1) % SPINNER_FRAMES.length;
+  redraw();
+}, 250);
+
+redraw();
+</script>
+<script src="review-overlay.js"></script>
+</body>
+</html>

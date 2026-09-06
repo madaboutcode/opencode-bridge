@@ -1,12 +1,31 @@
-//! The squarified-treemap algorithm (Bruls et al.), used unmodified —
-//! `layout.md` R5. Ported verbatim from the verified spike
+//! The squarified-treemap algorithm (Bruls et al.), ported from the
+//! verified spike
 //! (`tmp/20260901-prototype-dashboard-layout/src/squarify.rs`); this file
 //! has no domain knowledge at all (no session/project/attention-state
 //! concept), so there was nothing to adapt for real data — see that spike
-//! file's own tests, reproduced below, for the behavior this port is
-//! required to match exactly (T11 contract, acceptance criterion 1).
+//! file's own tests, reproduced below, for the behavior this port
+//! originally matched exactly (T11 contract, acceptance criterion 1).
+//!
+//! **Superseded 2026-09-06:** the "used unmodified" claim above no longer
+//! holds. The original port treated a tile as ideal when its width equals
+//! its height in *cells*. But a terminal cell is about twice as tall as it
+//! is wide, and tile content is text lines read left to right, so a
+//! cell-square tile reads on screen as a tall, narrow column — the wrong
+//! shape for text. This file now targets [`TARGET_ASPECT`] (4:1 in cells,
+//! about 2:1 on screen) instead of 1:1, in both the orientation choice and
+//! the row-building aspect penalty. See `layout.md` R5's dated note for the
+//! rationale in the caller's terms.
 
 use ratatui::layout::Rect;
+
+/// Ideal tile width:height in cells. A terminal cell renders about twice as
+/// tall as it is wide, so a 4:1 cell aspect reads as roughly 2:1 on
+/// screen — wide enough for the tile's text-line content to actually use
+/// its width instead of wrapping into a tall column. Used both to decide a
+/// rect's strip orientation and to score candidate rows during packing (see
+/// `squarify_recurse` below). Superseded 2026-09-06's target for the prior
+/// 1:1 ("square in cells") value.
+const TARGET_ASPECT: f64 = 4.0;
 
 /// A leaf item for the squarified treemap. `label` is unused by the
 /// algorithm itself — kept only so a caller building `TreemapItem`s can
@@ -80,7 +99,11 @@ fn squarify_recurse(
 
     // Wide rect → vertical strip on the left (carved from width, spans full height)
     // Tall rect → horizontal strip on top  (carved from height, spans full width)
-    let is_wide = rect.width >= rect.height;
+    // "Wide" means wider than TARGET_ASPECT, not merely wider than tall —
+    // a rect has to clear the 4:1 bar before it's worth slicing side by
+    // side; short of that, stacking keeps tiles closer to the target shape
+    // (2026-09-06, see module doc).
+    let is_wide = rect.width as f64 / rect.height as f64 > TARGET_ASPECT;
     // For aspect-ratio computation:
     //   strip_dim  = strip_fraction * (dimension strip is carved from)
     //   tile_long  = (item_weight / row_weight) * (dimension tiles stack along)
@@ -100,12 +123,25 @@ fn squarify_recurse(
         let mut best_worst = f64::NEG_INFINITY;
         for j in indices.start..=i {
             let tile_long = (items[j].1.weight / row_weight) * tile_base;
-            let ratio = if strip_dim > tile_long {
+            // Distance from TARGET_ASPECT, not from 1.0: `r` is the
+            // candidate tile's own width:height (in cells), computed from
+            // whichever of strip_dim/tile_long plays width vs. height for
+            // this orientation — see the doc comment above `is_wide`.
+            // Widest at the target scores 1.0 (perfect); further from it
+            // either way (too wide or too narrow) scores higher (worse),
+            // same shape as the original square-target penalty just
+            // re-centered (2026-09-06).
+            let r = if is_wide {
+                // Vertical strip: strip_dim is the (shared) tile width,
+                // tile_long is this tile's own height.
                 strip_dim / tile_long
             } else {
+                // Horizontal strip: tile_long is this tile's own width,
+                // strip_dim is the (shared) tile height.
                 tile_long / strip_dim
             };
-            best_worst = best_worst.max(ratio);
+            let penalty = (r / TARGET_ASPECT).max(TARGET_ASPECT / r);
+            best_worst = best_worst.max(penalty);
         }
 
         if best_worst <= worst_ratio {
@@ -238,110 +274,5 @@ fn squarify_recurse(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn item(id: &str, weight: f64) -> TreemapItem {
-        TreemapItem {
-            id: id.into(),
-            weight,
-        }
-    }
-
-    #[test]
-    fn empty_input() {
-        let items: Vec<TreemapItem> = vec![];
-        let result = squarify(&items, Rect::new(0, 0, 80, 24));
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn single_item() {
-        let items = vec![item("a", 1.0)];
-        let result = squarify(&items, Rect::new(0, 0, 80, 24));
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].1, Rect::new(0, 0, 80, 24));
-    }
-
-    #[test]
-    fn equal_weights_similar_aspect() {
-        let items: Vec<TreemapItem> = (0..4).map(|i| item(&format!("s{i}"), 1.0)).collect();
-        let result = squarify(&items, Rect::new(0, 0, 80, 20));
-        assert_eq!(result.len(), 4);
-        for (_, rect) in &result {
-            let ratio = if rect.width > rect.height {
-                rect.width as f64 / rect.height as f64
-            } else {
-                rect.height as f64 / rect.width as f64
-            };
-            assert!(
-                ratio < 4.0,
-                "aspect ratio {ratio} too high for rect {rect:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn unequal_weights() {
-        let items = vec![item("a", 3.0), item("b", 1.0)];
-        let result = squarify(&items, Rect::new(0, 0, 80, 20));
-        assert_eq!(result.len(), 2);
-        let area0 = result[0].1.width as f64 * result[0].1.height as f64;
-        let area1 = result[1].1.width as f64 * result[1].1.height as f64;
-        assert!(area0 > area1);
-    }
-
-    #[test]
-    fn zero_weight_items_ignored() {
-        let items = vec![item("a", 0.0), item("b", 1.0)];
-        let result = squarify(&items, Rect::new(0, 0, 80, 20));
-        assert_eq!(result.len(), 1);
-    }
-
-    #[test]
-    fn no_sliver_bars() {
-        let items: Vec<TreemapItem> = (0..3).map(|i| item(&format!("s{i}"), 1.0)).collect();
-        let result = squarify(&items, Rect::new(0, 0, 80, 24));
-        assert_eq!(result.len(), 3);
-        for (_, r) in &result {
-            assert!(r.width >= 10, "width {} too small in {:?}", r.width, r);
-            assert!(r.height >= 6, "height {} too small in {:?}", r.height, r);
-            let ratio = if r.width > r.height {
-                r.width as f64 / r.height as f64
-            } else {
-                r.height as f64 / r.width as f64
-            };
-            assert!(ratio < 5.0, "aspect ratio {ratio} too high for {r:?}");
-        }
-    }
-
-    #[test]
-    fn covers_parent() {
-        let items: Vec<TreemapItem> = (0..3).map(|i| item(&format!("s{i}"), 1.0)).collect();
-        let parent_area = 80.0 * 24.0;
-        let result = squarify(&items, Rect::new(0, 0, 80, 24));
-        assert_eq!(result.len(), 3);
-        let total_tile_area: f64 = result
-            .iter()
-            .map(|(_, r)| r.width as f64 * r.height as f64)
-            .sum();
-        assert!(
-            total_tile_area >= parent_area - 3.0,
-            "total tile area {total_tile_area} is less than parent {parent_area} minus tolerance"
-        );
-        for (_, r) in &result {
-            assert!(r.x + r.width <= 80, "{:?} overflows parent width", r);
-            assert!(r.y + r.height <= 24, "{:?} overflows parent height", r);
-        }
-    }
-
-    #[test]
-    fn wide_parent_not_columns() {
-        let items = vec![item("a", 3.0), item("b", 1.0)];
-        let result = squarify(&items, Rect::new(0, 0, 80, 20));
-        assert_eq!(result.len(), 2);
-        for (_, r) in &result {
-            assert!(r.width != 1, "got a 1-cell-wide sliver column: {r:?}");
-        }
-    }
-}
+#[path = "squarify_tests.rs"]
+mod tests;

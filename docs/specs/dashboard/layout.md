@@ -55,6 +55,21 @@ R6.4-R6.6).
   into tiles for that project's own sessions — not into 4 identical
   fixed-size boxes with blank space around smaller cards.
 
+  **Superseded in part (2026-09-06):** "used unmodified" above no longer
+  holds. The packer now targets a 4:1 width:height aspect in cells, not
+  1:1 — a terminal cell renders about twice as tall as it is wide, so a
+  4:1 cell ratio reads as roughly 2:1 on screen, and tile content is text
+  lines that want width to spread into, not a cell-square box that reads
+  as a tall, narrow column. A rect is packed side by side (a vertical
+  strip) only once it's wider than 4:1 in cells; short of that bar, it's
+  packed stacked (a horizontal strip on top) instead — closer to the 4:1
+  target than a side-by-side split would leave it. The row-building step
+  that picks how many items share a strip scores candidates by distance
+  from that same 4:1 target rather than distance from square. This
+  supersedes only the target ratio and the resulting orientation rule
+  in this requirement's parenthetical; R5.1/R5.2's weight rules that feed
+  the packer are unchanged.
+
 - **R5.1** — Each project region's weight (the squarify algorithm's input
   for the first pass, R5) is the sum of R5.2's per-session weight over only
   the project's in-window sessions — a session outside the active window `W`
@@ -103,10 +118,10 @@ R6.4-R6.6).
 
 - **R5.2** — Each session tile's weight (the squarify algorithm's input for
   the per-region pass, R5) is the same urgency-based per-session weight
-  R5.1 sums for the whole region: `needs-you` (either sub-state — question
-  badge or plain, `visuals.md` R6.7) = 3, `running` = 2, plus 1 per subagent
-  the session has. (Status still governs color, glyph, and sort order per
-  `visuals.md` R6.1/R6.7 — never tile area.) Idle (out-of-window) sessions
+  R5.1 sums for the whole region: `running` = 3, `needs-you` (either
+  sub-state — question badge or plain, `visuals.md` R6.7) = 2. (Status still
+  governs color, glyph, and sort order per `visuals.md` R6.1/R6.7 — never
+  tile area.) Idle (out-of-window) sessions
   are pulled out of the tile packing entirely and carry no weight of their
   own — only the region's active (running/needs-you/question) sessions are
   packed into tiles. Idle sessions no longer get individual on-screen
@@ -139,6 +154,33 @@ R6.4-R6.6).
   weight (now zero, not one) and its bottom-row presentation (a count, not
   named chips) changed.
 
+  **Superseded in part (2026-09-04):** the weight table also carried
+  "plus 1 per subagent the session has." Retired: two sessions in the same
+  state now get the same tile weight whether one has subagents running
+  under it and the other has none — a subagent is content inside its
+  parent's tile (`ladder.rs`), and content never governs geometry
+  (`visuals.md` R6.1's rule for status, applied here to subagent count too).
+  Confirmed by the project owner after seeing two same-state, one-session
+  projects render at different widths for a reason not visible from the
+  region boundary alone. This number (R5.2) is kept; only the
+  plus-1-per-subagent clause is void — the rest of this supersession note
+  and the base weight table are otherwise unchanged.
+
+  **Superseded in part (2026-09-06):** the weight table originally gave
+  `needs-you` = 3 and `running` = 2 — the reverse of the current numbers
+  above. Flipped because color, glyph, and sort order (`visuals.md`
+  R6.1/R6.7) already tell the user *where to go* — a `needs-you` tile is
+  still picked out by color and sorted first (R5.6) — while tile *area* is
+  about what the user is *watching*. A running session's content (current
+  action, subagent lines, recent-actions history, the activity sparkline)
+  keeps growing turn by turn, while a waiting session's tile (the question
+  text, the wire title, the last user prompt) is already fully written and
+  doesn't change until someone replies; giving the still-growing tile more
+  room to show that growth is the point of the flip, not a claim that
+  waiting matters less. This number (R5.2) is kept; only which state gets
+  the 3 and which gets the 2 has reversed — idle's weight of 0 and the
+  region-height thresholds are unchanged.
+
   Scenario: Given a project region 3 rows tall with one running session and
   one idle session, when the dashboard renders, then row 1 is the project
   tag, row 2 is the running session's tile, and row 3 reads `+1 idle` — the
@@ -147,10 +189,17 @@ R6.4-R6.6).
 
   Scenario: Given a project region with one `running` session and one
   `needs-you` session of otherwise identical content demand (no subagents),
-  when the dashboard renders, then the `needs-you` tile gets a larger share
-  of the region's tile-packing weight than the `running` tile (3 vs 2) —
-  urgency, not just presence, now drives tile size, unlike the old flat
-  active-session weight of 2 shared by both.
+  when the dashboard renders, then the `running` tile gets a larger share
+  of the region's tile-packing weight than the `needs-you` tile (3 vs 2,
+  superseded 2026-09-06 from the reverse) — the still-growing tile gets
+  more room to show that growth, not the waiting one, unlike the original
+  flat active-session weight of 2 shared by both.
+
+  Scenario: Given two projects, each with exactly one `running` session, and
+  one of those sessions has two subagents running under it while the other
+  has none, when the dashboard renders, then both projects' regions are the
+  same width — the subagent count changes what the tile shows, not how wide
+  it is.
 
 - **R5.3** — Tile content is a total function of the tile's own inner width
   (`wi` = outer tile width − 2, for the 1-column inset on each side) and

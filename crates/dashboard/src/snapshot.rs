@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 /// Milliseconds since the Unix epoch. This is the timestamp representation
 /// the whole snapshot model uses — it happens to match opencode's own wire
 /// timestamps (`SessionTime.created`/`updated`, epoch-ms) so the opencode
@@ -18,7 +20,7 @@ use std::path::{Path, PathBuf};
 /// design note — which is exactly why this is a timestamp and not a
 /// pre-rendered string: a baked "Nm ago" string goes stale between
 /// snapshots, a timestamp never does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct Timestamp(pub i64);
 
 impl Timestamp {
@@ -44,14 +46,14 @@ impl Timestamp {
 /// harness can register itself without the core's own types changing; an
 /// enum listing harness kinds would defeat that. `R1.8`'s harness-tag slot
 /// reads this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct HarnessKind(pub &'static str);
 
 /// Session identity is the full `(harness kind, harness-native session id)`
 /// tuple (`client.md` R1.5) — not the raw id alone, so two harnesses that
 /// both happen to hand out small sequential ids (or the literal same string)
 /// never collide.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct SessionId {
     pub harness: HarnessKind,
     pub native_id: String,
@@ -71,7 +73,7 @@ impl SessionId {
 /// itself when there's no repo (`client.md` R1.6, ported from the T01
 /// spike — see `project_identity.rs`). Never an adapter-specific
 /// placeholder.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct ProjectId(PathBuf);
 
 impl ProjectId {
@@ -118,7 +120,7 @@ impl ProjectId {
 /// construct `Idle` directly when its authoritative turn facts contain no
 /// active or needs-you transition; this does not change the shared enum or
 /// the core's active-window reclassification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AttentionState {
     Running {
         turn_started: Timestamp,
@@ -136,7 +138,7 @@ pub enum AttentionState {
 /// `HarnessAdapter` boundary (`client.md` R1.4). Adapters push whole-state
 /// upserts of this type — never a partial/incremental update — so the core
 /// never has to fold adapter-side state into something it tracks itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionSnapshot {
     pub session_id: SessionId,
     pub project_id: ProjectId,

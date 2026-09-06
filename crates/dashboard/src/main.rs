@@ -78,6 +78,18 @@ fn main() -> ExitCode {
         );
     }
 
+    // Quota band (`tasks/2026-09-06-dashboard-quota-band.design.md`): starts
+    // next to the adapters, not inside `shell::run`, so a missing/unreadable
+    // OpenQuota cache is just "no rows published" rather than something the
+    // event loop has to know how to start. `default_db_path` returning
+    // `None` (no `$HOME`, no override) means there's nothing to poll at
+    // all — the band stays permanently hidden in that case, same as a file
+    // that never appears.
+    let quota_rx = dashboard::quota::default_db_path().map(|db| {
+        let _entered = rt.enter();
+        dashboard::quota::spawn_poller(db, std::time::Duration::from_secs(30))
+    });
+
     let adapter = Box::new(OpencodeAdapter::new(client));
     // `HarnessAdapter::run` spawns its own background tasks via an internal
     // `tokio::spawn`, which needs an active runtime context on this thread
@@ -93,7 +105,7 @@ fn main() -> ExitCode {
     // poll/tick terminal loop while the adapter's own tasks keep running on
     // the runtime's other worker threads (`shell::app`'s own doc comment
     // explains why).
-    let result = dashboard::shell::run(rx);
+    let result = dashboard::shell::run(rx, quota_rx);
 
     // T04: stop the Claude listener and adapter tasks before the runtime
     // drops so their socket cleanup and shutdown are deterministic

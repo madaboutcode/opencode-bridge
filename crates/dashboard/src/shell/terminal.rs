@@ -106,7 +106,6 @@ mod tests {
     ///
     /// This self-skips (with a clear message, not a false pass) when the
     /// test runner has no controlling terminal to put into raw mode at all
-    /// — the same condition `mosaic::render`'s own tests document
     /// ("`enable_raw_mode()` fails cleanly under it, no panic"). This
     /// sandbox has none (`tty` reports "not a tty"), so this test proves
     /// the guarantee on any machine with a real terminal (a developer's
