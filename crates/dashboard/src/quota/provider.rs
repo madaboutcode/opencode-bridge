@@ -286,24 +286,74 @@ impl std::fmt::Display for JsonLocation {
 pub enum DiscoverError {
     /// The credential store itself couldn't be opened or read at all — a
     /// missing file, permission denied, a corrupt/non-database file.
-    /// Carries an opaque summary of *one of these sources'* own `Display`
-    /// only: `std::io::Error` (a file open/read failure), `rusqlite::Error`
-    /// at the open/connection level (a corrupt or inaccessible db — this
-    /// module's own `store_unreadable_does_not_leak_content` test verifies
-    /// this class doesn't echo file content), or an equivalent OS-level
-    /// keychain error (Claude's macOS Keychain read). **Never a
-    /// `serde_json::Error`** — a JSON parse failure inside a credential row
-    /// (e.g. opencode's blob) goes through `SchemaMismatch`'s own
-    /// `InvalidJson` variant (the same sanctioned `JsonLocation` conversion
-    /// `ParseError::InvalidJson` uses), because `serde_json`'s `Display`
-    /// can embed the offending value verbatim on a data-type mismatch —
-    /// routing it here instead would reopen exactly the leak that variant
-    /// exists to close.
-    StoreUnreadable(String),
+    /// Closed by type, not just by doc comment + test: see
+    /// [`StoreUnreadableReason`] for which sources are permitted and why
+    /// each one's `Display` is safe.
+    StoreUnreadable(StoreUnreadableReason),
     /// The store opened but a row/column/blob didn't match what this
     /// provider expects — a schema change upstream. Structural in both
     /// arms, never a value read from the store.
     SchemaMismatch(SchemaMismatchReason),
+}
+
+/// Which underlying store failed to open/read, and why. Closed by type: a
+/// bare `String` field compiles no matter what a future call site puts in
+/// it (the exact gap `ParseError`/`SchemaMismatchReason` already closed
+/// for JSON parse failures — this is the same fix applied to
+/// `StoreUnreadable`). Each arm names the one concrete error type this
+/// codebase's `discover()` implementations actually produce at the
+/// open/connection level, so the type itself — not reviewer discipline —
+/// is what stops a `serde_json::Error` (or any other data-type-mismatch-
+/// prone error) from ever landing here instead of in `SchemaMismatch`.
+#[derive(Debug)]
+pub enum StoreUnreadableReason {
+    /// A file open/read failed (`std::io::Error`) — Claude's
+    /// `.credentials.json`, opencode's `auth.json`. `io::Error`'s own
+    /// `Display` reports a kind and an OS error code/message (e.g. "No
+    /// such file or directory (os error 2)"), never file content.
+    Io(String),
+    /// A SQLite open/connection-level failure (`rusqlite::Error`) —
+    /// opencode's `opencode.db`. Verified empirically
+    /// (`store_unreadable_does_not_leak_content`, below) not to echo file
+    /// content even for a corrupt/non-database file
+    /// ("file is not a database").
+    Sqlite(String),
+    /// A macOS Keychain API failure — Claude's `Claude Code-credentials`
+    /// service. No `From` impl below: this crate has no keychain
+    /// dependency yet (that lands with the Claude provider), so this arm
+    /// exists as the sanctioned destination for whichever concrete error
+    /// type that provider introduces — its own `Display` (an OSStatus
+    /// code/description, not a value read from a keychain item) is the
+    /// only thing that may go here, same discipline as the other two arms.
+    Keychain(String),
+}
+
+impl std::fmt::Display for StoreUnreadableReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoreUnreadableReason::Io(e) => write!(f, "file error: {e}"),
+            StoreUnreadableReason::Sqlite(e) => write!(f, "sqlite error: {e}"),
+            StoreUnreadableReason::Keychain(e) => write!(f, "keychain error: {e}"),
+        }
+    }
+}
+
+/// Sanctioned conversion for a file-level open/read failure — takes
+/// `io::Error`'s own `Display` (safe: kind + OS code, never a path's
+/// content) via `to_string()`.
+impl From<std::io::Error> for StoreUnreadableReason {
+    fn from(e: std::io::Error) -> Self {
+        StoreUnreadableReason::Io(e.to_string())
+    }
+}
+
+/// Sanctioned conversion for a SQLite open/connection-level failure.
+/// Reserved for that level only — a query-level failure that could carry
+/// a bound value belongs in `SchemaMismatch`, not here.
+impl From<rusqlite::Error> for StoreUnreadableReason {
+    fn from(e: rusqlite::Error) -> Self {
+        StoreUnreadableReason::Sqlite(e.to_string())
+    }
 }
 
 /// Why `DiscoverError::SchemaMismatch` fired. Two arms because a schema
@@ -540,13 +590,18 @@ mod tests {
         let query_err = conn
             .query_row("SELECT * FROM sqlite_master LIMIT 1", [], |_| Ok(()))
             .expect_err("a plaintext file is not a valid SQLite db");
-        let summary = query_err.to_string();
+        // Prove the raw error's own Display is already safe...
+        let raw_display = query_err.to_string();
         assert!(
-            !summary.contains(secret),
-            "rusqlite's error Display embedded file content: {summary}"
+            !raw_display.contains(secret),
+            "rusqlite's error Display embedded file content: {raw_display}"
         );
 
-        let discover_error = DiscoverError::StoreUnreadable(summary);
+        // ...then go through the sanctioned `StoreUnreadableReason`
+        // conversion (not a bare `String`) and prove the result still is.
+        let reason = StoreUnreadableReason::from(query_err);
+        assert!(matches!(reason, StoreUnreadableReason::Sqlite(_)));
+        let discover_error = DiscoverError::StoreUnreadable(reason);
         assert!(!discover_error.to_string().contains(secret));
     }
 
