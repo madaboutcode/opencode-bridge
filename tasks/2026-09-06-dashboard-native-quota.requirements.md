@@ -59,7 +59,9 @@ and is the reference implementation to port from.
   `{provider_id}/{label}`. Labels for the Codex accounts come from
   opencode's credential `label` column; when that label is absent, the
   account key remains the fallback. A provider with one account continues
-  to display the provider name rather than its account label.
+  to display the provider name rather than its account label. At the normal
+  150-column layout, the full qualified labels fit; truncation is only used
+  when the fixed name field is constrained and retains the provider prefix.
   - Scenario: Given Codex accounts labelled `littleluck` and `biztier`, when
     the quota band renders them, then their labels read `codex/littleluck`
     and `codex/biztier`; when Claude is the only account for its provider,
@@ -80,11 +82,13 @@ and is the reference implementation to port from.
   with a future reset or no reset time keeps the normal percent, bar, and
   countdown display. Before any successful snapshot, the existing NoDataYet
   display takes precedence and the status remains blank.
-  - Scenario: Given a successful weekly snapshot with no weekly window, when
-    weekly mode is shown, then the row has an empty bar and reads `n/a`;
-    given a weekly window whose reset has passed, then it has an empty bar and
-    reads `ended`; given no successful snapshot, then neither marker appears
-    and the status remains blank.
+  - Scenario: Given `now` is `2026-09-07T12:00:00Z` and a successful snapshot
+    at `2026-09-07T11:59:00Z` has no weekly window, when weekly mode is shown,
+    then the row has an empty bar and reads `n/a`; given the same `now`, a
+    successful snapshot, and a weekly window with `resets_at` equal to
+    `2026-09-07T11:59:00Z` (one minute before `now`), then it has an empty bar
+    and reads `ended`; given `last_success_at=None`, then neither marker
+    appears and the status remains blank.
 - R11: The rendering rules shipped today stay: 13-cell bar, pace-based
   colour (amber when usage runs ahead of elapsed time by more than 15
   points, red at 90+), readable secondary-colour countdown text, stale

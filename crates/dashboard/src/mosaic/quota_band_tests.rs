@@ -387,9 +387,9 @@ fn multi_account_names_are_provider_qualified_and_use_the_account_key_fallback()
     let codex_c = account("codex", "account-c", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 3);
-    assert_eq!(display_name(&codex_a, &total_counts), "codex/litt\u{2026}");
-    assert_eq!(display_name(&codex_b, &total_counts), "codex/bizt\u{2026}");
-    assert_eq!(display_name(&codex_c, &total_counts), "codex/acco\u{2026}");
+    assert_eq!(display_name(&codex_a, &total_counts), "codex/littleluck");
+    assert_eq!(display_name(&codex_b, &total_counts), "codex/biztier");
+    assert_eq!(display_name(&codex_c, &total_counts), "codex/account-c");
 }
 
 #[test]
@@ -398,7 +398,7 @@ fn a_multi_account_providers_first_row_shows_its_label_not_the_provider_name() {
     let codex_b = account("codex", "b", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
-    assert_eq!(display_name(&codex_a, &total_counts), "codex/bizt\u{2026}");
+    assert_eq!(display_name(&codex_a, &total_counts), "codex/biztier");
     assert_eq!(display_name(&codex_b, &total_counts), "codex/b");
 }
 
@@ -409,9 +409,9 @@ fn multi_account_names_do_not_depend_on_sibling_order_or_labels() {
     let c = account_with_label("codex", "c", "smallco", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 3);
-    assert_eq!(display_name(&a, &total_counts), "codex/bizt\u{2026}");
+    assert_eq!(display_name(&a, &total_counts), "codex/biztier");
     assert_eq!(display_name(&b, &total_counts), "codex/b");
-    assert_eq!(display_name(&c, &total_counts), "codex/smal\u{2026}");
+    assert_eq!(display_name(&c, &total_counts), "codex/smallco");
 }
 
 #[test]
@@ -451,16 +451,14 @@ fn littleluck_renders_whole_with_room_to_spare() {
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
     let shown = display_name(&codex_a, &total_counts);
-    assert_eq!(shown, "codex/litt…");
+    assert_eq!(shown, "codex/littleluck");
 }
 
 #[test]
-fn opencode_go_is_exactly_name_width_minus_one_and_renders_whole() {
-    // `"opencode-go"` (11 chars) is this task's own regression case: it's
-    // exactly `NAME_WIDTH - 1` today, the same boundary `littleluck` used
-    // to sit at — see `NAME_WIDTH`'s own doc comment for the render
-    // evidence that motivated widening it.
-    assert_eq!(NAME_WIDTH - 1, "opencode-go".chars().count());
+fn opencode_go_single_account_renders_whole_with_room_to_spare() {
+    // A single-account provider continues to show its provider name, which
+    // now has room to spare in the wider qualified-label field.
+    assert!("opencode-go".chars().count() < NAME_WIDTH - 1);
     let aq = account("opencode-go", "opencode-go", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("opencode-go", 1);
@@ -716,17 +714,17 @@ fn width_150_shows_everything() {
 fn width_150_shows_account_labels_instead_of_numbering_when_present() {
     let accounts = vec![
         account("claude", "claude", 60.0, 27.0, 0),
-        account_with_label("codex", "codex", "biztier", 0.0, 17.0, 0),
-        account_with_label("codex", "a53ea916", "smallco", 0.0, 58.0, 0),
+        account_with_label("codex", "codex", "littleluck", 0.0, 17.0, 0),
+        account_with_label("codex", "a53ea916", "biztier", 0.0, 58.0, 0),
     ];
     let text = render_band(150, &accounts, WindowMode::Session);
     assert!(
-        text.contains("codex/bizt\u{2026}"),
-        "first labelled account must show its qualified label: {text}"
+        text.contains("codex/littleluck"),
+        "first labelled account must show its full qualified label: {text}"
     );
     assert!(
-        text.contains("codex/smal\u{2026}"),
-        "second labelled account must show its qualified label: {text}"
+        text.contains("codex/biztier"),
+        "second labelled account must show its full qualified label: {text}"
     );
     assert!(
         !text.contains("codex 2"),
@@ -747,8 +745,8 @@ fn width_150_shows_a_qualified_littleluck_label_with_a_visible_gap_before_the_ba
     ];
     let text = render_band(150, &accounts, WindowMode::Session);
     assert!(
-        text.contains("codex/litt\u{2026}") && !text.contains("codex/litt\u{2026}5h"),
-        "the qualified label must retain its prefix, with a visible gap before the 5h label: {text}"
+        text.contains("codex/littleluck 5h"),
+        "the full qualified label must have a visible gap before the 5h label: {text}"
     );
 }
 

@@ -34,29 +34,15 @@ use crate::snapshot::Timestamp;
 /// The bar's fixed cell count (design spec: "13-cell bar").
 const BAR_CELLS: usize = 13;
 
-/// The name field's minimum width. Widened by one from the two-bar
-/// design's `11` (`tasks/2026-09-06-dashboard-quota-band.design.md`'s own
-/// `NAME_WIDTH` doc comment has that original 150-column-budget math for
-/// *two* windows per row — still the right reasoning for the base value,
-/// just no longer the final one). This task's own new provider id,
-/// `"opencode-go"`, is exactly 11 characters — the old width — which hit
-/// the *bare provider name* fallback path with the same zero-padding-left
-/// glue bug the original design only ever guarded a *label* against
-/// (`display_name`'s own doc comment has the render evidence: `"opencode-go"`
-/// glued straight onto `"5h"` with no gap at all). One more column fixes it
-/// the same way `littleluck` fixed the label case: at `NAME_WIDTH = 12`,
-/// `"opencode-go"` is exactly `NAME_WIDTH - 1` and renders whole with a
-/// real padding space after it. Collapsing to one window per row (R10)
-/// already freed roughly the width a whole second window used to cost, so
-/// there's ample slack for this one extra column; it isn't the kind of
-/// speculative spacing retune this task's contract asks to avoid — it's a
-/// regression this task's own new provider id introduced, fixed the
-/// existing way. `display_name` still only ever shows `NAME_WIDTH - 1`
-/// characters of whatever it returns (label, bare name, or numbered name)
-/// — see its own doc comment for why: the field's own padding is the sole
-/// separator before the window label that follows it, so content exactly
-/// `NAME_WIDTH` long would leave no room for that padding.
-const NAME_WIDTH: usize = 12;
+/// The name field's minimum width. The normal 150-column layout has enough
+/// room for the full qualified Codex labels `codex/littleluck` (16 cells) and
+/// `codex/biztier` (13 cells), plus one padding cell before the window label.
+/// `display_name` therefore uses at most `NAME_WIDTH - 1` content cells; a
+/// longer label is truncated without dropping the provider prefix. The
+/// single-account `opencode-go` provider also remains whole with room to
+/// spare. Collapsing to one window per row (R10) leaves enough slack for this
+/// fixed-width field without changing the two-column layout.
+const NAME_WIDTH: usize = 17;
 
 /// Below this column width (a column is half the band's own width — two
 /// accounts per row), the countdown (`· 1h03`) is dropped.

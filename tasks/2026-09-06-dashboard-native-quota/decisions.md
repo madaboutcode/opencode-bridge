@@ -16,8 +16,9 @@ existing percent/bar/countdown behavior. `last_success_at == None` remains
 the higher-precedence NoDataYet case with a blank status. Multi-account
 providers render `{provider_id}/{label}`, with the existing data-layer
 account-key fallback supplying the label when needed; single-account
-providers remain unchanged. The qualified name is truncated within the
-existing fixed field while preserving the provider prefix.
+providers remain unchanged. At the normal 150-column layout, the full
+qualified Codex labels fit; only a label constrained by the fixed name field
+is truncated, and the provider prefix is preserved.
 
 Why: window availability is local to the selected window and must not compete
 with account-state glyphs such as `Paused`; `n/a` and `ended` distinguish an
