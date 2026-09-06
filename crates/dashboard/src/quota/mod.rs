@@ -22,6 +22,9 @@ mod store;
 // until that cutover.
 pub mod model;
 pub mod provider;
+// Concrete `Provider` implementations (T02: `ClaudeProvider`, first of
+// three) — see `quota/providers/mod.rs`.
+pub mod providers;
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]
