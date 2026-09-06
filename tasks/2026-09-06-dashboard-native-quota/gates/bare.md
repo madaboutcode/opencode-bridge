@@ -32,3 +32,23 @@ clean, 429 lib tests passing in the worktree before merge, 446 after
 integration on the feature branch. Self-recovered from the worktree-base bug
 (discarded an initial hand-copy workaround, did the merge properly once
 flagged). Commit `5853142`, merged at `fe3f938`.
+
+## T06 — render layer extension
+
+Verdict: pass. Consumes `Vec<AccountQuota>` via `windows.get(&WindowKind::Session/Weekly)`,
+`w` toggles a single bar (not two — corrected the old always-show-both layout per
+design §1/§6), four fixed-position glyphs for Paused/CredentialDead/Unusable/
+EntitlementMissing, `last_success_at.is_none()` suppresses stale-dimming/
+countdown/percent in every `RowState`. Found and fixed a real pre-existing bug
+along the way: `"opencode-go"` is exactly `NAME_WIDTH` (11) chars and rendered
+with no gap before the window label — widened to 12, added a regression test.
+No `renders/*.txt` staged (confirmed via `git status --ignored`), per the
+golden-render policy. Verified independently: `cargo check --all-targets`/
+`clippy -- -D warnings` clean, 460 lib tests after merging the full integrated
+tree (T02/T03/T05 all present). One accepted transitional decision, in scope
+for M2 already: `shell/app.rs`'s `quota_rx` still reads the old poller;
+`render()` gets an explicit empty `Vec<AccountQuota>` (documented inline) until
+M2 wires T05's scheduler channel — matches PLAN.md's M2 scope ("registry
+wiring"), not a new gap. Self-recovered from the worktree-base bug (created
+`feature/dashboard-native-quota-t06` off the correct tip itself). Commit
+`6bab657`, merged at `6388660`.
