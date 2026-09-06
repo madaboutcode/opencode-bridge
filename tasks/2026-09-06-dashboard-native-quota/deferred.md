@@ -38,3 +38,5 @@ type-checking. Deferral assumption: this stays true only while the field
 types differ. Promotion trigger: M2, when `quota/{mod,store}.rs` is removed.
 Source: T01 gate 1, t01-reviewer pass 2, advisor disposition (d).
 
+Resolution: resolved 2026-09-07. The old OpenQuota reader and its
+`quota::QuotaWindow` type were removed in M2 commit `7f6b585`.
