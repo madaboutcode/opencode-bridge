@@ -47,10 +47,9 @@ fn account(
     }
 }
 
-/// Builds a minimal `AccountQuota` with only its session window set, to a
-/// caller-chosen `resets_at_ms` (an absolute timestamp). Used only by the
-/// fixed-column-position test below, where the countdown *text* is the
-/// thing under test.
+/// Builds an `AccountQuota` with a caller-chosen session countdown and a
+/// current weekly window. Used only by the fixed-column-position test below,
+/// where the countdown *text* is the thing under test.
 fn account_with_session_countdown(
     provider_id: &'static str,
     account_key: &str,
@@ -62,6 +61,14 @@ fn account_with_session_countdown(
         QuotaWindow {
             used_percent: 10.0,
             resets_at: Some(dt(resets_at_ms)),
+            period_seconds: 0,
+        },
+    );
+    windows.insert(
+        WindowKind::Weekly,
+        QuotaWindow {
+            used_percent: 10.0,
+            resets_at: Some(dt(126_000_000)),
             period_seconds: 0,
         },
     );
@@ -230,7 +237,7 @@ fn label_and_countdown_use_text_secondary_when_fresh() {
         resets_at: Some(dt(3_780_000)),
         period_seconds: 0,
     };
-    let spans = window_spans("5h", Some(&window), 0, true, false, false);
+    let spans = window_spans("5h", Some(&window), 0, true, false, false, false);
     assert_eq!(
         spans[0].style.fg,
         Some(palette::TEXT_SECONDARY),
@@ -263,7 +270,7 @@ fn label_and_countdown_stay_dim_when_stale() {
         resets_at: Some(dt(3_780_000)),
         period_seconds: 0,
     };
-    let spans = window_spans("5h", Some(&window), 0, true, true, false);
+    let spans = window_spans("5h", Some(&window), 0, true, true, false, false);
     assert_eq!(
         spans[0].style.fg,
         Some(palette::TEXT_DIM),
@@ -288,8 +295,8 @@ fn no_data_yet_blanks_percent_and_countdown_but_keeps_their_width() {
         resets_at: Some(dt(3_780_000)),
         period_seconds: 0,
     };
-    let with_data = window_spans("5h", Some(&window), 0, true, false, false);
-    let without_data = window_spans("5h", Some(&window), 0, true, false, true);
+    let with_data = window_spans("5h", Some(&window), 0, true, false, false, false);
+    let without_data = window_spans("5h", Some(&window), 0, true, false, true, false);
 
     let width_of = |spans: &[Span]| -> usize { spans.iter().map(|s| s.content.chars().count()).sum() };
     assert_eq!(
@@ -326,7 +333,7 @@ fn window_bar_never_draws_a_cross_glyph_regardless_of_period_or_reset() {
             resets_at,
             period_seconds,
         };
-        let text: String = window_spans("5h", Some(&window), 0, false, false, false)
+        let text: String = window_spans("5h", Some(&window), 0, false, false, false, false)
             .iter()
             .map(|s| s.content.as_ref().to_string())
             .collect();
@@ -605,7 +612,7 @@ fn selected_window_without_reset_keeps_percent_and_normal_dash_status() {
         resets_at: None,
         period_seconds: 18_000,
     };
-    let spans = window_spans("5h", Some(&window), 0, true, false, false);
+    let spans = window_spans("5h", Some(&window), 0, true, false, false, false);
     let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
     assert!(text.contains("42%"), "a window without a reset keeps its percent: {text}");
     assert!(text.contains('\u{2014}'), "a window without a reset keeps its dash status: {text}");
@@ -645,6 +652,42 @@ fn ended_selected_window_shows_empty_bar_and_ended() {
 }
 
 #[test]
+fn ended_weekly_window_disables_the_session_view() {
+    let mut aq = account("opencode-go", "opencode-go", 42.0, 88.0, 0);
+    aq.windows
+        .get_mut(&WindowKind::Weekly)
+        .expect("weekly window")
+        .resets_at = Some(dt(0));
+    let text = render_band(150, &[aq], WindowMode::Session);
+    let row = text.lines().nth(1).expect("account row");
+    assert!(row.contains("disabled"), "session view must say disabled: {text}");
+    assert!(
+        row.contains(&"\u{2500}".repeat(BAR_CELLS)),
+        "disabled session view must show an empty bar: {text}"
+    );
+    assert!(!row.contains("42%"), "disabled session view must hide its percent: {text}");
+}
+
+#[test]
+fn missing_weekly_window_also_disables_the_session_view() {
+    let mut aq = account("opencode-go", "opencode-go", 42.0, 88.0, 0);
+    aq.windows.remove(&WindowKind::Weekly);
+    let text = render_band(150, &[aq], WindowMode::Session);
+    let row = text.lines().nth(1).expect("account row");
+    assert!(row.contains("disabled"), "session view must say disabled: {text}");
+    assert!(!row.contains("42%"), "disabled session view must hide its percent: {text}");
+}
+
+#[test]
+fn available_weekly_window_leaves_the_session_view_unchanged() {
+    let aq = account("opencode-go", "opencode-go", 42.0, 88.0, 0);
+    let text = render_band(150, &[aq], WindowMode::Session);
+    let row = text.lines().nth(1).expect("account row");
+    assert!(row.contains("42%"), "available session view must keep its percent: {text}");
+    assert!(!row.contains("disabled"), "available session view must not say disabled: {text}");
+}
+
+#[test]
 fn no_data_yet_keeps_blank_status_before_missing_or_ended_cues() {
     let mut missing = account("claude", "missing", 42.0, 88.0, 0);
     missing.last_success_at = None;
@@ -658,12 +701,18 @@ fn no_data_yet_keeps_blank_status_before_missing_or_ended_cues() {
         .expect("weekly window")
         .resets_at = Some(dt(-1));
 
-    let text = render_band(150, &[missing, ended], WindowMode::Weekly);
+    let text = render_band(150, &[missing, ended.clone()], WindowMode::Weekly);
     assert!(!text.contains("n/a"), "NoDataYet must suppress n/a: {text}");
     assert!(!text.contains("ended"), "NoDataYet must suppress ended: {text}");
     assert!(
         !text.contains('\u{b7}'),
         "NoDataYet must keep the status blank: {text}"
+    );
+
+    let session_text = render_band(150, &[ended], WindowMode::Session);
+    assert!(
+        !session_text.contains("disabled"),
+        "NoDataYet must not claim the account is disabled: {session_text}"
     );
 }
 

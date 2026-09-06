@@ -29,6 +29,31 @@ Limitations: the existing width-degradation ladder may omit the status field
 at narrow widths, just as it omits normal countdown text. Reversal: none
 anticipated; revisit only if the quota API's reset semantics change.
 
+## 2026-09-07 — Weekly expiry disables the session view
+
+Considered: continue showing the rolling 5h value after the weekly window is
+missing or has ended; show the weekly `n/a`/`ended` cue in session mode; or
+show an explicit disabled session bar.
+
+Chosen: after a successful snapshot, a missing or already-ended weekly window
+disables the session view too. Session mode draws an empty 5h bar with
+`disabled` and suppresses its percent and countdown; weekly mode retains the
+more specific `n/a` or `ended` wording. NoDataYet remains higher precedence and
+stays blank.
+
+Why: the 5h number can look usable even though the account cannot make a
+request once its weekly entitlement has expired. `disabled` states the
+account-level consequence directly without conflating it with the weekly
+window's own reason. The rule is derived from the provider-agnostic windows,
+not from an OpenCode Go branch, so the renderer does not encode a provider
+exception.
+
+Limitations: this assumes a successful provider snapshot's missing or ended
+weekly window means the account cannot use its session allowance. Reversal:
+if another provider is shown to report an ended weekly window while retaining
+usable session access, introduce an explicit provider capability/entitlement
+signal instead of applying the generic rule.
+
 ## 2026-09-06 — WindowKind disambiguation fix (pre-code, advisor finding)
 
 Considered: keep design §6's literal "identify by duration" rule as written.

@@ -138,6 +138,19 @@ fn native_quota_watch_snapshot_reaches_the_rendered_band() {
             period_seconds: 18_000,
         },
     );
+    windows.insert(
+        WindowKind::Weekly,
+        QuotaWindow {
+            used_percent: 27.0,
+            resets_at: Some(
+                chrono::Utc
+                    .timestamp_millis_opt(126_000_000)
+                    .single()
+                    .unwrap(),
+            ),
+            period_seconds: 604_800,
+        },
+    );
     let quota = AccountQuota {
         account: Account {
             provider_id: "claude",

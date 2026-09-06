@@ -134,7 +134,7 @@ fn name_field_width(col_width: u16, show_countdown: bool) -> usize {
     // "glyph " + "5h/wk " + bar + " " + the four-cell percent field.
     let fixed_width = 2 + 3 + BAR_CELLS + 1 + 4;
     let fixed_width = if show_countdown {
-        fixed_width + 3 + COUNTDOWN_WIDTH
+        fixed_width + 3 + STATUS_WIDTH
     } else {
         fixed_width
     };
@@ -457,6 +457,8 @@ fn provider_cell(
 ) -> Line<'static> {
     let no_data_yet = aq.last_success_at.is_none();
     let stale = is_stale(aq.last_success_at, now_ms);
+    let session_disabled = mode == WindowMode::Session
+        && weekly_window_unavailable(aq.windows.get(&WindowKind::Weekly), now_ms, no_data_yet);
     let name_color = if stale {
         palette::TEXT_DIM
     } else {
@@ -508,17 +510,34 @@ fn provider_cell(
         show_countdown,
         stale,
         no_data_yet,
+        session_disabled,
     ));
     Line::from(spans)
 }
 
-/// The countdown field's fixed width — long enough for every value
-/// [`format_countdown`] produces in practice (`4d19h` is 5 characters).
-/// Left-aligned into this width so the field's total span
-/// (` \u{b7} ` + this width, 3 + [`COUNTDOWN_WIDTH`] = 8 characters) stays
-/// constant whether a countdown is shown or blanked out (see
-/// [`window_spans`]'s `no_data_yet` branch).
-const COUNTDOWN_WIDTH: usize = 5;
+/// The status field's fixed width — long enough for every value
+/// [`format_countdown`] produces in practice (`4d19h` is 5 characters) and
+/// for the `disabled` session cue. Left-aligned into this width so the field's
+/// total span (` \u{b7} ` + this width, 3 + [`STATUS_WIDTH`] = 11
+/// characters) stays constant whether a countdown is shown or blanked out
+/// (see [`window_spans`]'s `no_data_yet` branch).
+const STATUS_WIDTH: usize = 8;
+
+/// A successful snapshot with no current weekly entitlement means the
+/// account cannot use its otherwise-valid session window either. NoDataYet is
+/// deliberately excluded: before the first successful fetch, the renderer
+/// must not claim either availability or disablement.
+fn weekly_window_unavailable(
+    window: Option<&QuotaWindow>,
+    now_ms: i64,
+    no_data_yet: bool,
+) -> bool {
+    !no_data_yet
+        && (window.is_none()
+            || window
+                .and_then(|weekly| weekly.resets_at)
+                .is_some_and(|resets| resets.timestamp_millis() <= now_ms))
+}
 
 /// How far into a window's own period `now` sits, as a fraction from
 /// `0.0` (the period just started) to `1.0` (it's due to reset) —
@@ -560,13 +579,15 @@ fn bar_spans(fill: usize, color: Color) -> Vec<Span<'static>> {
 /// One account's single window bar (`5h` or `wk`, per [`WindowMode`]):
 /// label, one space, the 13-cell bar (see [`bar_spans`]), one space,
 /// percent right-aligned in 4, and (`show_countdown`) ` · ` plus the reset
-/// countdown, left-aligned in [`COUNTDOWN_WIDTH`]. After a successful
+/// countdown, left-aligned in [`STATUS_WIDTH`]. After a successful
 /// snapshot, a missing window draws as an empty bar with `n/a`, and a window
 /// whose reset has passed draws as an empty bar with `ended`; both suppress
-/// the percent. A future or absent reset keeps the normal output.
+/// the percent. In session mode, `disabled` additionally suppresses the
+/// session value when the account's weekly entitlement is unavailable. A
+/// future or absent reset keeps the normal output.
 ///
 /// `no_data_yet` (from [`provider_cell`]) blanks the percent field (4
-/// spaces, no `%`) and the whole ` · ddddd` countdown span (8 spaces) —
+/// spaces, no `%`) and the whole status span (11 spaces) —
 /// "no countdown" per the design, not a placeholder dash — while keeping
 /// every field's *width* identical to the normal case, so a `wk`/`5h` bar
 /// that follows in the same row (there is none today, single-bar-per-row,
@@ -585,6 +606,7 @@ fn window_spans(
     show_countdown: bool,
     stale: bool,
     no_data_yet: bool,
+    disabled: bool,
 ) -> Vec<Span<'static>> {
     let pct = window.map(|w| w.used_percent).unwrap_or(0.0);
     let resets_at_ms = window
@@ -594,8 +616,10 @@ fn window_spans(
     let elapsed = elapsed_fraction(resets_at_ms, period_seconds, now_ms);
     let missing = !no_data_yet && window.is_none();
     let ended = !no_data_yet && resets_at_ms.is_some_and(|resets| resets <= now_ms);
-    let unavailable = missing || ended;
-    let status = if missing {
+    let unavailable = disabled || missing || ended;
+    let status = if disabled {
+        Some("disabled")
+    } else if missing {
         Some("n/a")
     } else if ended {
         Some("ended")
@@ -607,12 +631,12 @@ fn window_spans(
     } else {
         fill_count(pct)
     };
-    let color = if stale {
+    let color = if stale || disabled {
         palette::TEXT_DIM
     } else {
         fill_color(pct, elapsed)
     };
-    let text_color = if stale {
+    let text_color = if stale || disabled {
         palette::TEXT_DIM
     } else {
         palette::TEXT_SECONDARY
@@ -632,18 +656,18 @@ fn window_spans(
     spans.push(Span::styled(percent_text, Style::new().fg(color)));
     if show_countdown {
         if no_data_yet {
-            spans.push(Span::raw(" ".repeat(3 + COUNTDOWN_WIDTH)));
+            spans.push(Span::raw(" ".repeat(3 + STATUS_WIDTH)));
         } else if let Some(status) = status {
             spans.push(Span::styled(" \u{b7} ", Style::new().fg(palette::TEXT_DIM)));
             spans.push(Span::styled(
-                format!("{status:<COUNTDOWN_WIDTH$}"),
+                format!("{status:<STATUS_WIDTH$}"),
                 Style::new().fg(text_color),
             ));
         } else {
             spans.push(Span::styled(" \u{b7} ", Style::new().fg(palette::TEXT_DIM)));
             spans.push(Span::styled(
                 format!(
-                    "{:<COUNTDOWN_WIDTH$}",
+                    "{:<STATUS_WIDTH$}",
                     format_countdown(resets_at_ms, now_ms)
                 ),
                 Style::new().fg(text_color),
