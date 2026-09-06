@@ -453,7 +453,6 @@ fn preferred_index(bytes: &[u8], len: usize) -> usize {
     (hash % len as u64) as usize
 }
 
-
 #[cfg(test)]
 #[path = "claim_map_tests.rs"]
 mod tests;

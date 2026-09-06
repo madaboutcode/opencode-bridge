@@ -425,7 +425,9 @@ pub(super) fn render(
     if selected {
         left_spans.push(Span::styled(
             "\u{25b8} ",
-            Style::new().fg(palette::ACCENT).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(palette::ACCENT)
+                .add_modifier(Modifier::BOLD),
         ));
         left_len += 2;
     } else {
@@ -542,8 +544,10 @@ pub(super) fn render(
                 let take = remaining.min(s.recent.len());
                 for r in s.recent.iter().rev().take(take) {
                     let (verb, obj) = parse_action(r);
-                    let line =
-                        Line::from(vec![dim(format!("{} ", palette::verb_glyph(verb))), dim(obj)]);
+                    let line = Line::from(vec![
+                        dim(format!("{} ", palette::verb_glyph(verb))),
+                        dim(obj),
+                    ]);
                     hanging.push(Hanging {
                         line,
                         kind: "recent",

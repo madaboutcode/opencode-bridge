@@ -292,31 +292,39 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts) {
     let left_line = Line::from(vec![
         Span::styled(
             " \u{21aa} sessions",
-            Style::new().fg(palette::ACCENT).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(palette::ACCENT)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("  {} projects \u{b7} {} sessions", hc.projects, hc.sessions),
             Style::new().fg(palette::TEXT_DIM),
         ),
     ]);
-    f.buffer_mut().set_line(rect.x, rect.y, &left_line, rect.width);
+    f.buffer_mut()
+        .set_line(rect.x, rect.y, &left_line, rect.width);
 
     let need = hc.q + hc.need;
     let need_text = format!("\u{25cf} {need} need you");
     let run_text = format!("{} {} running", palette::running_static_glyph(), hc.run);
     let gap = "   ";
-    let right_len = (need_text.chars().count() + gap.chars().count() + run_text.chars().count()) as u16;
+    let right_len =
+        (need_text.chars().count() + gap.chars().count() + run_text.chars().count()) as u16;
     if right_len < rect.width {
         let x = rect.x + rect.width - right_len - 1;
         let right_line = Line::from(vec![
             Span::styled(
                 need_text,
-                Style::new().fg(palette::STATUS_NEEDS_YOU).add_modifier(Modifier::BOLD),
+                Style::new()
+                    .fg(palette::STATUS_NEEDS_YOU)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(gap),
             Span::styled(
                 run_text,
-                Style::new().fg(palette::STATUS_RUNNING).add_modifier(Modifier::BOLD),
+                Style::new()
+                    .fg(palette::STATUS_RUNNING)
+                    .add_modifier(Modifier::BOLD),
             ),
         ]);
         f.buffer_mut().set_line(x, rect.y, &right_line, right_len);
@@ -334,7 +342,13 @@ const FOOTER_KEYS: [(&str, &str); 5] = [
 /// Design rule 5: the key bar with each key letter in accent and its word
 /// in secondary text, then right-aligned window/live/idle/hidden state in
 /// dim text.
-fn draw_footer(f: &mut Frame, rect: Rect, window_label: &str, hc: &HeaderCounts, hidden_count: usize) {
+fn draw_footer(
+    f: &mut Frame,
+    rect: Rect,
+    window_label: &str,
+    hc: &HeaderCounts,
+    hidden_count: usize,
+) {
     if rect.width == 0 {
         return;
     }
@@ -345,7 +359,9 @@ fn draw_footer(f: &mut Frame, rect: Rect, window_label: &str, hc: &HeaderCounts,
         }
         spans.push(Span::styled(
             *key,
-            Style::new().fg(palette::ACCENT).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(palette::ACCENT)
+                .add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
             format!(" {word}"),
@@ -354,12 +370,20 @@ fn draw_footer(f: &mut Frame, rect: Rect, window_label: &str, hc: &HeaderCounts,
     }
     spans.push(Span::raw(" "));
     let left_line = Line::from(spans);
-    f.buffer_mut().set_line(rect.x, rect.y, &left_line, rect.width);
+    f.buffer_mut()
+        .set_line(rect.x, rect.y, &left_line, rect.width);
 
     let live = hc.sessions.saturating_sub(hc.idle);
-    let mut right_text = format!("window {window_label} \u{b7} {live} live \u{b7} {} idle", hc.idle);
+    let mut right_text = format!(
+        "window {window_label} \u{b7} {live} live \u{b7} {} idle",
+        hc.idle
+    );
     if hidden_count > 0 {
-        let noun = if hidden_count == 1 { "project" } else { "projects" };
+        let noun = if hidden_count == 1 {
+            "project"
+        } else {
+            "projects"
+        };
         right_text.push_str(&format!(" \u{b7} {hidden_count} {noun} hidden"));
     }
     let right_len = right_text.chars().count() as u16;

@@ -37,7 +37,16 @@ fn main() {
     //    that passes a non-empty provider slice.
     let (sessions, naming, now) = fixtures::design_center();
     let quotas = fixtures::quota_band_design_center(now);
-    render_and_report("design-center", &sessions, &naming, now, 10, 150, 42, &quotas);
+    render_and_report(
+        "design-center",
+        &sessions,
+        &naming,
+        now,
+        10,
+        150,
+        42,
+        &quotas,
+    );
 
     // 2. R9: zero sessions active in the current window.
     let (sessions, naming, now) = fixtures::zero_active();

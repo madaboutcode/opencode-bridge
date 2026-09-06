@@ -394,6 +394,3 @@ fn layout_cache_recomputes_on_resize() {
     let second = cache.get_or_compute(&[project], Rect::new(0, 0, 40, 12));
     assert_ne!(first.regions[0].region.raw, second.regions[0].region.raw);
 }
-
-
-

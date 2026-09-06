@@ -89,7 +89,8 @@ pub fn read_all(db: &Path) -> Result<Vec<ProviderQuota>, QuotaError> {
 /// label" rather than propagating an error out of [`read_all`].
 fn read_labels(conn: &Connection) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let Ok(mut stmt) = conn.prepare("SELECT provider_id, payload FROM provider_account_records") else {
+    let Ok(mut stmt) = conn.prepare("SELECT provider_id, payload FROM provider_account_records")
+    else {
         return out;
     };
     let Ok(rows) = stmt.query_map([], |row| {
@@ -131,10 +132,7 @@ fn parse_row(provider_id: &str, payload: &str, refreshed_at: &str) -> Option<Pro
         .unwrap_or(provider_id)
         .to_string();
 
-    let plan = obj
-        .get("plan")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let plan = obj.get("plan").and_then(Value::as_str).map(str::to_string);
 
     let quotas = obj.get("quotas").and_then(Value::as_array);
     let session = quotas.and_then(|q| find_window(q, "session"));
@@ -218,9 +216,7 @@ pub fn parse_rfc3339_millis(s: &str) -> Option<i64> {
     let mut rest = s.get(19..)?;
     let mut millis: i64 = 0;
     if let Some(frac) = rest.strip_prefix('.') {
-        let frac_end = frac
-            .find(['Z', '+', '-'])
-            .unwrap_or(frac.len());
+        let frac_end = frac.find(['Z', '+', '-']).unwrap_or(frac.len());
         let frac_digits = &frac[..frac_end];
         if frac_digits.is_empty() || !frac_digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -244,7 +240,10 @@ pub fn parse_rfc3339_millis(s: &str) -> Option<i64> {
         let (oh, om) = if let Some((h, m)) = body.split_once(':') {
             (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
         } else if body.len() == 4 {
-            (body[..2].parse::<i64>().ok()?, body[2..].parse::<i64>().ok()?)
+            (
+                body[..2].parse::<i64>().ok()?,
+                body[2..].parse::<i64>().ok()?,
+            )
         } else {
             return None;
         };

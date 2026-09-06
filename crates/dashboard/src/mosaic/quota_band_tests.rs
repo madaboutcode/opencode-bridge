@@ -1,6 +1,12 @@
 use super::*;
 
-fn provider(provider_id: &str, provider: &str, session_pct: f32, weekly_pct: f32, refreshed_at_ms: i64) -> ProviderQuota {
+fn provider(
+    provider_id: &str,
+    provider: &str,
+    session_pct: f32,
+    weekly_pct: f32,
+    refreshed_at_ms: i64,
+) -> ProviderQuota {
     ProviderQuota {
         provider_id: provider_id.to_string(),
         provider: provider.to_string(),
@@ -31,7 +37,11 @@ fn provider(provider_id: &str, provider: &str, session_pct: f32, weekly_pct: f32
 /// simpler at call sites). Used only by the fixed-column-position test
 /// below, where the countdown *text* is the thing under test, not the
 /// percentage or the weekly window.
-fn provider_with_session_countdown(provider_id: &str, provider: &str, resets_at_ms: i64) -> ProviderQuota {
+fn provider_with_session_countdown(
+    provider_id: &str,
+    provider: &str,
+    resets_at_ms: i64,
+) -> ProviderQuota {
     ProviderQuota {
         provider_id: provider_id.to_string(),
         provider: provider.to_string(),
@@ -60,7 +70,13 @@ fn provider_with_label(
 ) -> ProviderQuota {
     ProviderQuota {
         label: Some(label.to_string()),
-        ..self::provider(provider_id, provider, session_pct, weekly_pct, refreshed_at_ms)
+        ..self::provider(
+            provider_id,
+            provider,
+            session_pct,
+            weekly_pct,
+            refreshed_at_ms,
+        )
     }
 }
 
@@ -160,8 +176,16 @@ fn elapsed_fraction_clamps_outside_the_window_instead_of_going_out_of_range() {
 #[test]
 fn elapsed_fraction_none_when_reset_or_period_is_missing() {
     assert_eq!(elapsed_fraction(None, Some(10), 0), None, "no resets_at_ms");
-    assert_eq!(elapsed_fraction(Some(20_000), None, 0), None, "no period_seconds");
-    assert_eq!(elapsed_fraction(Some(20_000), Some(0), 0), None, "period_seconds of 0");
+    assert_eq!(
+        elapsed_fraction(Some(20_000), None, 0),
+        None,
+        "no period_seconds"
+    );
+    assert_eq!(
+        elapsed_fraction(Some(20_000), Some(0), 0),
+        None,
+        "period_seconds of 0"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -174,7 +198,14 @@ fn bar_spans_is_bar_cells_wide_fill_then_empty() {
     let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     assert_eq!(total, BAR_CELLS);
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-    assert_eq!(text, format!("{}{}", "\u{2501}".repeat(5), "\u{2500}".repeat(BAR_CELLS - 5)));
+    assert_eq!(
+        text,
+        format!(
+            "{}{}",
+            "\u{2501}".repeat(5),
+            "\u{2500}".repeat(BAR_CELLS - 5)
+        )
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -189,14 +220,28 @@ fn label_and_countdown_use_text_secondary_when_fresh() {
         period_seconds: None,
     };
     let spans = window_spans("5h", Some(&window), 0, true, false);
-    assert_eq!(spans[0].style.fg, Some(palette::TEXT_SECONDARY), "label color");
+    assert_eq!(
+        spans[0].style.fg,
+        Some(palette::TEXT_SECONDARY),
+        "label color"
+    );
 
-    let countdown = spans.last().expect("countdown span present when show_countdown is true");
-    assert_eq!(countdown.style.fg, Some(palette::TEXT_SECONDARY), "countdown color");
+    let countdown = spans
+        .last()
+        .expect("countdown span present when show_countdown is true");
+    assert_eq!(
+        countdown.style.fg,
+        Some(palette::TEXT_SECONDARY),
+        "countdown color"
+    );
     assert_eq!(countdown.content.trim(), "1h03");
 
     let separator = &spans[spans.len() - 2];
-    assert_eq!(separator.style.fg, Some(palette::TEXT_DIM), "separator stays dim");
+    assert_eq!(
+        separator.style.fg,
+        Some(palette::TEXT_DIM),
+        "separator stays dim"
+    );
     assert!(separator.content.contains('\u{b7}'));
 }
 
@@ -208,9 +253,17 @@ fn label_and_countdown_stay_dim_when_stale() {
         period_seconds: None,
     };
     let spans = window_spans("5h", Some(&window), 0, true, true);
-    assert_eq!(spans[0].style.fg, Some(palette::TEXT_DIM), "label stays dim when stale");
+    assert_eq!(
+        spans[0].style.fg,
+        Some(palette::TEXT_DIM),
+        "label stays dim when stale"
+    );
     let countdown = spans.last().expect("countdown span present");
-    assert_eq!(countdown.style.fg, Some(palette::TEXT_DIM), "countdown stays dim when stale");
+    assert_eq!(
+        countdown.style.fg,
+        Some(palette::TEXT_DIM),
+        "countdown stays dim when stale"
+    );
 }
 
 #[test]
@@ -220,9 +273,9 @@ fn window_bar_never_draws_a_cross_glyph_regardless_of_period_or_reset() {
     // (`period_seconds` and `resets_at_ms` both set) that used to place
     // one.
     let cases = [
-        (Some(3_780_000), None),          // no period_seconds
-        (None, Some(18_000)),             // no resets_at_ms
-        (Some(3_780_000), Some(18_000)),  // both present — used to tick
+        (Some(3_780_000), None),         // no period_seconds
+        (None, Some(18_000)),            // no resets_at_ms
+        (Some(3_780_000), Some(18_000)), // both present — used to tick
     ];
     for (resets_at_ms, period_seconds) in cases {
         let window = QuotaWindow {
@@ -336,7 +389,14 @@ fn numbering_stays_stable_regardless_of_which_siblings_have_labels() {
 
 #[test]
 fn a_single_account_provider_never_shows_a_label() {
-    let claude = provider_with_label("claude", "claude", "claude2@dwemerium.com (Little Luck)", 0.0, 0.0, 0);
+    let claude = provider_with_label(
+        "claude",
+        "claude",
+        "claude2@dwemerium.com (Little Luck)",
+        0.0,
+        0.0,
+        0,
+    );
     let mut total_counts = HashMap::new();
     total_counts.insert("claude", 1);
     let mut seen = HashMap::new();
@@ -356,7 +416,10 @@ fn a_label_longer_than_name_width_is_truncated_with_an_ellipsis() {
     // before the `5h`/`wk` label that follows it — see `NAME_WIDTH`'s own
     // doc comment.
     assert_eq!(shown.chars().count(), NAME_WIDTH - 1);
-    assert!(shown.ends_with('\u{2026}'), "must end in an ellipsis: {shown}");
+    assert!(
+        shown.ends_with('\u{2026}'),
+        "must end in an ellipsis: {shown}"
+    );
 }
 
 #[test]
@@ -374,7 +437,10 @@ fn a_label_exactly_name_width_long_is_still_truncated_to_leave_a_gap() {
     let mut seen = HashMap::new();
     let shown = display_name(&codex_a, &total_counts, &mut seen);
     assert_eq!(shown.chars().count(), NAME_WIDTH - 1);
-    assert!(shown.ends_with('\u{2026}'), "must end in an ellipsis: {shown}");
+    assert!(
+        shown.ends_with('\u{2026}'),
+        "must end in an ellipsis: {shown}"
+    );
 }
 
 #[test]
@@ -421,7 +487,11 @@ fn render_band(cols: u16, providers: &[ProviderQuota]) -> String {
     .expect("draw");
     let buf = term.backend().buffer().clone();
     (0..h)
-        .map(|y| (0..cols).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>())
+        .map(|y| {
+            (0..cols)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -430,10 +500,19 @@ fn render_band(cols: u16, providers: &[ProviderQuota]) -> String {
 fn width_150_shows_everything() {
     let providers = four_providers(0);
     let text = render_band(150, &providers);
-    assert!(text.contains("wk"), "wk bar must be present at 150 cols: {text}");
-    assert!(text.contains("1h03"), "countdown must be present at 150 cols: {text}");
+    assert!(
+        text.contains("wk"),
+        "wk bar must be present at 150 cols: {text}"
+    );
+    assert!(
+        text.contains("1h03"),
+        "countdown must be present at 150 cols: {text}"
+    );
     assert!(text.contains("claude"));
-    assert!(text.contains("codex 2"), "second codex account must be numbered: {text}");
+    assert!(
+        text.contains("codex 2"),
+        "second codex account must be numbered: {text}"
+    );
 }
 
 #[test]
@@ -444,10 +523,22 @@ fn width_150_shows_account_labels_instead_of_numbering_when_present() {
         provider_with_label("codex@a53ea916", "codex", "smallco", 0.0, 58.0, 0),
     ];
     let text = render_band(150, &providers);
-    assert!(text.contains("biztier"), "first labelled account must show its label: {text}");
-    assert!(text.contains("smallco"), "second labelled account must show its label: {text}");
-    assert!(!text.contains("codex 2"), "a labelled row must not also be numbered: {text}");
-    assert!(text.contains("claude"), "claude's single account must still show the plain provider name: {text}");
+    assert!(
+        text.contains("biztier"),
+        "first labelled account must show its label: {text}"
+    );
+    assert!(
+        text.contains("smallco"),
+        "second labelled account must show its label: {text}"
+    );
+    assert!(
+        !text.contains("codex 2"),
+        "a labelled row must not also be numbered: {text}"
+    );
+    assert!(
+        text.contains("claude"),
+        "claude's single account must still show the plain provider name: {text}"
+    );
 }
 
 #[test]
@@ -509,9 +600,18 @@ fn width_120_still_shows_wk_bar_but_drops_countdown() {
     // column width = 120 / 2 = 60: >= WEEKLY_MIN_COL (52), < COUNTDOWN_MIN_COL (66).
     let providers = four_providers(0);
     let text = render_band(120, &providers);
-    assert!(text.contains("wk"), "wk bar must still be present at 120 cols: {text}");
-    assert!(!text.contains("1h03"), "countdown must be dropped at 120 cols: {text}");
-    assert!(!text.contains('\u{b7}'), "the middle-dot separator must be dropped too: {text}");
+    assert!(
+        text.contains("wk"),
+        "wk bar must still be present at 120 cols: {text}"
+    );
+    assert!(
+        !text.contains("1h03"),
+        "countdown must be dropped at 120 cols: {text}"
+    );
+    assert!(
+        !text.contains('\u{b7}'),
+        "the middle-dot separator must be dropped too: {text}"
+    );
 }
 
 #[test]
@@ -519,8 +619,14 @@ fn width_100_drops_the_weekly_bar_entirely() {
     // column width = 100 / 2 = 50: < WEEKLY_MIN_COL (52).
     let providers = four_providers(0);
     let text = render_band(100, &providers);
-    assert!(!text.contains("wk"), "wk bar must be dropped at 100 cols: {text}");
-    assert!(text.contains("5h"), "the 5h bar must still be present at 100 cols: {text}");
+    assert!(
+        !text.contains("wk"),
+        "wk bar must be dropped at 100 cols: {text}"
+    );
+    assert!(
+        text.contains("5h"),
+        "the 5h bar must still be present at 100 cols: {text}"
+    );
 }
 
 #[test]
@@ -546,8 +652,14 @@ fn second_column_starts_at_a_fixed_x_regardless_of_first_columns_countdown_lengt
     );
     let row0 = lines[1];
     let row1 = lines[2];
-    assert!(row0.contains("37m"), "row 0's countdown must read 37m: {row0}");
-    assert!(row1.contains("1d11h"), "row 1's countdown must read 1d11h: {row1}");
+    assert!(
+        row0.contains("37m"),
+        "row 0's countdown must read 37m: {row0}"
+    );
+    assert!(
+        row1.contains("1d11h"),
+        "row 1's countdown must read 1d11h: {row1}"
+    );
 
     let idx0 = row0
         .chars()

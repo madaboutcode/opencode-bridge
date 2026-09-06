@@ -1,7 +1,6 @@
 use super::*;
 use crate::claude::hook::{
-    ClaudeHookRecord, ReceivedAt, SessionEndReason, SessionStartSource,
-    ENVELOPE_PROTOCOL_VERSION,
+    ClaudeHookRecord, ReceivedAt, SessionEndReason, SessionStartSource, ENVELOPE_PROTOCOL_VERSION,
 };
 use std::io;
 use std::path::PathBuf;
@@ -39,12 +38,7 @@ const R2: u64 = 1_700_000_000_200;
 const R3: u64 = 1_700_000_000_300;
 const R4: u64 = 1_700_000_000_400;
 
-fn envelope(
-    event: ClaudeEvent,
-    session: &str,
-    cwd: &str,
-    received_at: u64,
-) -> ClaudeIpcEnvelope {
+fn envelope(event: ClaudeEvent, session: &str, cwd: &str, received_at: u64) -> ClaudeIpcEnvelope {
     ClaudeIpcEnvelope {
         protocol_version: ENVELOPE_PROTOCOL_VERSION,
         record: ClaudeHookRecord {
@@ -134,12 +128,7 @@ fn pre_tool_with_input(
     )
 }
 
-fn stop(
-    session: &str,
-    cwd: &str,
-    agent_id: Option<&str>,
-    received_at: u64,
-) -> ClaudeIpcEnvelope {
+fn stop(session: &str, cwd: &str, agent_id: Option<&str>, received_at: u64) -> ClaudeIpcEnvelope {
     stop_with_message(session, cwd, "done", agent_id, received_at)
 }
 
@@ -275,12 +264,7 @@ fn post_tool_failure(
     )
 }
 
-fn elicitation(
-    session: &str,
-    cwd: &str,
-    tool_use_id: &str,
-    received_at: u64,
-) -> ClaudeIpcEnvelope {
+fn elicitation(session: &str, cwd: &str, tool_use_id: &str, received_at: u64) -> ClaudeIpcEnvelope {
     envelope(
         ClaudeEvent::Elicitation {
             tool_use_id: tool_use_id.to_string(),
@@ -332,12 +316,7 @@ fn notification_typed(
     )
 }
 
-fn subagent_start(
-    session: &str,
-    cwd: &str,
-    agent_id: &str,
-    received_at: u64,
-) -> ClaudeIpcEnvelope {
+fn subagent_start(session: &str, cwd: &str, agent_id: &str, received_at: u64) -> ClaudeIpcEnvelope {
     envelope(
         ClaudeEvent::SubagentStart {
             agent_id: agent_id.to_string(),
@@ -350,12 +329,7 @@ fn subagent_start(
     )
 }
 
-fn subagent_stop(
-    session: &str,
-    cwd: &str,
-    agent_id: &str,
-    received_at: u64,
-) -> ClaudeIpcEnvelope {
+fn subagent_stop(session: &str, cwd: &str, agent_id: &str, received_at: u64) -> ClaudeIpcEnvelope {
     envelope(
         ClaudeEvent::SubagentStop {
             agent_id: agent_id.to_string(),
@@ -484,12 +458,8 @@ fn tracked_resume_compact_and_noop_notifications_preserve_idle_since() {
 fn unmatched_elicitation_result_preserves_needs_you() {
     let mut state = ClaudeState::new(IdentityResolver);
     state.process(&elicitation("sess-1", "/work/proj", "real", R1));
-    let snapshot = single_snapshot(state.process(&elicitation_result(
-        "sess-1",
-        "/work/proj",
-        "other",
-        R2,
-    )));
+    let snapshot =
+        single_snapshot(state.process(&elicitation_result("sess-1", "/work/proj", "other", R2)));
     assert_eq!(
         snapshot.attention,
         AttentionState::NeedsYou {
@@ -538,8 +508,7 @@ fn post_tool_use_and_failure_clear_turn_ended_but_preserve_unrelated_pending_id(
 }
 
 #[test]
-fn post_tool_failure_without_pending_id_uses_receipt_fallback_without_inventing_pending_state()
-{
+fn post_tool_failure_without_pending_id_uses_receipt_fallback_without_inventing_pending_state() {
     let mut state = ClaudeState::new(IdentityResolver);
     let snapshot = single_snapshot(state.process(&post_tool_failure(
         "sess-1",
@@ -657,9 +626,7 @@ fn session_end_removes_state_and_emits_gone() {
 fn session_end_for_a_never_seen_native_id_still_emits_gone() {
     let mut state = ClaudeState::new(IdentityResolver);
     let events = state.process(&end("never-seen", "/work/x", R3));
-    assert!(
-        matches!(events.as_slice(), [SessionEvent::Gone(id)] if id.native_id == "never-seen")
-    );
+    assert!(matches!(events.as_slice(), [SessionEvent::Gone(id)] if id.native_id == "never-seen"));
 }
 
 // --- Activity mapping ---
@@ -763,13 +730,8 @@ fn post_tool_use_following_pre_tool_use_leaves_current_and_recent_actions_untouc
         R2,
     )));
 
-    let after_post = single_snapshot(state.process(&post_tool(
-        "sess-1",
-        "/work/proj",
-        "Edit",
-        "call-1",
-        R3,
-    )));
+    let after_post =
+        single_snapshot(state.process(&post_tool("sess-1", "/work/proj", "Edit", "call-1", R3)));
     assert_eq!(
         after_post.current_action, after_pre.current_action,
         "PostToolUse must not change current_action"
@@ -810,13 +772,8 @@ fn recent_actions_ring_is_bounded_at_five_and_never_contains_current_action() {
             r,
         ));
     }
-    let snapshot = single_snapshot(state.process(&pre_tool(
-        "sess-1",
-        "/work/proj",
-        "tool-8",
-        None,
-        R1 + 8,
-    )));
+    let snapshot =
+        single_snapshot(state.process(&pre_tool("sess-1", "/work/proj", "tool-8", None, R1 + 8)));
     assert_eq!(snapshot.current_action.as_deref(), Some("running: tool-8"));
     assert_eq!(snapshot.recent_actions.len(), 5);
     assert_eq!(
@@ -856,12 +813,8 @@ fn first_permission_request_then_matching_denial_starts_running_at_clear_receipt
     let mut state = ClaudeState::new(IdentityResolver);
     state.process(&permission_request("sess-1", "/work/proj", "call-perm", R1));
 
-    let snapshot = single_snapshot(state.process(&permission_denied(
-        "sess-1",
-        "/work/proj",
-        "call-perm",
-        R2,
-    )));
+    let snapshot =
+        single_snapshot(state.process(&permission_denied("sess-1", "/work/proj", "call-perm", R2)));
     assert_eq!(
         snapshot.attention,
         AttentionState::Running {
@@ -894,13 +847,9 @@ fn first_tool_event_retains_receipt_across_resume_and_compact() {
     for kind in ["pre", "post", "failure"] {
         let mut state = ClaudeState::new(IdentityResolver);
         let running = match kind {
-            "pre" => single_snapshot(state.process(&pre_tool(
-                "sess-1",
-                "/work/proj",
-                "Edit",
-                None,
-                R1,
-            ))),
+            "pre" => {
+                single_snapshot(state.process(&pre_tool("sess-1", "/work/proj", "Edit", None, R1)))
+            }
             "post" => single_snapshot(state.process(&post_tool(
                 "sess-1",
                 "/work/proj",
@@ -1025,13 +974,8 @@ fn subagent_tool_call_clears_a_pending_permission_on_the_top_level_session() {
     // The subagent's own tool call (same tool_use_id — `pre_tool`'s
     // fixture hardcodes "call-1") routes to the SUBAGENT record, not
     // the top-level one that actually holds the pending flag.
-    let subagent_snapshot = single_snapshot(state.process(&pre_tool(
-        "top",
-        "/work/proj",
-        "Edit",
-        Some("agent-1"),
-        R3,
-    )));
+    let subagent_snapshot =
+        single_snapshot(state.process(&pre_tool("top", "/work/proj", "Edit", Some("agent-1"), R3)));
     assert_eq!(subagent_snapshot.session_id.native_id, "top:agent-1");
     assert_eq!(
         subagent_snapshot.attention,
@@ -1062,12 +1006,8 @@ fn denial_path_permission_request_then_permission_denied_clears_to_running() {
     state.process(&prompt("sess-1", "/work/proj", "go", R1));
     state.process(&permission_request("sess-1", "/work/proj", "call-deny", R2));
 
-    let cleared = single_snapshot(state.process(&permission_denied(
-        "sess-1",
-        "/work/proj",
-        "call-deny",
-        R3,
-    )));
+    let cleared =
+        single_snapshot(state.process(&permission_denied("sess-1", "/work/proj", "call-deny", R3)));
     assert_eq!(
         cleared.attention,
         AttentionState::Running {
@@ -1103,12 +1043,8 @@ fn mismatched_tool_use_id_does_not_clear_the_pending_permission() {
     );
 
     // The real matching id still clears afterward.
-    let cleared = single_snapshot(state.process(&permission_denied(
-        "sess-1",
-        "/work/proj",
-        "call-real",
-        R4,
-    )));
+    let cleared =
+        single_snapshot(state.process(&permission_denied("sess-1", "/work/proj", "call-real", R4)));
     assert_eq!(
         cleared.attention,
         AttentionState::Running {
@@ -1218,12 +1154,8 @@ fn permission_denied_clears_final_assistant_text() {
         "call-deny",
         R2,
     ));
-    let cleared = single_snapshot(state.process(&permission_denied(
-        "sess-1",
-        "/work/proj",
-        "call-deny",
-        R3,
-    )));
+    let cleared =
+        single_snapshot(state.process(&permission_denied("sess-1", "/work/proj", "call-deny", R3)));
     assert_eq!(cleared.final_assistant_text, None);
 }
 
@@ -1467,13 +1399,8 @@ fn subagent_tool_events_target_the_child_not_the_parent() {
     let mut state = ClaudeState::new(IdentityResolver);
     state.process(&start("top", "/work/proj", R1));
     state.process(&subagent_start("top", "/work/proj", "agent-1", R2));
-    let snapshot = single_snapshot(state.process(&pre_tool(
-        "top",
-        "/work/proj",
-        "Edit",
-        Some("agent-1"),
-        R3,
-    )));
+    let snapshot =
+        single_snapshot(state.process(&pre_tool("top", "/work/proj", "Edit", Some("agent-1"), R3)));
 
     assert_eq!(snapshot.session_id.native_id, "top:agent-1");
     assert_eq!(
@@ -1495,13 +1422,8 @@ fn subagent_created_defensively_before_subagent_start_is_observed() {
     // can arrive before any SubagentStart for that agent_id.
     let mut state = ClaudeState::new(IdentityResolver);
     state.process(&start("top", "/work/proj", R1));
-    let snapshot = single_snapshot(state.process(&pre_tool(
-        "top",
-        "/work/proj",
-        "Bash",
-        Some("agent-2"),
-        R2,
-    )));
+    let snapshot =
+        single_snapshot(state.process(&pre_tool("top", "/work/proj", "Bash", Some("agent-2"), R2)));
     assert_eq!(snapshot.session_id.native_id, "top:agent-2");
     assert_eq!(
         snapshot.parent_id,
@@ -1548,8 +1470,7 @@ fn stop_with_agent_id_targets_the_subagent() {
     let mut state = ClaudeState::new(IdentityResolver);
     state.process(&start("top", "/work/proj", R1));
     state.process(&subagent_start("top", "/work/proj", "agent-1", R2));
-    let snapshot =
-        single_snapshot(state.process(&stop("top", "/work/proj", Some("agent-1"), R3)));
+    let snapshot = single_snapshot(state.process(&stop("top", "/work/proj", Some("agent-1"), R3)));
     assert_eq!(snapshot.session_id.native_id, "top:agent-1");
     assert_eq!(
         snapshot.attention,

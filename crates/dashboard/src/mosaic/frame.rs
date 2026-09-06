@@ -72,7 +72,15 @@ pub(super) fn draw_region(
     let (need, run) = state_counts(project);
     let untiled = rc.idle_count + rc.overflow_count;
 
-    draw_border_top(f, rc.region.raw, &project.name, identity, need, run, untiled);
+    draw_border_top(
+        f,
+        rc.region.raw,
+        &project.name,
+        identity,
+        need,
+        run,
+        untiled,
+    );
 
     let base = |tiles| RegionReport {
         project_name: project.name.clone(),
@@ -200,7 +208,10 @@ fn draw_border_top(
             palette::STATUS_RUNNING,
         ));
     }
-    let counts_len: usize = count_bits.iter().map(|(t, _)| t.chars().count()).sum::<usize>()
+    let counts_len: usize = count_bits
+        .iter()
+        .map(|(t, _)| t.chars().count())
+        .sum::<usize>()
         + count_bits.len().saturating_sub(1) * 2;
     let untiled_text = if untiled > 0 {
         format!("+{untiled}")
@@ -253,9 +264,15 @@ fn draw_border_top(
         } else {
             spans.push(Span::raw(" "));
         }
-        spans.push(Span::styled(untiled_text, Style::new().fg(palette::TEXT_DIM)));
+        spans.push(Span::styled(
+            untiled_text,
+            Style::new().fg(palette::TEXT_DIM),
+        ));
     }
-    spans.push(Span::styled(" \u{2500}\u{256e}", Style::new().fg(palette::TEXT_DIM))); // " ─╮"
+    spans.push(Span::styled(
+        " \u{2500}\u{256e}",
+        Style::new().fg(palette::TEXT_DIM),
+    )); // " ─╮"
 
     let line = Line::from(spans);
     f.buffer_mut().set_line(rect.x, rect.y, &line, draw_width);
@@ -303,7 +320,15 @@ pub(super) fn draw_aggregate(f: &mut Frame, agg: &AggregateChip) {
         return;
     }
     let name = format!("+{} projects", agg.project_indices.len());
-    draw_border_top(f, agg.raw, &name, palette::TEXT_DIM, 0, 0, agg.session_count);
+    draw_border_top(
+        f,
+        agg.raw,
+        &name,
+        palette::TEXT_DIM,
+        0,
+        0,
+        agg.session_count,
+    );
 }
 
 #[cfg(test)]

@@ -13,7 +13,17 @@ fn render_at(w: u16, h: u16) -> (DrawReport, Terminal<TestBackend>) {
     term.draw(|f| {
         let area = f.area();
         report = Some(draw(
-            f, area, &sessions, &naming, now, 10, "10m", None, &mut caches, &activity, &[],
+            f,
+            area,
+            &sessions,
+            &naming,
+            now,
+            10,
+            "10m",
+            None,
+            &mut caches,
+            &activity,
+            &[],
         ));
     })
     .expect("draw");
@@ -34,8 +44,14 @@ fn design_center_draws_regions_and_tiles_without_panicking() {
         .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(full.contains('\u{256d}'), "must draw at least one region's rounded top-left corner: {full}");
-    assert!(full.contains("sessions"), "header brand text must appear: {full}");
+    assert!(
+        full.contains('\u{256d}'),
+        "must draw at least one region's rounded top-left corner: {full}"
+    );
+    assert!(
+        full.contains("sessions"),
+        "header brand text must appear: {full}"
+    );
     assert!(full.contains("move"), "footer key bar must appear: {full}");
 }
 

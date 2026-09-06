@@ -286,7 +286,6 @@ async fn refresh_session(
     let _ = sink.send(SessionEvent::Snapshot(Box::new(snapshot)));
 }
 
-
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;

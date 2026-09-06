@@ -123,7 +123,6 @@ fn wide_parent_not_columns() {
     }
 }
 
-
 // ── Target-aspect packer shape tests (2026-09-06) ──
 //
 // These pin the screen-shaped-tile behavior from `TARGET_ASPECT = 4.0`
@@ -219,4 +218,3 @@ fn two_equal_items_tall_region_stacks() {
     let ys: std::collections::BTreeSet<u16> = result.iter().map(|(_, r)| r.y).collect();
     assert_eq!(ys.len(), 2, "tiles should sit at two different y offsets");
 }
-

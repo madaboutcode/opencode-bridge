@@ -156,7 +156,8 @@ pub fn draw(f: &mut Frame, rect: Rect, providers: &[ProviderQuota], now: Timesta
         if let Some(right) = pair.get(1) {
             let right_name = display_name(right, &total_counts, &mut seen);
             let right_line = provider_cell(right, &right_name, now_ms, show_countdown, show_weekly);
-            f.buffer_mut().set_line(right_x, y, &right_line, right_width);
+            f.buffer_mut()
+                .set_line(right_x, y, &right_line, right_width);
         }
         y += 1;
     }
@@ -358,12 +359,23 @@ fn provider_cell(
     show_weekly: bool,
 ) -> Line<'static> {
     let stale = is_stale(pq.refreshed_at_ms, now_ms);
-    let name_color = if stale { palette::TEXT_DIM } else { palette::TEXT_PRIMARY };
-    let glyph_color = if stale { palette::TEXT_DIM } else { palette::TEXT_SECONDARY };
+    let name_color = if stale {
+        palette::TEXT_DIM
+    } else {
+        palette::TEXT_PRIMARY
+    };
+    let glyph_color = if stale {
+        palette::TEXT_DIM
+    } else {
+        palette::TEXT_SECONDARY
+    };
 
     let mut spans: Vec<Span<'static>> = Vec::new();
     if let Some(glyph) = provider_glyph(&pq.provider) {
-        spans.push(Span::styled(format!("{glyph} "), Style::new().fg(glyph_color)));
+        spans.push(Span::styled(
+            format!("{glyph} "),
+            Style::new().fg(glyph_color),
+        ));
     }
     let mut name_text = display.to_string();
     if stale {
@@ -374,10 +386,22 @@ fn provider_cell(
         Style::new().fg(name_color),
     ));
 
-    spans.extend(window_spans("5h", pq.session.as_ref(), now_ms, show_countdown, stale));
+    spans.extend(window_spans(
+        "5h",
+        pq.session.as_ref(),
+        now_ms,
+        show_countdown,
+        stale,
+    ));
     if show_weekly {
         spans.push(Span::raw("   "));
-        spans.extend(window_spans("wk", pq.weekly.as_ref(), now_ms, show_countdown, stale));
+        spans.extend(window_spans(
+            "wk",
+            pq.weekly.as_ref(),
+            now_ms,
+            show_countdown,
+            stale,
+        ));
     }
     Line::from(spans)
 }
@@ -405,7 +429,11 @@ const COUNTDOWN_WIDTH: usize = 5;
 /// `0.0..=1.0` — a `now` outside the window (a stale snapshot, or a
 /// payload whose `resetsAt` has already passed) still produces a legal
 /// fraction at one end rather than an out-of-range value.
-fn elapsed_fraction(resets_at_ms: Option<i64>, period_seconds: Option<i64>, now_ms: i64) -> Option<f32> {
+fn elapsed_fraction(
+    resets_at_ms: Option<i64>,
+    period_seconds: Option<i64>,
+    now_ms: i64,
+) -> Option<f32> {
     let resets_at_ms = resets_at_ms?;
     let period_seconds = period_seconds?;
     if period_seconds <= 0 {
@@ -456,10 +484,21 @@ fn window_spans(
     let period_seconds = window.and_then(|w| w.period_seconds);
     let elapsed = elapsed_fraction(resets_at_ms, period_seconds, now_ms);
     let fill = fill_count(pct);
-    let color = if stale { palette::TEXT_DIM } else { fill_color(pct, elapsed) };
-    let text_color = if stale { palette::TEXT_DIM } else { palette::TEXT_SECONDARY };
+    let color = if stale {
+        palette::TEXT_DIM
+    } else {
+        fill_color(pct, elapsed)
+    };
+    let text_color = if stale {
+        palette::TEXT_DIM
+    } else {
+        palette::TEXT_SECONDARY
+    };
 
-    let mut spans = vec![Span::styled(format!("{label} "), Style::new().fg(text_color))];
+    let mut spans = vec![Span::styled(
+        format!("{label} "),
+        Style::new().fg(text_color),
+    )];
     spans.extend(bar_spans(fill, color));
     spans.push(Span::raw(" "));
     spans.push(Span::styled(
@@ -469,7 +508,10 @@ fn window_spans(
     if show_countdown {
         spans.push(Span::styled(" \u{b7} ", Style::new().fg(palette::TEXT_DIM)));
         spans.push(Span::styled(
-            format!("{:<COUNTDOWN_WIDTH$}", format_countdown(resets_at_ms, now_ms)),
+            format!(
+                "{:<COUNTDOWN_WIDTH$}",
+                format_countdown(resets_at_ms, now_ms)
+            ),
             Style::new().fg(text_color),
         ));
     }

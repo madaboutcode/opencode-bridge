@@ -21,7 +21,9 @@ fn border_top_drops_the_identity_dot_and_colors_the_name_itself() {
         !row.contains('\u{25cf}'),
         "the identity dot (\u{25cf}) must be gone from the title row: {row:?}"
     );
-    let idx = row.find("opencode-mcp").expect("name must render in the title row");
+    let idx = row
+        .find("opencode-mcp")
+        .expect("name must render in the title row");
     let cell = &buf[(idx as u16, 0)];
     assert_eq!(
         cell.fg, identity,

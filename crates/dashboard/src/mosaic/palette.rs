@@ -224,4 +224,3 @@ pub fn spark_glyph(cell: super::ActivityCell) -> (&'static str, Color) {
 #[cfg(test)]
 #[path = "palette_tests.rs"]
 mod tests;
-

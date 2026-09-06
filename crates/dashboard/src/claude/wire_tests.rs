@@ -666,8 +666,7 @@ fn rejected_inputs_never_expose_values_in_the_error() {
 #[test]
 fn duplicate_keys_use_the_final_value_at_each_wire_object_level() {
     let base = "\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"session_start\"},\"received_at\":1";
-    let root =
-        format!("{{\"protocol_version\":2,\"protocol_version\":1,\"record\":{{{base}}}}}");
+    let root = format!("{{\"protocol_version\":2,\"protocol_version\":1,\"record\":{{{base}}}}}");
     assert!(decode_envelope(&root).is_ok());
 
     let root_record = "{\"protocol_version\":1,\"record\":{\"session_id\":\"discarded\",\"cwd\":\"/w\",\"event\":{\"kind\":\"session_start\"},\"received_at\":1},\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"session_start\"},\"received_at\":1}}";

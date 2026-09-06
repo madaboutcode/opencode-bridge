@@ -2,10 +2,7 @@ use super::*;
 
 fn sample_view(state: State, action: Option<&str>) -> SessionView {
     SessionView {
-        session_id: crate::snapshot::SessionId::new(
-            crate::snapshot::HarnessKind("claude"),
-            "s1",
-        ),
+        session_id: crate::snapshot::SessionId::new(crate::snapshot::HarnessKind("claude"), "s1"),
         nick: "Heimdall".into(),
         title: "Fix push notification token refresh".into(),
         state,
@@ -27,7 +24,10 @@ fn title_falls_back_to_wire_title_when_present() {
     let mut v = sample_view(State::Running, None);
     v.title = "Fix push notification token refresh".into();
     v.user_prompt = "reproduce the login bug".into();
-    assert_eq!(resolve_title_text(&v), "Fix push notification token refresh");
+    assert_eq!(
+        resolve_title_text(&v),
+        "Fix push notification token refresh"
+    );
 }
 
 #[test]
@@ -96,8 +96,7 @@ fn state_block_right_alignment_holds_at_three_widths() {
     // and there's no title row with a right-aligned block at all.
     for wi in [60u16, 20, 8] {
         let s = sample_view(State::Running, Some("editing: main.rs"));
-        let mut term =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, 6)).unwrap();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, 6)).unwrap();
         term.draw(|f| {
             render(f, &s, 0, 0, wi, 6, 0, false);
         })
@@ -152,7 +151,10 @@ fn harness_tag_drops_the_label_but_keeps_the_glyph_between_thirty_and_forty() {
     let buf = term.backend().buffer();
     let row0: String = (0..wi).map(|x| buf[(x, 0)].symbol()).collect();
     assert!(row0.contains('\u{274a}'), "glyph must still show: {row0:?}");
-    assert!(!row0.contains("claude"), "label must not show yet: {row0:?}");
+    assert!(
+        !row0.contains("claude"),
+        "label must not show yet: {row0:?}"
+    );
 }
 
 #[test]
@@ -188,15 +190,15 @@ fn width_below_twelve_shows_glyph_age_then_nickname_on_two_lines() {
     let row0: String = (0..8).map(|x| buf[(x, 0)].symbol()).collect();
     let row1: String = (0..8).map(|x| buf[(x, 1)].symbol()).collect();
     assert!(row0.contains('6') && row0.contains('m'), "row0: {row0:?}");
-    assert!(row1.contains("Heim"), "row1 must carry the nickname: {row1:?}");
+    assert!(
+        row1.contains("Heim"),
+        "row1 must carry the nickname: {row1:?}"
+    );
 }
 
 #[test]
 fn height_three_or_less_shows_only_title_and_handle_rows() {
-    let s = sample_view(
-        State::Question,
-        None,
-    );
+    let s = sample_view(State::Question, None);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(50, 3)).unwrap();
     let report = term
         .draw(|f| {
@@ -284,7 +286,11 @@ fn a_spacer_row_separates_action_rows_from_subagent_rows() {
 
 fn row_with(buf: &ratatui::buffer::Buffer, w: u16, h: u16, needle: &str) -> String {
     (0..h)
-        .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>())
+        .map(|y| {
+            (0..w)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
         .find(|row: &String| row.contains(needle))
         .unwrap_or_else(|| panic!("no row contained {needle:?}"))
 }
@@ -329,7 +335,12 @@ fn running_subagent_row_carries_the_animated_spinner_on_the_title_row_s_tick() {
 // `origin_x` is always `plate.x + 1`, one past the plate's own left inset
 // column.
 
-fn fg_at_needle(buf: &ratatui::buffer::Buffer, w: u16, h: u16, needle: &str) -> ratatui::style::Color {
+fn fg_at_needle(
+    buf: &ratatui::buffer::Buffer,
+    w: u16,
+    h: u16,
+    needle: &str,
+) -> ratatui::style::Color {
     for y in 0..h {
         let row: String = (0..w).map(|x| buf[(x, y)].symbol()).collect();
         if let Some(idx) = row.find(needle) {
@@ -343,8 +354,7 @@ fn fg_at_needle(buf: &ratatui::buffer::Buffer, w: u16, h: u16, needle: &str) -> 
 fn waiting_tile_stripe_is_needs_you_color_in_every_row() {
     let s = sample_view(State::NeedsYou, None);
     let (wi, h) = (30u16, 6u16);
-    let mut term =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
         render(f, &s, 1, 0, wi, h, 0, false);
     })
@@ -368,8 +378,7 @@ fn waiting_tile_stripe_is_needs_you_color_in_every_row() {
 fn running_tile_stripe_is_running_color_in_every_row() {
     let s = sample_view(State::Running, Some("editing: main.rs"));
     let (wi, h) = (30u16, 6u16);
-    let mut term =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
         render(f, &s, 1, 0, wi, h, 0, false);
     })
@@ -388,8 +397,7 @@ fn stripe_is_omitted_below_three_inner_columns() {
     // distinct stripe, so it must not draw one at all.
     let s = sample_view(State::NeedsYou, None);
     let (wi, h) = (2u16, 4u16);
-    let mut term =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
         render(f, &s, 1, 0, wi, h, 0, false);
     })
@@ -409,8 +417,7 @@ fn selected_tile_stripe_is_accent_and_tree_connectors_stay_dim() {
     let mut s = sample_view(State::Running, Some("editing: main.rs"));
     s.recent = vec!["reading: b.rs".into()];
     let (wi, h) = (30u16, 6u16);
-    let mut term =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
         render(f, &s, 1, 0, wi, h, 0, true);
     })
@@ -451,8 +458,7 @@ fn selected_tile_stripe_is_accent_and_tree_connectors_stay_dim() {
 #[test]
 fn two_paragraph_waiting_body_dims_the_earlier_paragraph_and_keeps_the_last_one_primary() {
     let mut s = sample_view(State::NeedsYou, None);
-    s.assistant_text =
-        "First paragraph text here.\n\nSecond paragraph is the actual ask.".into();
+    s.assistant_text = "First paragraph text here.\n\nSecond paragraph is the actual ask.".into();
     let (wi, h) = (40u16, 10u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, h)).unwrap();
     term.draw(|f| {

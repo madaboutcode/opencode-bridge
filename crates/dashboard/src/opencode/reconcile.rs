@@ -199,7 +199,6 @@ pub(crate) fn sweep<R: crate::project_identity::DirResolver>(
     events
 }
 
-
 #[cfg(test)]
 #[path = "reconcile_tests.rs"]
 mod tests;

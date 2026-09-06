@@ -87,7 +87,17 @@ mod tests {
         term.draw(|f| {
             let area = f.area();
             report = Some(crate::mosaic::draw(
-                f, area, &sessions, &naming, now, 10, "10m", None, &mut caches, &activity, &[],
+                f,
+                area,
+                &sessions,
+                &naming,
+                now,
+                10,
+                "10m",
+                None,
+                &mut caches,
+                &activity,
+                &[],
             ));
         })
         .expect("draw");

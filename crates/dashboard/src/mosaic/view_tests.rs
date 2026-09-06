@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 const KIND: HarnessKind = HarnessKind("test");
 
-fn no_activity() -> HashMap<SessionId, [crate::mosaic::ActivityCell; crate::mosaic::ACTIVITY_BUCKETS]> {
+fn no_activity(
+) -> HashMap<SessionId, [crate::mosaic::ActivityCell; crate::mosaic::ACTIVITY_BUCKETS]> {
     HashMap::new()
 }
 
@@ -180,7 +181,12 @@ fn idle_subagents_are_excluded_from_the_parent_subs_list() {
     );
     live_child.parent_id = Some(sid("parent"));
 
-    let projects = build_projects(&[parent, finished_child, live_child], &naming, now, &no_activity());
+    let projects = build_projects(
+        &[parent, finished_child, live_child],
+        &naming,
+        now,
+        &no_activity(),
+    );
     assert_eq!(
         projects[0].sessions[0].subs.len(),
         1,

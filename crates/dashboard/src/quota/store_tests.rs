@@ -57,7 +57,10 @@ fn session_and_weekly_windows_map_percent_and_reset_correctly() {
         .expect("claude row present");
 
     assert_eq!(claude.plan.as_deref(), Some("Max 5x"));
-    let session = claude.session.as_ref().expect("claude has a session window");
+    let session = claude
+        .session
+        .as_ref()
+        .expect("claude has a session window");
     assert_eq!(session.used_percent, 63.0);
     assert_eq!(
         session.resets_at_ms,
@@ -81,7 +84,10 @@ fn a_zero_period_seconds_is_treated_as_absent() {
         .iter()
         .find(|r| r.provider_id == "oddtime")
         .expect("oddtime row present");
-    let session = odd.session.as_ref().expect("oddtime still has a session window");
+    let session = odd
+        .session
+        .as_ref()
+        .expect("oddtime still has a session window");
     // `oddtime`'s fixture payload sets `periodSeconds` to 0 — a real
     // OpenQuota window is never zero-length, so 0 is folded into `None`
     // the same way a missing field would be.
@@ -99,7 +105,10 @@ fn a_window_with_an_unparseable_reset_is_kept_with_no_reset_time() {
         .iter()
         .find(|r| r.provider_id == "oddtime")
         .expect("oddtime row present");
-    let session = odd.session.as_ref().expect("oddtime still has a session window");
+    let session = odd
+        .session
+        .as_ref()
+        .expect("oddtime still has a session window");
     assert_eq!(session.used_percent, 42.0);
     assert_eq!(session.resets_at_ms, None);
 }
@@ -193,7 +202,10 @@ fn parse_rfc3339_millis_handles_the_three_shapes_openquota_writes() {
         parse_rfc3339_millis("2026-09-05T21:49:59.840113Z"),
         parse_rfc3339_millis("2026-09-05T21:49:59Z").map(|ms| ms + 840)
     );
-    assert_eq!(parse_rfc3339_millis("2026-09-06T01:51:45Z"), Some(1_788_659_505_000));
+    assert_eq!(
+        parse_rfc3339_millis("2026-09-06T01:51:45Z"),
+        Some(1_788_659_505_000)
+    );
     assert_eq!(
         parse_rfc3339_millis("2026-09-05T20:46:33.248865+00:00"),
         parse_rfc3339_millis("2026-09-05T20:46:33Z").map(|ms| ms + 248)

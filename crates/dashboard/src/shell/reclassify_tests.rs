@@ -215,7 +215,10 @@ fn r6_needs_you_parent_with_a_running_child_is_displayed_running() {
         .iter()
         .find(|s| s.session_id.native_id == "parent")
         .unwrap();
-    assert!(matches!(parent_out.attention, AttentionState::Running { .. }));
+    assert!(matches!(
+        parent_out.attention,
+        AttentionState::Running { .. }
+    ));
 }
 
 #[test]
@@ -292,7 +295,10 @@ fn r6_overrides_window_demotion_to_idle() {
         .iter()
         .find(|s| s.session_id.native_id == "parent")
         .unwrap();
-    assert!(matches!(parent_out.attention, AttentionState::Running { .. }));
+    assert!(matches!(
+        parent_out.attention,
+        AttentionState::Running { .. }
+    ));
 }
 
 #[test]

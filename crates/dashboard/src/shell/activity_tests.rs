@@ -95,7 +95,15 @@ fn record_at_t_and_t_plus_20000ms_lands_in_a_new_bucket() {
     log.record(&s, ms(1_000 + BUCKET_MS));
 
     let counts = log.counts(&s, ms(1_000 + BUCKET_MS));
-    assert_eq!(counts[BUCKETS - 1], 1, "second record starts a fresh newest bucket");
-    assert_eq!(counts[BUCKETS - 2], 1, "first record's bucket shifted left, untouched");
+    assert_eq!(
+        counts[BUCKETS - 1],
+        1,
+        "second record starts a fresh newest bucket"
+    );
+    assert_eq!(
+        counts[BUCKETS - 2],
+        1,
+        "first record's bucket shifted left, untouched"
+    );
     assert_eq!(&counts[..BUCKETS - 2], &[0; BUCKETS - 2]);
 }
