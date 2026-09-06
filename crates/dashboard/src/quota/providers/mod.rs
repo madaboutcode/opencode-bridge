@@ -6,6 +6,10 @@
 //! themselves.
 
 pub mod claude;
+// T04: CodexProvider — reads T03's shared opencode credential module
+// read-only (see that module's own doc comment) for its OpenAI accounts,
+// owns only the ChatGPT `wham/usage` fetch/parse contract.
+pub mod codex;
 // T03: shared opencode credential read (db + `auth.json`) plus
 // `OpenCodeGoProvider` — `providers::opencode::credentials` is also
 // imported by T04's `providers::codex::CodexProvider`, which reads the
