@@ -54,10 +54,16 @@ and is the reference implementation to port from.
 
 ## What is shown
 
-- R8: One row per account: provider glyph + account label. Labels for the
-  Codex accounts come from opencode's credential `label` column; the
-  label-display rule built today stays (label shown when a provider has
-  more than one account; otherwise the provider name).
+- R8: One row per account: provider glyph + account label. For a provider
+  with more than one account, the displayed label is qualified as
+  `{provider_id}/{label}`. Labels for the Codex accounts come from
+  opencode's credential `label` column; when that label is absent, the
+  account key remains the fallback. A provider with one account continues
+  to display the provider name rather than its account label.
+  - Scenario: Given Codex accounts labelled `littleluck` and `biztier`, when
+    the quota band renders them, then their labels read `codex/littleluck`
+    and `codex/biztier`; when Claude is the only account for its provider,
+    then its label remains `claude`.
 - R9: By default each row shows only the **5h session** bar (percent used,
   countdown to reset). The weekly bar is not shown by default.
 - R10: A hotkey toggles the band between session and weekly. In weekly
@@ -68,6 +74,17 @@ and is the reference implementation to port from.
     decides whether the band header/footer also states the mode.
   - R10.2: The key is `w`. `w` is currently "reset active window to 15m"
     (`interactions.md` R8 table); that action moves to `0`.
+- R10.3: For the window selected by the current mode, a successful snapshot
+  shows an empty bar and `n/a` when that window is missing, and an empty bar
+  and `ended` when its reset time is at or before the current time. A window
+  with a future reset or no reset time keeps the normal percent, bar, and
+  countdown display. Before any successful snapshot, the existing NoDataYet
+  display takes precedence and the status remains blank.
+  - Scenario: Given a successful weekly snapshot with no weekly window, when
+    weekly mode is shown, then the row has an empty bar and reads `n/a`;
+    given a weekly window whose reset has passed, then it has an empty bar and
+    reads `ended`; given no successful snapshot, then neither marker appears
+    and the status remains blank.
 - R11: The rendering rules shipped today stay: 13-cell bar, pace-based
   colour (amber when usage runs ahead of elapsed time by more than 15
   points, red at 90+), readable secondary-colour countdown text, stale

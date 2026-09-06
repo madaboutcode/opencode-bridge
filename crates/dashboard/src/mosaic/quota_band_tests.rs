@@ -377,23 +377,19 @@ fn countdown_none_shows_em_dash() {
 }
 
 // ---------------------------------------------------------------------
-// display_name (first-seen account numbering)
+// display_name
 // ---------------------------------------------------------------------
 
 #[test]
-fn display_name_numbers_second_account_in_first_seen_order() {
-    let codex_a = account("codex", "codex", 0.0, 0.0, 0);
-    let claude_p = account("claude", "claude", 0.0, 0.0, 0);
-    let codex_b = account("codex", "b", 0.0, 0.0, 0);
-    let codex_c = account("codex", "c", 0.0, 0.0, 0);
+fn multi_account_names_are_provider_qualified_and_use_the_account_key_fallback() {
+    let codex_a = account_with_label("codex", "codex", "littleluck", 0.0, 0.0, 0);
+    let codex_b = account_with_label("codex", "b", "biztier", 0.0, 0.0, 0);
+    let codex_c = account("codex", "account-c", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 3);
-    total_counts.insert("claude", 1);
-    let mut seen = HashMap::new();
-    assert_eq!(display_name(&codex_a, &total_counts, &mut seen), "codex");
-    assert_eq!(display_name(&claude_p, &total_counts, &mut seen), "claude");
-    assert_eq!(display_name(&codex_b, &total_counts, &mut seen), "codex 2");
-    assert_eq!(display_name(&codex_c, &total_counts, &mut seen), "codex 3");
+    assert_eq!(display_name(&codex_a, &total_counts), "codex/litt\u{2026}");
+    assert_eq!(display_name(&codex_b, &total_counts), "codex/bizt\u{2026}");
+    assert_eq!(display_name(&codex_c, &total_counts), "codex/acco\u{2026}");
 }
 
 #[test]
@@ -402,22 +398,20 @@ fn a_multi_account_providers_first_row_shows_its_label_not_the_provider_name() {
     let codex_b = account("codex", "b", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
-    let mut seen = HashMap::new();
-    assert_eq!(display_name(&codex_a, &total_counts, &mut seen), "biztier");
-    assert_eq!(display_name(&codex_b, &total_counts, &mut seen), "codex 2");
+    assert_eq!(display_name(&codex_a, &total_counts), "codex/bizt\u{2026}");
+    assert_eq!(display_name(&codex_b, &total_counts), "codex/b");
 }
 
 #[test]
-fn numbering_stays_stable_regardless_of_which_siblings_have_labels() {
+fn multi_account_names_do_not_depend_on_sibling_order_or_labels() {
     let a = account_with_label("codex", "a", "biztier", 0.0, 0.0, 0);
     let b = account("codex", "b", 0.0, 0.0, 0);
     let c = account_with_label("codex", "c", "smallco", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 3);
-    let mut seen = HashMap::new();
-    assert_eq!(display_name(&a, &total_counts, &mut seen), "biztier");
-    assert_eq!(display_name(&b, &total_counts, &mut seen), "codex 2");
-    assert_eq!(display_name(&c, &total_counts, &mut seen), "smallco");
+    assert_eq!(display_name(&a, &total_counts), "codex/bizt\u{2026}");
+    assert_eq!(display_name(&b, &total_counts), "codex/b");
+    assert_eq!(display_name(&c, &total_counts), "codex/smal\u{2026}");
 }
 
 #[test]
@@ -432,19 +426,18 @@ fn a_single_account_provider_never_shows_a_label() {
     );
     let mut total_counts = HashMap::new();
     total_counts.insert("claude", 1);
-    let mut seen = HashMap::new();
-    assert_eq!(display_name(&claude, &total_counts, &mut seen), "claude");
+    assert_eq!(display_name(&claude, &total_counts), "claude");
 }
 
 #[test]
-fn a_label_longer_than_name_width_is_truncated_with_an_ellipsis() {
+fn a_qualified_label_longer_than_name_width_keeps_the_provider_prefix() {
     let long_label = "a".repeat(NAME_WIDTH + 5);
     let codex_a = account_with_label("codex", "codex", &long_label, 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
-    let mut seen = HashMap::new();
-    let shown = display_name(&codex_a, &total_counts, &mut seen);
+    let shown = display_name(&codex_a, &total_counts);
     assert_eq!(shown.chars().count(), NAME_WIDTH - 1);
+    assert!(shown.starts_with("codex/"), "provider prefix must remain: {shown}");
     assert!(
         shown.ends_with('\u{2026}'),
         "must end in an ellipsis: {shown}"
@@ -453,17 +446,12 @@ fn a_label_longer_than_name_width_is_truncated_with_an_ellipsis() {
 
 #[test]
 fn littleluck_renders_whole_with_room_to_spare() {
-    // `littleluck` (10 chars) is the real label that originally forced
-    // `NAME_WIDTH` up to 11; it's since gone to 12 (see `NAME_WIDTH`'s own
-    // doc comment: `"opencode-go"` needed the extra column, not this
-    // label), so `littleluck` isn't at the exact boundary anymore, but it
-    // must still render whole.
+    // The qualified name must still render the real account label whole.
     let codex_a = account_with_label("codex", "codex", "littleluck", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
-    let mut seen = HashMap::new();
-    let shown = display_name(&codex_a, &total_counts, &mut seen);
-    assert_eq!(shown, "littleluck");
+    let shown = display_name(&codex_a, &total_counts);
+    assert_eq!(shown, "codex/litt…");
 }
 
 #[test]
@@ -476,28 +464,21 @@ fn opencode_go_is_exactly_name_width_minus_one_and_renders_whole() {
     let aq = account("opencode-go", "opencode-go", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("opencode-go", 1);
-    let mut seen = HashMap::new();
-    let shown = display_name(&aq, &total_counts, &mut seen);
+    let shown = display_name(&aq, &total_counts);
     assert_eq!(shown, "opencode-go");
 }
 
 #[test]
-fn a_bare_provider_name_at_or_over_name_width_is_truncated_not_glued_to_the_bar() {
-    // Regression guard: any name this function returns — not just a
-    // label — must never render exactly `NAME_WIDTH` long, or it glues to
-    // the window label that follows with no gap (`{:<NAME_WIDTH$}` pads up
-    // to a minimum, it never inserts a separator of its own).
-    let aq = account("codex", "codex", 0.0, 0.0, 0);
+fn a_qualified_account_key_is_truncated_not_glued_to_the_bar() {
+    let aq = account("codex", "a-very-long-account-key", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
-    total_counts.insert("codex", 3); // forces the numbered "codex 2"/"codex 3" path
-    let mut seen = HashMap::new();
-    let _ = display_name(&aq, &total_counts, &mut seen); // "codex" itself, count = 1
-    let aq2 = account("codex", "b", 0.0, 0.0, 0);
-    let shown = display_name(&aq2, &total_counts, &mut seen); // "codex 2"
+    total_counts.insert("codex", 2);
+    let shown = display_name(&aq, &total_counts);
     assert!(
         shown.chars().count() < NAME_WIDTH,
-        "a bare/numbered name must stay under NAME_WIDTH so a gap survives: {shown:?}"
+        "a qualified name must stay under NAME_WIDTH so a gap survives: {shown:?}"
     );
+    assert!(shown.starts_with("codex/"));
 }
 
 // ---------------------------------------------------------------------
@@ -592,6 +573,102 @@ fn session_mode_shows_5h_label_and_weekly_mode_shows_wk() {
 }
 
 #[test]
+fn available_selected_window_keeps_percent_and_countdown() {
+    let accounts = vec![account("claude", "claude", 42.0, 27.0, 0)];
+    let text = render_band(150, &accounts, WindowMode::Weekly);
+    assert!(text.contains("27%"), "available window must show its percent: {text}");
+    assert!(
+        text.contains("1d11h"),
+        "available window must show its countdown: {text}"
+    );
+    assert!(!text.contains("n/a"));
+    assert!(!text.contains("ended"));
+}
+
+#[test]
+fn selected_window_without_reset_keeps_percent_and_normal_dash_status() {
+    let window = QuotaWindow {
+        used_percent: 42.0,
+        resets_at: None,
+        period_seconds: 18_000,
+    };
+    let spans = window_spans("5h", Some(&window), 0, true, false, false);
+    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+    assert!(text.contains("42%"), "a window without a reset keeps its percent: {text}");
+    assert!(text.contains('\u{2014}'), "a window without a reset keeps its dash status: {text}");
+    assert!(!text.contains("n/a"));
+    assert!(!text.contains("ended"));
+}
+
+#[test]
+fn missing_selected_window_after_success_shows_empty_bar_and_na() {
+    let mut aq = account("claude", "claude", 42.0, 88.0, 0);
+    aq.windows.remove(&WindowKind::Weekly);
+    let text = render_band(150, &[aq], WindowMode::Weekly);
+    let row = text.lines().nth(1).expect("account row");
+    assert!(row.contains("n/a"), "missing window must show n/a: {text}");
+    assert!(
+        row.contains(&"\u{2500}".repeat(BAR_CELLS)),
+        "missing window must show an empty bar: {text}"
+    );
+    assert!(!row.contains("88%"), "missing window must not show a percent: {text}");
+}
+
+#[test]
+fn ended_selected_window_shows_empty_bar_and_ended() {
+    let mut aq = account("claude", "claude", 42.0, 88.0, 0);
+    aq.windows
+        .get_mut(&WindowKind::Weekly)
+        .expect("weekly window")
+        .resets_at = Some(dt(0));
+    let text = render_band(150, &[aq], WindowMode::Weekly);
+    let row = text.lines().nth(1).expect("account row");
+    assert!(row.contains("ended"), "ended window must show ended: {text}");
+    assert!(
+        row.contains(&"\u{2500}".repeat(BAR_CELLS)),
+        "ended window must show an empty bar: {text}"
+    );
+    assert!(!row.contains("88%"), "ended window must not show a percent: {text}");
+}
+
+#[test]
+fn no_data_yet_keeps_blank_status_before_missing_or_ended_cues() {
+    let mut missing = account("claude", "missing", 42.0, 88.0, 0);
+    missing.last_success_at = None;
+    missing.windows.remove(&WindowKind::Weekly);
+
+    let mut ended = account("codex", "ended", 42.0, 88.0, 0);
+    ended.last_success_at = None;
+    ended
+        .windows
+        .get_mut(&WindowKind::Weekly)
+        .expect("weekly window")
+        .resets_at = Some(dt(-1));
+
+    let text = render_band(150, &[missing, ended], WindowMode::Weekly);
+    assert!(!text.contains("n/a"), "NoDataYet must suppress n/a: {text}");
+    assert!(!text.contains("ended"), "NoDataYet must suppress ended: {text}");
+    assert!(
+        !text.contains('\u{b7}'),
+        "NoDataYet must keep the status blank: {text}"
+    );
+}
+
+#[test]
+fn paused_account_keeps_its_glyph_with_window_local_status() {
+    let mut aq = account("codex", "codex", 42.0, 88.0, 0);
+    aq.state = RowState::Paused { since: dt(0) };
+    aq.windows
+        .get_mut(&WindowKind::Weekly)
+        .expect("weekly window")
+        .resets_at = Some(dt(-1));
+    let text = render_band(150, &[aq], WindowMode::Weekly);
+    assert!(text.contains('\u{2016}'), "paused glyph must remain visible: {text}");
+    assert!(text.contains("ended"), "window status must remain visible: {text}");
+    assert!(!text.contains("88%"), "ended window must not show a percent: {text}");
+}
+
+#[test]
 fn toggling_mode_never_changes_row_count() {
     let accounts = four_accounts(0);
     let session_text = render_band(150, &accounts, WindowMode::Session);
@@ -630,8 +707,8 @@ fn width_150_shows_everything() {
     );
     assert!(text.contains("claude"));
     assert!(
-        text.contains("codex 2"),
-        "second codex account must be numbered: {text}"
+        text.contains("codex/codex"),
+        "multi-account codex labels must include the provider: {text}"
     );
 }
 
@@ -644,12 +721,12 @@ fn width_150_shows_account_labels_instead_of_numbering_when_present() {
     ];
     let text = render_band(150, &accounts, WindowMode::Session);
     assert!(
-        text.contains("biztier"),
-        "first labelled account must show its label: {text}"
+        text.contains("codex/bizt\u{2026}"),
+        "first labelled account must show its qualified label: {text}"
     );
     assert!(
-        text.contains("smallco"),
-        "second labelled account must show its label: {text}"
+        text.contains("codex/smal\u{2026}"),
+        "second labelled account must show its qualified label: {text}"
     );
     assert!(
         !text.contains("codex 2"),
@@ -662,7 +739,7 @@ fn width_150_shows_account_labels_instead_of_numbering_when_present() {
 }
 
 #[test]
-fn width_150_shows_littleluck_whole_with_a_visible_gap_before_the_bar() {
+fn width_150_shows_a_qualified_littleluck_label_with_a_visible_gap_before_the_bar() {
     let accounts = vec![
         account("claude", "claude", 60.0, 27.0, 0),
         account_with_label("codex", "codex", "biztier", 0.0, 17.0, 0),
@@ -670,12 +747,8 @@ fn width_150_shows_littleluck_whole_with_a_visible_gap_before_the_bar() {
     ];
     let text = render_band(150, &accounts, WindowMode::Session);
     assert!(
-        text.contains("littleluck") && !text.contains("littleluck5h"),
-        "the label must render whole, with a visible gap before the 5h label: {text}"
-    );
-    assert!(
-        !text.contains('\u{2026}'),
-        "a label that fits shouldn't be truncated: {text}"
+        text.contains("codex/litt\u{2026}") && !text.contains("codex/litt\u{2026}5h"),
+        "the qualified label must retain its prefix, with a visible gap before the 5h label: {text}"
     );
 }
 

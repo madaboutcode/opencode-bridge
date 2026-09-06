@@ -193,19 +193,18 @@ pub fn draw(f: &mut Frame, rect: Rect, accounts: &[AccountQuota], now: Timestamp
         );
     }
 
-    let mut seen: HashMap<&str, u32> = HashMap::new();
     let mut y = rect.y + 1; // row 0 is the blank gutter row.
     let last_row_y = rect.y + rect.height;
     for pair in accounts.chunks(2) {
         if y >= last_row_y {
             break;
         }
-        let left_name = display_name(&pair[0], &total_counts, &mut seen);
+        let left_name = display_name(&pair[0], &total_counts);
         let left_line = provider_cell(&pair[0], &left_name, now_ms, show_countdown, mode);
         f.buffer_mut().set_line(left_x, y, &left_line, col_width);
 
         if let Some(right) = pair.get(1) {
-            let right_name = display_name(right, &total_counts, &mut seen);
+            let right_name = display_name(right, &total_counts);
             let right_line = provider_cell(right, &right_name, now_ms, show_countdown, mode);
             f.buffer_mut()
                 .set_line(right_x, y, &right_line, right_width);
@@ -233,58 +232,39 @@ fn draw_mode_marker(f: &mut Frame, rect: Rect) {
         .set_string(x, rect.y, msg, Style::new().fg(palette::TEXT_DIM));
 }
 
-/// First-seen-order account numbering, with a label override for
-/// multi-account providers: the first `AccountQuota` for a given
-/// `provider_id` (e.g. `"codex"`) keeps the bare name when there's only one
-/// account, the second gets ` 2`, the third ` 3`, and so on — design
-/// spec's "second account of the same provider: name + ` 2`, ` 3` … in
-/// first-seen order." `seen` is threaded through by the caller across the
-/// whole `accounts` slice, not reset per row, so the numbering is stable
-/// regardless of which row a second account lands on.
-///
-/// When `total_counts` says this provider has more than one account in the
-/// slice — the same condition that would otherwise number this row — its
-/// own `account.label` (if it has one) is shown instead of the provider
-/// word, numbered or not. This function does *not* implement the
-/// no-db-label fallback to `account_key` (design §6: "label fallback ...
-/// uses the account's own `account_key`") — that's `T03`'s job at the data
-/// layer (the opencode credential contract), populating `Account.label`
-/// itself; this function only consumes whatever `label` it's handed,
-/// exactly as it did before, so it doesn't re-derive a rule that already
-/// lives one layer down. A row without a label still falls back to the
-/// numbered name.
-///
-/// Whatever string this function lands on — a label, the bare provider
-/// name, or a numbered `"provider n"` — is truncated to `NAME_WIDTH - 1`
-/// the same way before it's returned (see [`NAME_WIDTH`]'s own doc
-/// comment for why `- 1`, not the full width). The old two-bar design only
-/// ever needed this for a label, since every provider id it knew
-/// (`"claude"`, `"codex"`, `"opencode"`) was well under `NAME_WIDTH`; the
-/// native-quota port's `"opencode-go"` id is exactly `NAME_WIDTH` (11)
-/// characters, so the bare-name fallback can now hit the same
-/// zero-padding-left glue bug a label already had to guard against — found
-/// by actually rendering this fixture, where `"opencode-go"` rendered as
-/// `"opencode-go5h"` with no gap at all.
-fn display_name<'a>(
-    aq: &'a AccountQuota,
-    total_counts: &HashMap<&'a str, usize>,
-    seen: &mut HashMap<&'a str, u32>,
-) -> String {
+/// Computes the fixed-width account name. A provider with multiple accounts
+/// uses a qualified name (`provider/label`) so the provider remains visible
+/// when account labels are similar. The data layer normally supplies its
+/// account-key fallback as `label`; using `account_key` here as well keeps
+/// that contract intact for provider-agnostic callers. A single-account
+/// provider continues to show only its provider name.
+fn display_name<'a>(aq: &'a AccountQuota, total_counts: &HashMap<&'a str, usize>) -> String {
     let provider = aq.account.provider_id;
-    let count = seen.entry(provider).or_insert(0);
-    *count += 1;
     let has_multiple_accounts = total_counts.get(provider).copied().unwrap_or(0) > 1;
     if has_multiple_accounts {
-        if let Some(label) = aq.account.label.as_deref().filter(|l| !l.is_empty()) {
-            return truncate_ellipsis(label, NAME_WIDTH - 1);
-        }
+        let label = aq
+            .account
+            .label
+            .as_deref()
+            .filter(|l| !l.is_empty())
+            .unwrap_or(aq.account.account_key.as_str());
+        return qualified_name(provider, label);
     }
-    let name = if *count == 1 {
-        provider.to_string()
-    } else {
-        format!("{provider} {count}")
-    };
-    truncate_ellipsis(&name, NAME_WIDTH - 1)
+    truncate_ellipsis(provider, NAME_WIDTH - 1)
+}
+
+/// Truncates a qualified name without dropping its provider prefix. The
+/// returned content stays below `NAME_WIDTH` so the field's padding remains
+/// the separator before the selected window label.
+fn qualified_name(provider: &str, label: &str) -> String {
+    let max_width = NAME_WIDTH - 1;
+    let prefix = format!("{provider}/");
+    let prefix_width = prefix.chars().count();
+    if prefix_width >= max_width {
+        return truncate_ellipsis(&prefix, max_width);
+    }
+    let label_width = max_width - prefix_width;
+    format!("{prefix}{}", truncate_ellipsis(label, label_width))
 }
 
 /// `last_success_at` older than [`STALE_AFTER_MS`] relative to `now_ms` —
@@ -559,9 +539,10 @@ fn bar_spans(fill: usize, color: Color) -> Vec<Span<'static>> {
 /// One account's single window bar (`5h` or `wk`, per [`WindowMode`]):
 /// label, one space, the 13-cell bar (see [`bar_spans`]), one space,
 /// percent right-aligned in 4, and (`show_countdown`) ` · ` plus the reset
-/// countdown, left-aligned in [`COUNTDOWN_WIDTH`]. A missing window
-/// (`window` is `None` — this account's `windows` map has no entry for the
-/// mode's `WindowKind`) draws as 0% with no countdown, same as before.
+/// countdown, left-aligned in [`COUNTDOWN_WIDTH`]. After a successful
+/// snapshot, a missing window draws as an empty bar with `n/a`, and a window
+/// whose reset has passed draws as an empty bar with `ended`; both suppress
+/// the percent. A future or absent reset keeps the normal output.
 ///
 /// `no_data_yet` (from [`provider_cell`]) blanks the percent field (4
 /// spaces, no `%`) and the whole ` · ddddd` countdown span (8 spaces) —
@@ -590,7 +571,21 @@ fn window_spans(
         .map(|dt| dt.timestamp_millis());
     let period_seconds = window.map(|w| w.period_seconds as i64).filter(|&p| p > 0);
     let elapsed = elapsed_fraction(resets_at_ms, period_seconds, now_ms);
-    let fill = if no_data_yet { 0 } else { fill_count(pct) };
+    let missing = !no_data_yet && window.is_none();
+    let ended = !no_data_yet && resets_at_ms.is_some_and(|resets| resets <= now_ms);
+    let unavailable = missing || ended;
+    let status = if missing {
+        Some("n/a")
+    } else if ended {
+        Some("ended")
+    } else {
+        None
+    };
+    let fill = if no_data_yet || unavailable {
+        0
+    } else {
+        fill_count(pct)
+    };
     let color = if stale {
         palette::TEXT_DIM
     } else {
@@ -608,7 +603,7 @@ fn window_spans(
     )];
     spans.extend(bar_spans(fill, color));
     spans.push(Span::raw(" "));
-    let percent_text = if no_data_yet {
+    let percent_text = if no_data_yet || unavailable {
         " ".repeat(4)
     } else {
         format!("{:>4}", format!("{}%", pct.round() as i64))
@@ -617,6 +612,12 @@ fn window_spans(
     if show_countdown {
         if no_data_yet {
             spans.push(Span::raw(" ".repeat(3 + COUNTDOWN_WIDTH)));
+        } else if let Some(status) = status {
+            spans.push(Span::styled(" \u{b7} ", Style::new().fg(palette::TEXT_DIM)));
+            spans.push(Span::styled(
+                format!("{status:<COUNTDOWN_WIDTH$}"),
+                Style::new().fg(text_color),
+            ));
         } else {
             spans.push(Span::styled(" \u{b7} ", Style::new().fg(palette::TEXT_DIM)));
             spans.push(Span::styled(

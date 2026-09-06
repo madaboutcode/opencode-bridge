@@ -2,6 +2,32 @@
 
 Append-only. Per-run scope; not promoted to any project-level store.
 
+## 2026-09-07 — Native quota display cues
+
+Considered: leave a missing or already-reset selected window looking like a
+normal zero-use window, and show only the account label for multi-account
+providers.
+
+Chosen: derive selected-window availability at render time without adding a
+`RowState`. After a successful snapshot, a missing selected window renders an
+empty bar with `n/a`; a selected window whose `resets_at` is at or before now
+renders an empty bar with `ended`; future and absent-reset windows retain the
+existing percent/bar/countdown behavior. `last_success_at == None` remains
+the higher-precedence NoDataYet case with a blank status. Multi-account
+providers render `{provider_id}/{label}`, with the existing data-layer
+account-key fallback supplying the label when needed; single-account
+providers remain unchanged. The qualified name is truncated within the
+existing fixed field while preserving the provider prefix.
+
+Why: window availability is local to the selected window and must not compete
+with account-state glyphs such as `Paused`; `n/a` and `ended` distinguish an
+omitted window from a period that has finished, while the provider prefix
+keeps similarly named accounts identifiable in a narrow band.
+
+Limitations: the existing width-degradation ladder may omit the status field
+at narrow widths, just as it omits normal countdown text. Reversal: none
+anticipated; revisit only if the quota API's reset semantics change.
+
 ## 2026-09-06 — WindowKind disambiguation fix (pre-code, advisor finding)
 
 Considered: keep design §6's literal "identify by duration" rule as written.
