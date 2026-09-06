@@ -20,6 +20,19 @@ ratatui = "0.28"
 # OpenQuota's own SQLite cache read-only, never a usage API — `bundled`
 # so the dashboard doesn't need a system libsqlite3 at build/run time.
 rusqlite = { version = "0.31", features = ["bundled"] }
+# Native quota polling (tasks/2026-09-06-dashboard-native-quota.design.md
+# §7): RFC3339 parsing and reset-time arithmetic across three providers'
+# JSON bodies is past the point where a hand-rolled parser (the old
+# store.rs's approach) is less code than a dependency.
+chrono = "0.4"
+# Provider trait's `fetch()` (tasks/2026-09-06-dashboard-native-quota
+# decisions.md, "Provider trait uses async-trait, not native async fn in
+# traits"): the scheduler holds providers as `Box<dyn Provider>` in a
+# registry (design §5's Candidate A — one new module + one registry line
+# per future provider), and native `async fn` in a trait isn't object-safe
+# without hand-written `Pin<Box<dyn Future<...>>>` boilerplate, which this
+# crate generates instead.
+async-trait = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
