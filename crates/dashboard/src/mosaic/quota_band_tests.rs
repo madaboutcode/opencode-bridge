@@ -387,9 +387,18 @@ fn multi_account_names_are_provider_qualified_and_use_the_account_key_fallback()
     let codex_c = account("codex", "account-c", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 3);
-    assert_eq!(display_name(&codex_a, &total_counts), "codex/littleluck");
-    assert_eq!(display_name(&codex_b, &total_counts), "codex/biztier");
-    assert_eq!(display_name(&codex_c, &total_counts), "codex/account-c");
+    assert_eq!(
+        display_name(&codex_a, &total_counts, NAME_WIDTH),
+        "codex/littleluck"
+    );
+    assert_eq!(
+        display_name(&codex_b, &total_counts, NAME_WIDTH),
+        "codex/biztier"
+    );
+    assert_eq!(
+        display_name(&codex_c, &total_counts, NAME_WIDTH),
+        "codex/account-c"
+    );
 }
 
 #[test]
@@ -398,8 +407,11 @@ fn a_multi_account_providers_first_row_shows_its_label_not_the_provider_name() {
     let codex_b = account("codex", "b", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
-    assert_eq!(display_name(&codex_a, &total_counts), "codex/biztier");
-    assert_eq!(display_name(&codex_b, &total_counts), "codex/b");
+    assert_eq!(
+        display_name(&codex_a, &total_counts, NAME_WIDTH),
+        "codex/biztier"
+    );
+    assert_eq!(display_name(&codex_b, &total_counts, NAME_WIDTH), "codex/b");
 }
 
 #[test]
@@ -409,9 +421,12 @@ fn multi_account_names_do_not_depend_on_sibling_order_or_labels() {
     let c = account_with_label("codex", "c", "smallco", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 3);
-    assert_eq!(display_name(&a, &total_counts), "codex/biztier");
-    assert_eq!(display_name(&b, &total_counts), "codex/b");
-    assert_eq!(display_name(&c, &total_counts), "codex/smallco");
+    assert_eq!(
+        display_name(&a, &total_counts, NAME_WIDTH),
+        "codex/biztier"
+    );
+    assert_eq!(display_name(&b, &total_counts, NAME_WIDTH), "codex/b");
+    assert_eq!(display_name(&c, &total_counts, NAME_WIDTH), "codex/smallco");
 }
 
 #[test]
@@ -426,7 +441,7 @@ fn a_single_account_provider_never_shows_a_label() {
     );
     let mut total_counts = HashMap::new();
     total_counts.insert("claude", 1);
-    assert_eq!(display_name(&claude, &total_counts), "claude");
+    assert_eq!(display_name(&claude, &total_counts, NAME_WIDTH), "claude");
 }
 
 #[test]
@@ -435,7 +450,7 @@ fn a_qualified_label_longer_than_name_width_keeps_the_provider_prefix() {
     let codex_a = account_with_label("codex", "codex", &long_label, 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
-    let shown = display_name(&codex_a, &total_counts);
+    let shown = display_name(&codex_a, &total_counts, NAME_WIDTH);
     assert_eq!(shown.chars().count(), NAME_WIDTH - 1);
     assert!(shown.starts_with("codex/"), "provider prefix must remain: {shown}");
     assert!(
@@ -450,7 +465,7 @@ fn littleluck_renders_whole_with_room_to_spare() {
     let codex_a = account_with_label("codex", "codex", "littleluck", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
-    let shown = display_name(&codex_a, &total_counts);
+    let shown = display_name(&codex_a, &total_counts, NAME_WIDTH);
     assert_eq!(shown, "codex/littleluck");
 }
 
@@ -462,7 +477,7 @@ fn opencode_go_single_account_renders_whole_with_room_to_spare() {
     let aq = account("opencode-go", "opencode-go", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("opencode-go", 1);
-    let shown = display_name(&aq, &total_counts);
+    let shown = display_name(&aq, &total_counts, NAME_WIDTH);
     assert_eq!(shown, "opencode-go");
 }
 
@@ -471,7 +486,7 @@ fn a_qualified_account_key_is_truncated_not_glued_to_the_bar() {
     let aq = account("codex", "a-very-long-account-key", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 2);
-    let shown = display_name(&aq, &total_counts);
+    let shown = display_name(&aq, &total_counts, NAME_WIDTH);
     assert!(
         shown.chars().count() < NAME_WIDTH,
         "a qualified name must stay under NAME_WIDTH so a gap survives: {shown:?}"
@@ -786,6 +801,43 @@ fn width_120_drops_the_countdown() {
     assert!(
         !text.contains('\u{b7}'),
         "the middle-dot separator must be dropped too: {text}"
+    );
+}
+
+#[test]
+fn width_80_preserves_percent_and_keeps_both_columns_on_the_grid() {
+    assert_eq!(name_field_width(column_width(80), false), 16);
+    let text = render_band(80, &four_accounts(0), WindowMode::Session);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let row0 = lines[1];
+    let row1 = lines[2];
+
+    for row in [row0, row1] {
+        let first_content_x = row
+            .chars()
+            .position(|c| c != ' ')
+            .expect("each rendered row must contain account content");
+        assert_eq!(
+            first_content_x, 1,
+            "the left account column must start at x=1: {row}"
+        );
+        assert_eq!(
+            row.chars().position(|c| c == '\u{232c}'),
+            Some(40),
+            "the right account column must start at x=40: {row}"
+        );
+    }
+    assert!(
+        row0.contains("60%"),
+        "the left percent must remain visible: {row0}"
+    );
+    assert!(
+        row0.chars().skip(40).collect::<String>().contains("0%"),
+        "the right percent must remain visible: {row0}"
+    );
+    assert!(
+        row1.contains("0%"),
+        "the row percent must remain visible: {row1}"
     );
 }
 

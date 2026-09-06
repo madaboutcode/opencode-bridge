@@ -34,14 +34,16 @@ use crate::snapshot::Timestamp;
 /// The bar's fixed cell count (design spec: "13-cell bar").
 const BAR_CELLS: usize = 13;
 
-/// The name field's minimum width. The normal 150-column layout has enough
+/// The normal name field width. The 150-column layout has enough
 /// room for the full qualified Codex labels `codex/littleluck` (16 cells) and
 /// `codex/biztier` (13 cells), plus one padding cell before the window label.
-/// `display_name` therefore uses at most `NAME_WIDTH - 1` content cells; a
-/// longer label is truncated without dropping the provider prefix. The
+/// A constrained column derives a smaller field from the same fixed cell
+/// payload; `display_name` always uses at most `name_width - 1` content cells.
+/// A longer label is truncated without dropping the provider prefix. The
 /// single-account `opencode-go` provider also remains whole with room to
-/// spare. Collapsing to one window per row (R10) leaves enough slack for this
-/// fixed-width field without changing the two-column layout.
+/// spare in the normal layout. Collapsing to one window per row (R10) leaves
+/// enough slack for this fixed-width field without changing the two-column
+/// layout.
 const NAME_WIDTH: usize = 17;
 
 /// Below this column width (a column is half the band's own width — two
@@ -124,6 +126,25 @@ fn column_width(cols: u16) -> u16 {
     cols.saturating_sub(1) / 2
 }
 
+/// The shared name field must leave room for the fixed account glyph, window
+/// label, bar, percent, and (when enabled) countdown fields. Both account
+/// columns use this width so the same layout remains valid on the narrower
+/// left column of an odd inner width.
+fn name_field_width(col_width: u16, show_countdown: bool) -> usize {
+    // "glyph " + "5h/wk " + bar + " " + the four-cell percent field.
+    let fixed_width = 2 + 3 + BAR_CELLS + 1 + 4;
+    let fixed_width = if show_countdown {
+        fixed_width + 3 + COUNTDOWN_WIDTH
+    } else {
+        fixed_width
+    };
+    assert!(
+        usize::from(col_width) >= fixed_width,
+        "visible quota column must fit its fixed fields"
+    );
+    (usize::from(col_width) - fixed_width).min(NAME_WIDTH)
+}
+
 /// Draws the band into `rect` — already sized by a prior [`height`] call
 /// using the same `accounts` and `rect.width`. Does nothing if `rect` is
 /// degenerate (zero width/height) or `accounts` is empty; also does
@@ -151,6 +172,7 @@ pub fn draw(f: &mut Frame, rect: Rect, accounts: &[AccountQuota], now: Timestamp
     }
     let now_ms = now.epoch_millis();
     let show_countdown = col_width >= COUNTDOWN_MIN_COL;
+    let name_width = name_field_width(col_width, show_countdown);
 
     let inner_width = rect.width - 1;
     let left_x = rect.x + 1;
@@ -185,13 +207,21 @@ pub fn draw(f: &mut Frame, rect: Rect, accounts: &[AccountQuota], now: Timestamp
         if y >= last_row_y {
             break;
         }
-        let left_name = display_name(&pair[0], &total_counts);
-        let left_line = provider_cell(&pair[0], &left_name, now_ms, show_countdown, mode);
+        let left_name = display_name(&pair[0], &total_counts, name_width);
+        let left_line = provider_cell(
+            &pair[0],
+            &left_name,
+            name_width,
+            now_ms,
+            show_countdown,
+            mode,
+        );
         f.buffer_mut().set_line(left_x, y, &left_line, col_width);
 
         if let Some(right) = pair.get(1) {
-            let right_name = display_name(right, &total_counts);
-            let right_line = provider_cell(right, &right_name, now_ms, show_countdown, mode);
+            let right_name = display_name(right, &total_counts, name_width);
+            let right_line =
+                provider_cell(right, &right_name, name_width, now_ms, show_countdown, mode);
             f.buffer_mut()
                 .set_line(right_x, y, &right_line, right_width);
         }
@@ -224,7 +254,11 @@ fn draw_mode_marker(f: &mut Frame, rect: Rect) {
 /// account-key fallback as `label`; using `account_key` here as well keeps
 /// that contract intact for provider-agnostic callers. A single-account
 /// provider continues to show only its provider name.
-fn display_name<'a>(aq: &'a AccountQuota, total_counts: &HashMap<&'a str, usize>) -> String {
+fn display_name<'a>(
+    aq: &'a AccountQuota,
+    total_counts: &HashMap<&'a str, usize>,
+    name_width: usize,
+) -> String {
     let provider = aq.account.provider_id;
     let has_multiple_accounts = total_counts.get(provider).copied().unwrap_or(0) > 1;
     if has_multiple_accounts {
@@ -234,16 +268,16 @@ fn display_name<'a>(aq: &'a AccountQuota, total_counts: &HashMap<&'a str, usize>
             .as_deref()
             .filter(|l| !l.is_empty())
             .unwrap_or(aq.account.account_key.as_str());
-        return qualified_name(provider, label);
+        return qualified_name(provider, label, name_width);
     }
-    truncate_ellipsis(provider, NAME_WIDTH - 1)
+    truncate_ellipsis(provider, name_width - 1)
 }
 
 /// Truncates a qualified name without dropping its provider prefix. The
-/// returned content stays below `NAME_WIDTH` so the field's padding remains
+/// returned content stays below `name_width` so the field's padding remains
 /// the separator before the selected window label.
-fn qualified_name(provider: &str, label: &str) -> String {
-    let max_width = NAME_WIDTH - 1;
+fn qualified_name(provider: &str, label: &str, name_width: usize) -> String {
+    let max_width = name_width - 1;
     let prefix = format!("{provider}/");
     let prefix_width = prefix.chars().count();
     if prefix_width >= max_width {
@@ -416,6 +450,7 @@ fn format_countdown(resets_at_ms: Option<i64>, now_ms: i64) -> String {
 fn provider_cell(
     aq: &AccountQuota,
     display: &str,
+    name_width: usize,
     now_ms: i64,
     show_countdown: bool,
     mode: WindowMode,
@@ -461,7 +496,7 @@ fn provider_cell(
         name_text.push_str(" stale");
     }
     spans.push(Span::styled(
-        format!("{name_text:<NAME_WIDTH$}"),
+        format!("{name_text:<name_width$}"),
         Style::new().fg(name_color),
     ));
 
