@@ -24,6 +24,8 @@ use tokio::sync::watch;
 
 use crate::adapter::SessionEvent;
 use crate::mosaic;
+use crate::mosaic::QuotaWindowMode;
+use crate::quota::model::AccountQuota;
 use crate::quota::ProviderQuota;
 use crate::snapshot::{SessionId, SessionSnapshot, Timestamp};
 
@@ -59,7 +61,30 @@ pub struct App {
     /// design.md` §1/§2). `None` until [`App::set_quota_rx`] is called
     /// (no OpenQuota cache path was available) or until the poller's first
     /// read completes.
+    ///
+    /// **Transitional (native-quota T06):** `render` below no longer reads
+    /// this field. `mosaic::draw`'s `quotas` parameter switched from the
+    /// old `ProviderQuota` (this field's own shape, read from OpenQuota's
+    /// SQLite cache) to `AccountQuota` (`quota::model`, T01) per the
+    /// native-quota design's Render layer contract — the two shapes don't
+    /// convert into each other meaningfully (`AccountQuota` carries a real
+    /// `RowState`/`last_success_at` this old poller never produced), so
+    /// this task doesn't invent a lossy bridge between them. The field, the
+    /// poller wiring in `main.rs`, and [`App::set_quota_rx`] all stay in
+    /// place — removing the old `quota`/`store.rs` reader entirely is the
+    /// native-quota run's M2 integration milestone, which also wires a real
+    /// `watch::Receiver<Vec<AccountQuota>>` from the new scheduler (T05) in
+    /// its place. Until that lands, the quota band renders with zero rows
+    /// (a known, honest gap called out in this task's own report, not a
+    /// silent regression) rather than one showing fabricated `RowState`s
+    /// for data that was never actually run through the new state machine.
+    #[allow(dead_code)]
     quota_rx: Option<watch::Receiver<Option<Vec<ProviderQuota>>>>,
+    /// The quota band's session/weekly toggle (`w`, native-quota T06,
+    /// design §6 Render layer contract R10) — one flag for the whole band,
+    /// not per-row. Defaults to `Session` (design §1: "a live 5h-session
+    /// bar by default, toggleable to a weekly bar").
+    quota_mode: QuotaWindowMode,
 }
 
 impl Default for App {
@@ -80,6 +105,7 @@ impl App {
             render_caches: mosaic::RenderCaches::new(),
             activity: ActivityLog::new(),
             quota_rx: None,
+            quota_mode: QuotaWindowMode::default(),
         }
     }
 
@@ -140,6 +166,7 @@ impl App {
                 self.selected = nav::step(&self.last_order, self.selected.as_ref(), dir);
             }
             Action::Window(key) => self.window.apply(key),
+            Action::ToggleQuotaMode => self.quota_mode = self.quota_mode.toggled(),
             Action::Noop => {}
         }
     }
@@ -173,17 +200,13 @@ impl App {
             project_idx: sel.project_idx,
             nick: sel.nick.clone(),
         });
-        // The quota band's latest published rows, if the poller has been
-        // wired up and has published at least once. `borrow().clone()`
-        // rather than holding the borrow across `mosaic::draw` — cloning
-        // once per frame is cheap (a handful of providers, not a hot
-        // loop) and lets the `watch::Ref` guard drop immediately, so a
-        // slow render never holds up the poller task's next `send`.
-        let quotas: Vec<ProviderQuota> = self
-            .quota_rx
-            .as_ref()
-            .and_then(|rx| rx.borrow().clone())
-            .unwrap_or_default();
+        // The quota band's latest rows. Transitional (see `quota_rx`'s own
+        // doc comment): always empty until the native-quota run's M2
+        // integration milestone wires a real `Vec<AccountQuota>` source
+        // (T05's scheduler) in place of the old OpenQuota-cache poller,
+        // whose `ProviderQuota` rows no longer match what `mosaic::draw`
+        // consumes.
+        let quotas: Vec<AccountQuota> = Vec::new();
         let report = mosaic::draw(
             f,
             area,
@@ -196,6 +219,7 @@ impl App {
             &mut self.render_caches,
             &activity,
             &quotas,
+            self.quota_mode,
         );
 
         self.last_order = nav::reading_order(&report);

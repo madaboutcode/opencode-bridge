@@ -15,7 +15,7 @@
 //!
 //! Run with: `cargo run -p dashboard --example mosaic_dump`
 
-use dashboard::mosaic::{draw, fixtures, DrawReport};
+use dashboard::mosaic::{draw, fixtures, DrawReport, QuotaWindowMode};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::Terminal;
@@ -81,7 +81,7 @@ fn render_and_report(
     window_minutes: u32,
     w: u16,
     h: u16,
-    quotas: &[dashboard::quota::ProviderQuota],
+    quotas: &[dashboard::quota::model::AccountQuota],
 ) {
     let mut term = Terminal::new(TestBackend::new(w, h)).expect("test backend");
     let mut report: Option<DrawReport> = None;
@@ -106,6 +106,7 @@ fn render_and_report(
                 &mut caches,
                 &activity,
                 quotas,
+                QuotaWindowMode::Session,
             ));
         })
         .expect("draw");

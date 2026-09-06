@@ -15,6 +15,11 @@ pub enum Action {
     ToggleHelp,
     Nav(Direction),
     Window(WindowKey),
+    /// `w` (native-quota T06): flips the quota band's session/weekly
+    /// toggle for every row at once (`mosaic::quota_band::WindowMode`).
+    /// `w`'s old binding ("reset window to 15m") moved to `0` to make room
+    /// — see this function's own doc comment.
+    ToggleQuotaMode,
     Noop,
 }
 
@@ -33,6 +38,12 @@ pub enum Action {
 ///
 /// Enter is intentionally unmapped below (falls through to `Action::Noop`)
 /// — Amendment 3 cuts session zoom from v1; T12 contract AC7.
+///
+/// Native-quota T06: `w`'s old binding ("reset window to 15m") moved to
+/// `0` so `w` itself could take on the quota band's session/weekly toggle
+/// (`docs/specs/dashboard/interactions.md`'s own R8 table still needs the
+/// matching edit — out of this task's scope, tracked separately per this
+/// run's `PLAN.md`/`deferred.md`).
 pub fn map_key(key: KeyEvent, help_open: bool) -> Action {
     if help_open {
         return match key.code {
@@ -50,7 +61,8 @@ pub fn map_key(key: KeyEvent, help_open: bool) -> Action {
         KeyCode::Char('}') => Action::Window(WindowKey::GrowFine),
         KeyCode::Char('[') => Action::Window(WindowKey::ShrinkCoarse),
         KeyCode::Char('{') => Action::Window(WindowKey::ShrinkFine),
-        KeyCode::Char('w') => Action::Window(WindowKey::Reset),
+        KeyCode::Char('0') => Action::Window(WindowKey::Reset),
+        KeyCode::Char('w') => Action::ToggleQuotaMode,
         KeyCode::Char('a') => Action::Window(WindowKey::ShowAll),
         _ => Action::Noop,
     }
@@ -161,12 +173,20 @@ mod tests {
             Action::Window(WindowKey::ShrinkFine)
         );
         assert_eq!(
-            map_key(key(KeyCode::Char('w'), KeyModifiers::NONE), false),
+            map_key(key(KeyCode::Char('0'), KeyModifiers::NONE), false),
             Action::Window(WindowKey::Reset)
         );
         assert_eq!(
             map_key(key(KeyCode::Char('a'), KeyModifiers::NONE), false),
             Action::Window(WindowKey::ShowAll)
+        );
+    }
+
+    #[test]
+    fn w_toggles_the_quota_bands_window_mode_not_the_active_window() {
+        assert_eq!(
+            map_key(key(KeyCode::Char('w'), KeyModifiers::NONE), false),
+            Action::ToggleQuotaMode
         );
     }
 
