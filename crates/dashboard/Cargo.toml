@@ -34,5 +34,26 @@ chrono = "0.4"
 # crate generates instead.
 async-trait = "0.1"
 
+[dependencies.reqwest]
+# ClaudeProvider's `fetch()` (T02,
+# tasks/2026-09-06-dashboard-native-quota/contracts/T02-claude-provider.md):
+# one async HTTP call per design §6's Provider contract (never
+# `reqwest::blocking` — see provider.rs's own doc comment on why). Same
+# version family `opencode-client` already pins elsewhere in this
+# workspace.
+version = "0.12"
+default-features = false
+features = ["json", "rustls-tls"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# ClaudeProvider's `discover()` reads the macOS Keychain service
+# `Claude Code-credentials`, the same source Claude Code's own CLI writes
+# to (T02 contract; ported from
+# `~/ws/OpenQuota/src-tauri/src/providers/claude/auth.rs`, which uses this
+# same crate for the same read). macOS-only dependency: it doesn't build
+# on Linux/Windows, hence the target gate — `ClaudeProvider` falls back to
+# file-only credential reading there (see `providers/claude/credentials.rs`).
+security-framework = "3.7"
+
 [dev-dependencies]
 tempfile = "3"
