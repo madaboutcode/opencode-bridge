@@ -20,3 +20,9 @@ Cargo.lock.bak
 .cargo/
 .clippy.toml.bak
 rustfmt.toml.bak
+
+# Dashboard temporary renders (golden fixtures are regenerated during dev, not committed)
+crates/dashboard/renders/
+
+# Temporary work — spikes, prototypes, scratch (belongs in session context, not repo)
+tmp/
