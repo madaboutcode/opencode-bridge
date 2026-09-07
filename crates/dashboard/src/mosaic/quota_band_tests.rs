@@ -1,6 +1,5 @@
 use super::*;
 use crate::quota::model::Account;
-use crate::quota::model::QuotaWindowStatus;
 use crate::quota::provider::UnusableReason;
 use chrono::TimeZone;
 
@@ -662,7 +661,7 @@ fn ended_selected_window_shows_empty_bar_and_ended() {
 }
 
 #[test]
-fn ended_weekly_window_disables_the_session_view() {
+fn ended_weekly_window_blocks_the_session_view_visually() {
     let mut aq = account("opencode-go", "opencode-go", 42.0, 88.0, 0);
     aq.windows
         .get_mut(&WindowKind::Weekly)
@@ -670,22 +669,55 @@ fn ended_weekly_window_disables_the_session_view() {
         .resets_at = Some(dt(0));
     let text = render_band(150, &[aq], WindowMode::Session);
     let row = text.lines().nth(1).expect("account row");
-    assert!(row.contains("disabled"), "session view must say disabled: {text}");
+    assert!(row.contains("quota over"), "session view must say quota over: {text}");
+    assert!(row.contains('\u{2715}'), "quota-over session view must show a cross: {text}");
     assert!(
-        row.contains(&"\u{2500}".repeat(BAR_CELLS)),
-        "disabled session view must show an empty bar: {text}"
+        row.contains(&format!(
+            "{}\u{2715}{}",
+            "\u{2500}".repeat(BAR_CELLS / 2),
+            "\u{2500}".repeat(BAR_CELLS - BAR_CELLS / 2 - 1)
+        )),
+        "quota-over session view must show a crossed-out track: {text}"
     );
-    assert!(!row.contains("42%"), "disabled session view must hide its percent: {text}");
+    assert!(!row.contains("42%"), "quota-over session view must hide its percent: {text}");
 }
 
 #[test]
-fn missing_weekly_window_also_disables_the_session_view() {
+fn missing_weekly_window_also_blocks_the_session_view() {
     let mut aq = account("opencode-go", "opencode-go", 42.0, 88.0, 0);
     aq.windows.remove(&WindowKind::Weekly);
     let text = render_band(150, &[aq], WindowMode::Session);
     let row = text.lines().nth(1).expect("account row");
-    assert!(row.contains("disabled"), "session view must say disabled: {text}");
-    assert!(!row.contains("42%"), "disabled session view must hide its percent: {text}");
+    assert!(row.contains("quota over"), "session view must say quota over: {text}");
+    assert!(!row.contains("42%"), "quota-over session view must hide its percent: {text}");
+}
+
+#[test]
+fn rate_limited_weekly_window_blocks_even_with_a_future_reset() {
+    let mut aq = account("opencode-go", "opencode-go", 42.0, 100.0, 0);
+    let weekly = aq.windows.get_mut(&WindowKind::Weekly).expect("weekly window");
+    weekly.status = QuotaWindowStatus::RateLimited;
+    weekly.resets_at = Some(dt(3_600_000));
+    let text = render_band(150, &[aq], WindowMode::Session);
+    let row = text.lines().nth(1).expect("account row");
+    assert!(row.contains("quota over"), "rate-limited session view must say quota over: {text}");
+    assert!(row.contains('\u{2715}'), "rate-limited session view must show a cross: {text}");
+    assert!(!row.contains("42%"), "quota-over session view must hide its percent: {text}");
+}
+
+#[test]
+fn quota_over_cue_is_red() {
+    let window = QuotaWindow {
+        used_percent: 42.0,
+        resets_at: Some(dt(3_780_000)),
+        period_seconds: 18_000,
+        status: QuotaWindowStatus::Available,
+    };
+    let spans = window_spans("5h", Some(&window), 0, true, false, false, true);
+    assert_eq!(spans[0].style.fg, Some(RED), "quota label color");
+    assert_eq!(spans[2].content, "\u{2715}", "quota marker");
+    assert_eq!(spans[2].style.fg, Some(RED), "quota marker color");
+    assert_eq!(spans.last().expect("status span").style.fg, Some(RED));
 }
 
 #[test]
@@ -694,7 +726,7 @@ fn available_weekly_window_leaves_the_session_view_unchanged() {
     let text = render_band(150, &[aq], WindowMode::Session);
     let row = text.lines().nth(1).expect("account row");
     assert!(row.contains("42%"), "available session view must keep its percent: {text}");
-    assert!(!row.contains("disabled"), "available session view must not say disabled: {text}");
+    assert!(!row.contains("quota over"), "available session view must not say quota over: {text}");
 }
 
 #[test]
@@ -721,8 +753,8 @@ fn no_data_yet_keeps_blank_status_before_missing_or_ended_cues() {
 
     let session_text = render_band(150, &[ended], WindowMode::Session);
     assert!(
-        !session_text.contains("disabled"),
-        "NoDataYet must not claim the account is disabled: {session_text}"
+        !session_text.contains("quota over"),
+        "NoDataYet must not claim the account is quota over: {session_text}"
     );
 }
 

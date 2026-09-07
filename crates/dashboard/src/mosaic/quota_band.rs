@@ -28,7 +28,7 @@ use ratatui::Frame;
 
 use crate::mosaic::palette::{self, IconMode};
 use crate::mosaic::text::truncate_ellipsis;
-use crate::quota::model::{AccountQuota, QuotaWindow, RowState, WindowKind};
+use crate::quota::model::{AccountQuota, QuotaWindow, QuotaWindowStatus, RowState, WindowKind};
 use crate::snapshot::Timestamp;
 
 /// The bar's fixed cell count (design spec: "13-cell bar").
@@ -457,7 +457,7 @@ fn provider_cell(
 ) -> Line<'static> {
     let no_data_yet = aq.last_success_at.is_none();
     let stale = is_stale(aq.last_success_at, now_ms);
-    let session_disabled = mode == WindowMode::Session
+    let session_quota_over = mode == WindowMode::Session
         && weekly_window_unavailable(aq.windows.get(&WindowKind::Weekly), now_ms, no_data_yet);
     let name_color = if stale {
         palette::TEXT_DIM
@@ -510,18 +510,18 @@ fn provider_cell(
         show_countdown,
         stale,
         no_data_yet,
-        session_disabled,
+        session_quota_over,
     ));
     Line::from(spans)
 }
 
 /// The status field's fixed width — long enough for every value
 /// [`format_countdown`] produces in practice (`4d19h` is 5 characters) and
-/// for the `disabled` session cue. Left-aligned into this width so the field's
+/// for the `quota over` session cue. Left-aligned into this width so the field's
 /// total span (` \u{b7} ` + this width, 3 + [`STATUS_WIDTH`] = 11
 /// characters) stays constant whether a countdown is shown or blanked out
 /// (see [`window_spans`]'s `no_data_yet` branch).
-const STATUS_WIDTH: usize = 8;
+const STATUS_WIDTH: usize = 10;
 
 /// A successful snapshot with no current weekly entitlement means the
 /// account cannot use its otherwise-valid session window either. NoDataYet is
@@ -534,9 +534,13 @@ fn weekly_window_unavailable(
 ) -> bool {
     !no_data_yet
         && (window.is_none()
-            || window
-                .and_then(|weekly| weekly.resets_at)
-                .is_some_and(|resets| resets.timestamp_millis() <= now_ms))
+            || window.is_some_and(|weekly| {
+                weekly.status == QuotaWindowStatus::RateLimited
+                    || weekly.used_percent >= 100.0
+                    || weekly
+                        .resets_at
+                        .is_some_and(|resets| resets.timestamp_millis() <= now_ms)
+            }))
 }
 
 /// How far into a window's own period `now` sits, as a fraction from
@@ -576,15 +580,34 @@ fn bar_spans(fill: usize, color: Color) -> Vec<Span<'static>> {
     ]
 }
 
+/// A quota-over session track keeps the 13-cell grid but puts a centered cross
+/// over the dim bar, so an unusable quota reads visually before the status
+/// text is parsed.
+fn quota_over_bar_spans() -> Vec<Span<'static>> {
+    let cross_at = BAR_CELLS / 2;
+    vec![
+        Span::styled(
+            "\u{2500}".repeat(cross_at),
+            Style::new().fg(palette::TEXT_DIM),
+        ),
+        Span::styled("\u{2715}", Style::new().fg(RED)),
+        Span::styled(
+            "\u{2500}".repeat(BAR_CELLS - cross_at - 1),
+            Style::new().fg(palette::TEXT_DIM),
+        ),
+    ]
+}
+
 /// One account's single window bar (`5h` or `wk`, per [`WindowMode`]):
 /// label, one space, the 13-cell bar (see [`bar_spans`]), one space,
 /// percent right-aligned in 4, and (`show_countdown`) ` · ` plus the reset
 /// countdown, left-aligned in [`STATUS_WIDTH`]. After a successful
 /// snapshot, a missing window draws as an empty bar with `n/a`, and a window
 /// whose reset has passed draws as an empty bar with `ended`; both suppress
-/// the percent. In session mode, `disabled` additionally suppresses the
-/// session value when the account's weekly entitlement is unavailable. A
-/// future or absent reset keeps the normal output.
+/// the percent. In session mode, `quota_over` additionally suppresses the
+/// session value when the account's weekly entitlement is unavailable and
+/// crosses the bar. A future or absent reset keeps the normal output unless
+/// the provider reports rate limiting or the window is already full.
 ///
 /// `no_data_yet` (from [`provider_cell`]) blanks the percent field (4
 /// spaces, no `%`) and the whole status span (11 spaces) —
@@ -606,7 +629,7 @@ fn window_spans(
     show_countdown: bool,
     stale: bool,
     no_data_yet: bool,
-    disabled: bool,
+    quota_over: bool,
 ) -> Vec<Span<'static>> {
     let pct = window.map(|w| w.used_percent).unwrap_or(0.0);
     let resets_at_ms = window
@@ -616,9 +639,9 @@ fn window_spans(
     let elapsed = elapsed_fraction(resets_at_ms, period_seconds, now_ms);
     let missing = !no_data_yet && window.is_none();
     let ended = !no_data_yet && resets_at_ms.is_some_and(|resets| resets <= now_ms);
-    let unavailable = disabled || missing || ended;
-    let status = if disabled {
-        Some("disabled")
+    let unavailable = quota_over || missing || ended;
+    let status = if quota_over {
+        Some("quota over")
     } else if missing {
         Some("n/a")
     } else if ended {
@@ -631,13 +654,15 @@ fn window_spans(
     } else {
         fill_count(pct)
     };
-    let color = if stale || disabled {
+    let color = if stale || quota_over {
         palette::TEXT_DIM
     } else {
         fill_color(pct, elapsed)
     };
-    let text_color = if stale || disabled {
+    let text_color = if stale {
         palette::TEXT_DIM
+    } else if quota_over {
+        RED
     } else {
         palette::TEXT_SECONDARY
     };
@@ -646,7 +671,11 @@ fn window_spans(
         format!("{label} "),
         Style::new().fg(text_color),
     )];
-    spans.extend(bar_spans(fill, color));
+    if quota_over {
+        spans.extend(quota_over_bar_spans());
+    } else {
+        spans.extend(bar_spans(fill, color));
+    }
     spans.push(Span::raw(" "));
     let percent_text = if no_data_yet || unavailable {
         " ".repeat(4)
