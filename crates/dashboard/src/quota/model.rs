@@ -136,12 +136,16 @@ pub enum RowState {
     /// expiry-margin check) — an agent action (the owning CLI refreshing
     /// its token) may still clear this. Not named "Expired": that name
     /// invites a future engineer to add a refresh path, which R5 forbids.
-    Paused { since: DateTime<Utc> },
+    Paused {
+        since: DateTime<Utc>,
+    },
     /// The credential is provably unrecoverable by any automated means
     /// (today: a static API key rejected by the server, 401 with no
     /// refresh path). No agent action clears this — the row is expected
     /// to sit here until a human replaces the credential by hand.
-    CredentialDead { since: DateTime<Utc> },
+    CredentialDead {
+        since: DateTime<Utc>,
+    },
     /// `discover()` found a credential-shaped row that never yielded a
     /// usable secret (empty value, unparseable JSON) — never reaches
     /// `Active`, distinct from `Paused` ("this had a working credential
@@ -152,7 +156,9 @@ pub enum RowState {
     /// EntitlementError`). Recovered by a real `fetch()` retry on its own
     /// recheck cadence, not by re-reading a local credential — the key
     /// never changes when the entitlement is granted.
-    EntitlementMissing { since: DateTime<Utc> },
+    EntitlementMissing {
+        since: DateTime<Utc>,
+    },
 }
 
 /// The provider-agnostic type the render layer consumes — `Vec<AccountQuota>`

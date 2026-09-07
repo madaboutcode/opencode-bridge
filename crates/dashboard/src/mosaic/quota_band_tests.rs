@@ -305,7 +305,8 @@ fn no_data_yet_blanks_percent_and_countdown_but_keeps_their_width() {
     let with_data = window_spans("5h", Some(&window), 0, true, false, false, false);
     let without_data = window_spans("5h", Some(&window), 0, true, false, true, false);
 
-    let width_of = |spans: &[Span]| -> usize { spans.iter().map(|s| s.content.chars().count()).sum() };
+    let width_of =
+        |spans: &[Span]| -> usize { spans.iter().map(|s| s.content.chars().count()).sum() };
     assert_eq!(
         width_of(&with_data),
         width_of(&without_data),
@@ -436,10 +437,7 @@ fn multi_account_names_do_not_depend_on_sibling_order_or_labels() {
     let c = account_with_label("codex", "c", "smallco", 0.0, 0.0, 0);
     let mut total_counts = HashMap::new();
     total_counts.insert("codex", 3);
-    assert_eq!(
-        display_name(&a, &total_counts, NAME_WIDTH),
-        "codex/biztier"
-    );
+    assert_eq!(display_name(&a, &total_counts, NAME_WIDTH), "codex/biztier");
     assert_eq!(display_name(&b, &total_counts, NAME_WIDTH), "codex/b");
     assert_eq!(display_name(&c, &total_counts, NAME_WIDTH), "codex/smallco");
 }
@@ -467,7 +465,10 @@ fn a_qualified_label_longer_than_name_width_keeps_the_provider_prefix() {
     total_counts.insert("codex", 2);
     let shown = display_name(&codex_a, &total_counts, NAME_WIDTH);
     assert_eq!(shown.chars().count(), NAME_WIDTH - 1);
-    assert!(shown.starts_with("codex/"), "provider prefix must remain: {shown}");
+    assert!(
+        shown.starts_with("codex/"),
+        "provider prefix must remain: {shown}"
+    );
     assert!(
         shown.ends_with('\u{2026}'),
         "must end in an ellipsis: {shown}"
@@ -604,7 +605,10 @@ fn session_mode_shows_5h_label_and_weekly_mode_shows_wk() {
 fn available_selected_window_keeps_percent_and_countdown() {
     let accounts = vec![account("claude", "claude", 42.0, 27.0, 0)];
     let text = render_band(150, &accounts, WindowMode::Weekly);
-    assert!(text.contains("27%"), "available window must show its percent: {text}");
+    assert!(
+        text.contains("27%"),
+        "available window must show its percent: {text}"
+    );
     assert!(
         text.contains("1d11h"),
         "available window must show its countdown: {text}"
@@ -623,8 +627,14 @@ fn selected_window_without_reset_keeps_percent_and_normal_dash_status() {
     };
     let spans = window_spans("5h", Some(&window), 0, true, false, false, false);
     let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
-    assert!(text.contains("42%"), "a window without a reset keeps its percent: {text}");
-    assert!(text.contains('\u{2014}'), "a window without a reset keeps its dash status: {text}");
+    assert!(
+        text.contains("42%"),
+        "a window without a reset keeps its percent: {text}"
+    );
+    assert!(
+        text.contains('\u{2014}'),
+        "a window without a reset keeps its dash status: {text}"
+    );
     assert!(!text.contains("n/a"));
     assert!(!text.contains("ended"));
 }
@@ -640,7 +650,10 @@ fn missing_selected_window_after_success_shows_empty_bar_and_na() {
         row.contains(&"\u{2500}".repeat(BAR_CELLS)),
         "missing window must show an empty bar: {text}"
     );
-    assert!(!row.contains("88%"), "missing window must not show a percent: {text}");
+    assert!(
+        !row.contains("88%"),
+        "missing window must not show a percent: {text}"
+    );
 }
 
 #[test]
@@ -652,12 +665,18 @@ fn ended_selected_window_shows_empty_bar_and_ended() {
         .resets_at = Some(dt(0));
     let text = render_band(150, &[aq], WindowMode::Weekly);
     let row = text.lines().nth(1).expect("account row");
-    assert!(row.contains("ended"), "ended window must show ended: {text}");
+    assert!(
+        row.contains("ended"),
+        "ended window must show ended: {text}"
+    );
     assert!(
         row.contains(&"\u{2500}".repeat(BAR_CELLS)),
         "ended window must show an empty bar: {text}"
     );
-    assert!(!row.contains("88%"), "ended window must not show a percent: {text}");
+    assert!(
+        !row.contains("88%"),
+        "ended window must not show a percent: {text}"
+    );
 }
 
 #[test]
@@ -669,8 +688,14 @@ fn ended_weekly_window_blocks_the_session_view_visually() {
         .resets_at = Some(dt(0));
     let text = render_band(150, &[aq], WindowMode::Session);
     let row = text.lines().nth(1).expect("account row");
-    assert!(row.contains("quota over"), "session view must say quota over: {text}");
-    assert!(row.contains('\u{2715}'), "quota-over session view must show a cross: {text}");
+    assert!(
+        row.contains("quota over"),
+        "session view must say quota over: {text}"
+    );
+    assert!(
+        row.contains('\u{2715}'),
+        "quota-over session view must show a cross: {text}"
+    );
     assert!(
         row.contains(&format!(
             "{}\u{2715}{}",
@@ -679,7 +704,10 @@ fn ended_weekly_window_blocks_the_session_view_visually() {
         )),
         "quota-over session view must show a crossed-out track: {text}"
     );
-    assert!(!row.contains("42%"), "quota-over session view must hide its percent: {text}");
+    assert!(
+        !row.contains("42%"),
+        "quota-over session view must hide its percent: {text}"
+    );
 }
 
 #[test]
@@ -688,21 +716,39 @@ fn missing_weekly_window_also_blocks_the_session_view() {
     aq.windows.remove(&WindowKind::Weekly);
     let text = render_band(150, &[aq], WindowMode::Session);
     let row = text.lines().nth(1).expect("account row");
-    assert!(row.contains("quota over"), "session view must say quota over: {text}");
-    assert!(!row.contains("42%"), "quota-over session view must hide its percent: {text}");
+    assert!(
+        row.contains("quota over"),
+        "session view must say quota over: {text}"
+    );
+    assert!(
+        !row.contains("42%"),
+        "quota-over session view must hide its percent: {text}"
+    );
 }
 
 #[test]
 fn rate_limited_weekly_window_blocks_even_with_a_future_reset() {
     let mut aq = account("opencode-go", "opencode-go", 42.0, 100.0, 0);
-    let weekly = aq.windows.get_mut(&WindowKind::Weekly).expect("weekly window");
+    let weekly = aq
+        .windows
+        .get_mut(&WindowKind::Weekly)
+        .expect("weekly window");
     weekly.status = QuotaWindowStatus::RateLimited;
     weekly.resets_at = Some(dt(3_600_000));
     let text = render_band(150, &[aq], WindowMode::Session);
     let row = text.lines().nth(1).expect("account row");
-    assert!(row.contains("quota over"), "rate-limited session view must say quota over: {text}");
-    assert!(row.contains('\u{2715}'), "rate-limited session view must show a cross: {text}");
-    assert!(!row.contains("42%"), "quota-over session view must hide its percent: {text}");
+    assert!(
+        row.contains("quota over"),
+        "rate-limited session view must say quota over: {text}"
+    );
+    assert!(
+        row.contains('\u{2715}'),
+        "rate-limited session view must show a cross: {text}"
+    );
+    assert!(
+        !row.contains("42%"),
+        "quota-over session view must hide its percent: {text}"
+    );
 }
 
 #[test]
@@ -725,8 +771,14 @@ fn available_weekly_window_leaves_the_session_view_unchanged() {
     let aq = account("opencode-go", "opencode-go", 42.0, 88.0, 0);
     let text = render_band(150, &[aq], WindowMode::Session);
     let row = text.lines().nth(1).expect("account row");
-    assert!(row.contains("42%"), "available session view must keep its percent: {text}");
-    assert!(!row.contains("quota over"), "available session view must not say quota over: {text}");
+    assert!(
+        row.contains("42%"),
+        "available session view must keep its percent: {text}"
+    );
+    assert!(
+        !row.contains("quota over"),
+        "available session view must not say quota over: {text}"
+    );
 }
 
 #[test]
@@ -745,7 +797,10 @@ fn no_data_yet_keeps_blank_status_before_missing_or_ended_cues() {
 
     let text = render_band(150, &[missing, ended.clone()], WindowMode::Weekly);
     assert!(!text.contains("n/a"), "NoDataYet must suppress n/a: {text}");
-    assert!(!text.contains("ended"), "NoDataYet must suppress ended: {text}");
+    assert!(
+        !text.contains("ended"),
+        "NoDataYet must suppress ended: {text}"
+    );
     assert!(
         !text.contains('\u{b7}'),
         "NoDataYet must keep the status blank: {text}"
@@ -767,9 +822,18 @@ fn paused_account_keeps_its_glyph_with_window_local_status() {
         .expect("weekly window")
         .resets_at = Some(dt(-1));
     let text = render_band(150, &[aq], WindowMode::Weekly);
-    assert!(text.contains('\u{2016}'), "paused glyph must remain visible: {text}");
-    assert!(text.contains("ended"), "window status must remain visible: {text}");
-    assert!(!text.contains("88%"), "ended window must not show a percent: {text}");
+    assert!(
+        text.contains('\u{2016}'),
+        "paused glyph must remain visible: {text}"
+    );
+    assert!(
+        text.contains("ended"),
+        "window status must remain visible: {text}"
+    );
+    assert!(
+        !text.contains("88%"),
+        "ended window must not show a percent: {text}"
+    );
 }
 
 #[test]
@@ -1005,7 +1069,11 @@ fn each_non_active_state_renders_its_own_distinct_glyph_in_the_band() {
     let mut entitlement = account("codex", "b", 10.0, 10.0, 0);
     entitlement.state = RowState::EntitlementMissing { since: now };
 
-    let text = render_band(150, &[paused, dead, unusable, entitlement], WindowMode::Session);
+    let text = render_band(
+        150,
+        &[paused, dead, unusable, entitlement],
+        WindowMode::Session,
+    );
     for glyph in ['\u{2016}', '\u{2715}', '\u{2205}', '$'] {
         assert!(
             text.contains(glyph),
@@ -1080,7 +1148,11 @@ fn stale_dimming_applies_on_top_of_a_non_active_state_glyph() {
         .unwrap();
         let buf = term.backend().buffer().clone();
         (0..h)
-            .map(|y| (0..150).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>())
+            .map(|y| {
+                (0..150)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };

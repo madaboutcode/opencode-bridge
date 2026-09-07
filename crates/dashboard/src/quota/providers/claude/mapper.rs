@@ -183,7 +183,10 @@ mod tests {
 
         let sonnet_key = WindowKind::Other(WindowKey::Named(Cow::Borrowed("sonnet")));
         assert_eq!(snapshot.windows[&sonnet_key].used_percent, 25.0);
-        assert_eq!(snapshot.windows[&sonnet_key].period_seconds, SEVEN_DAY_SECONDS);
+        assert_eq!(
+            snapshot.windows[&sonnet_key].period_seconds,
+            SEVEN_DAY_SECONDS
+        );
 
         let fable_key = WindowKind::Other(WindowKey::Named(Cow::Borrowed("fable")));
         assert_eq!(snapshot.windows[&fable_key].used_percent, 33.0);
@@ -208,9 +211,11 @@ mod tests {
         assert_eq!(snapshot.windows.len(), 2);
         assert!(snapshot.windows.contains_key(&WindowKind::Session));
         assert!(snapshot.windows.contains_key(&WindowKind::Weekly));
-        assert!(!snapshot.windows.contains_key(&WindowKind::Other(
-            WindowKey::Named(Cow::Borrowed("sonnet"))
-        )));
+        assert!(!snapshot
+            .windows
+            .contains_key(&WindowKind::Other(WindowKey::Named(Cow::Borrowed(
+                "sonnet"
+            )))));
     }
 
     /// Invalid JSON surfaces as `ParseError::InvalidJson`, never

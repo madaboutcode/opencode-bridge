@@ -118,7 +118,9 @@ fn resolve_data_directory(environment: impl Fn(&str) -> Option<String>) -> PathB
 }
 
 fn home_directory() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 fn expand_home(value: &str, home: &Path) -> PathBuf {
@@ -150,7 +152,9 @@ pub(crate) fn discover(data_dir: &Path) -> Result<Vec<OpenCodeCredentialRow>, Di
     }
     merge_prefer_db(
         &mut by_kind,
-        file_account.into_iter().map(|account| (KIND_OPENCODE_GO, vec![account])),
+        file_account
+            .into_iter()
+            .map(|account| (KIND_OPENCODE_GO, vec![account])),
     );
 
     let mut rows = Vec::new();
@@ -267,9 +271,9 @@ fn ensure_credential_schema(connection: &Connection) -> Result<(), DiscoverError
         )
         .map_err(sqlite_unreadable)?;
     if !exists {
-        return Err(DiscoverError::SchemaMismatch(SchemaMismatchReason::MissingField(
-            "credential",
-        )));
+        return Err(DiscoverError::SchemaMismatch(
+            SchemaMismatchReason::MissingField("credential"),
+        ));
     }
 
     let mut statement = connection
@@ -284,9 +288,9 @@ fn ensure_credential_schema(connection: &Connection) -> Result<(), DiscoverError
     }
     for required in REQUIRED_CREDENTIAL_COLUMNS {
         if !columns.contains(required) {
-            return Err(DiscoverError::SchemaMismatch(SchemaMismatchReason::MissingField(
-                required,
-            )));
+            return Err(DiscoverError::SchemaMismatch(
+                SchemaMismatchReason::MissingField(required),
+            ));
         }
     }
     Ok(())
@@ -394,7 +398,11 @@ fn read_auth_json_go_account(data_dir: &Path) -> Result<Option<DiscoveredAccount
     let Some(key_value) = value.pointer("/opencode-go/key") else {
         return Ok(None);
     };
-    let Some(key) = key_value.as_str().map(str::trim).filter(|key| !key.is_empty()) else {
+    let Some(key) = key_value
+        .as_str()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    else {
         return Ok(Some(unusable_go_account(UnusableReason::EmptyValue)));
     };
 
@@ -405,7 +413,10 @@ fn read_auth_json_go_account(data_dir: &Path) -> Result<Option<DiscoveredAccount
         // in practice since it's always alone, but doesn't need to know
         // that.
         label: None,
-        credential: CredentialState::Usable(Credential::new(BearerToken::new(key.to_owned()), None)),
+        credential: CredentialState::Usable(Credential::new(
+            BearerToken::new(key.to_owned()),
+            None,
+        )),
     }))
 }
 
@@ -419,7 +430,9 @@ fn unusable_go_account(reason: UnusableReason) -> DiscoveredAccount {
 
 fn row_text(row: &Row<'_>, index: usize) -> Option<String> {
     match row.get_ref(index).ok()? {
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            std::str::from_utf8(bytes).ok().map(str::to_owned)
+        }
         _ => None,
     }
 }
@@ -793,7 +806,10 @@ mod tests {
             &credential_value("account-1", "sk-token", 0),
         );
         drop(connection);
-        write_auth_json(dir.path(), r#"{"opencode-go":{"type":"api","key":"go-key"}}"#);
+        write_auth_json(
+            dir.path(),
+            r#"{"opencode-go":{"type":"api","key":"go-key"}}"#,
+        );
 
         let rows = discover(dir.path()).unwrap();
         assert_eq!(rows.len(), 2);
@@ -827,7 +843,10 @@ mod tests {
         let openai_rows: Vec<_> = rows.iter().filter(|row| row.kind == KIND_OPENAI).collect();
         assert_eq!(openai_rows.len(), 2);
         for row in openai_rows {
-            assert_eq!(row.account.label.as_deref(), Some(row.account.account_key.as_str()));
+            assert_eq!(
+                row.account.label.as_deref(),
+                Some(row.account.account_key.as_str())
+            );
         }
     }
 }

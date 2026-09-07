@@ -101,7 +101,11 @@ impl Provider for CodexProvider {
         fetch_from(&self.http, USAGE_URL, account).await
     }
 
-    fn parse(&self, response: &RawResponse, now: DateTime<Utc>) -> Result<QuotaSnapshot, ParseError> {
+    fn parse(
+        &self,
+        response: &RawResponse,
+        now: DateTime<Utc>,
+    ) -> Result<QuotaSnapshot, ParseError> {
         mapper::parse(response, now)
     }
 }
@@ -130,7 +134,11 @@ impl Provider for TestProvider {
         fetch_from(&self.inner.http, &self.usage_url, account).await
     }
 
-    fn parse(&self, response: &RawResponse, now: DateTime<Utc>) -> Result<QuotaSnapshot, ParseError> {
+    fn parse(
+        &self,
+        response: &RawResponse,
+        now: DateTime<Utc>,
+    ) -> Result<QuotaSnapshot, ParseError> {
         self.inner.parse(response, now)
     }
 }
@@ -229,7 +237,10 @@ mod tests {
     /// Variant that also hands back the raw request bytes, for the one
     /// test that needs to inspect a header — `serve_once` above discards
     /// the request rather than blocking on a channel no one drains.
-    fn serve_once_capturing(status_line: &str, body: &str) -> (String, std::sync::mpsc::Receiver<String>) {
+    fn serve_once_capturing(
+        status_line: &str,
+        body: &str,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let status_line = status_line.to_string();
@@ -251,7 +262,8 @@ mod tests {
     }
 
     fn test_provider(usage_url: String) -> TestProvider {
-        CodexProvider::with_data_dir_for_test(std::env::temp_dir()).with_usage_url_for_test(usage_url)
+        CodexProvider::with_data_dir_for_test(std::env::temp_dir())
+            .with_usage_url_for_test(usage_url)
     }
 
     // --- fetch() ---
@@ -261,9 +273,14 @@ mod tests {
         let (base, request) = serve_once_capturing("HTTP/1.1 200 OK", r#"{}"#);
         let provider = test_provider(base);
 
-        provider.fetch(&usable_account("account-123")).await.unwrap();
+        provider
+            .fetch(&usable_account("account-123"))
+            .await
+            .unwrap();
 
-        let request = request.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        let request = request
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
         assert!(
             request
                 .to_ascii_lowercase()
@@ -277,7 +294,10 @@ mod tests {
         let base = serve_once("HTTP/1.1 401 Unauthorized", "");
         let provider = test_provider(base);
 
-        let error = provider.fetch(&usable_account("account-1")).await.unwrap_err();
+        let error = provider
+            .fetch(&usable_account("account-1"))
+            .await
+            .unwrap_err();
         assert!(matches!(error, FetchError::TokenExpired));
     }
 
@@ -286,7 +306,10 @@ mod tests {
         let base = serve_once("HTTP/1.1 403 Forbidden", "");
         let provider = test_provider(base);
 
-        let error = provider.fetch(&usable_account("account-1")).await.unwrap_err();
+        let error = provider
+            .fetch(&usable_account("account-1"))
+            .await
+            .unwrap_err();
         assert!(matches!(error, FetchError::TokenExpired));
     }
 
@@ -295,7 +318,10 @@ mod tests {
         let base = serve_once("HTTP/1.1 429 Too Many Requests", "");
         let provider = test_provider(base);
 
-        let error = provider.fetch(&usable_account("account-1")).await.unwrap_err();
+        let error = provider
+            .fetch(&usable_account("account-1"))
+            .await
+            .unwrap_err();
         assert!(matches!(error, FetchError::RateLimited));
     }
 
@@ -342,7 +368,13 @@ mod tests {
         connection
     }
 
-    fn insert_openai_row(connection: &Connection, id: &str, account_id: &str, access: &str, expires_ms: i64) {
+    fn insert_openai_row(
+        connection: &Connection,
+        id: &str,
+        account_id: &str,
+        access: &str,
+        expires_ms: i64,
+    ) {
         let value = serde_json::json!({
             "type": "oauth",
             "methodID": "oauth",
@@ -363,7 +395,13 @@ mod tests {
     fn discover_returns_only_openai_kind_accounts_keyed_by_account_id() {
         let dir = tempfile::tempdir().unwrap();
         let connection = create_fixture_db(&dir.path().join("opencode.db"));
-        insert_openai_row(&connection, "cred-1", "littleluck", "sk-access", 4_102_444_800_000);
+        insert_openai_row(
+            &connection,
+            "cred-1",
+            "littleluck",
+            "sk-access",
+            4_102_444_800_000,
+        );
         drop(connection);
 
         let provider = CodexProvider::with_data_dir_for_test(dir.path().to_path_buf());
@@ -398,7 +436,13 @@ mod tests {
         let connection = create_fixture_db(&dir.path().join("opencode.db"));
         let now = Utc::now();
         let expires_at_ms = (now + chrono::Duration::minutes(1)).timestamp_millis();
-        insert_openai_row(&connection, "cred-1", "littleluck", "sk-access", expires_at_ms);
+        insert_openai_row(
+            &connection,
+            "cred-1",
+            "littleluck",
+            "sk-access",
+            expires_at_ms,
+        );
         drop(connection);
 
         let provider = CodexProvider::with_data_dir_for_test(dir.path().to_path_buf());
@@ -427,7 +471,13 @@ mod tests {
         let connection = create_fixture_db(&dir.path().join("opencode.db"));
         let now = Utc::now();
         let expires_at_ms = (now + chrono::Duration::hours(1)).timestamp_millis();
-        insert_openai_row(&connection, "cred-1", "littleluck", "sk-access", expires_at_ms);
+        insert_openai_row(
+            &connection,
+            "cred-1",
+            "littleluck",
+            "sk-access",
+            expires_at_ms,
+        );
         drop(connection);
 
         let provider = CodexProvider::with_data_dir_for_test(dir.path().to_path_buf());

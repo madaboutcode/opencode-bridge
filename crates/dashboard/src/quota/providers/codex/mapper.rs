@@ -65,7 +65,10 @@ impl Slot {
 /// missing slot, or a slot with no readable `used_percent` simply yields
 /// no entry for that slot, never an `Err`. The only hard failures are the
 /// response not being valid JSON, or its root not being a JSON object.
-pub(super) fn parse(response: &RawResponse, now: DateTime<Utc>) -> Result<QuotaSnapshot, ParseError> {
+pub(super) fn parse(
+    response: &RawResponse,
+    now: DateTime<Utc>,
+) -> Result<QuotaSnapshot, ParseError> {
     let value: Value = serde_json::from_str(&response.body)?;
     let object = value
         .as_object()
@@ -77,7 +80,9 @@ pub(super) fn parse(response: &RawResponse, now: DateTime<Utc>) -> Result<QuotaS
     if let Some((kind, window)) = classify_slot(rate_limit, "primary_window", Slot::Primary, now) {
         windows.insert(kind, window);
     }
-    if let Some((kind, window)) = classify_slot(rate_limit, "secondary_window", Slot::Secondary, now) {
+    if let Some((kind, window)) =
+        classify_slot(rate_limit, "secondary_window", Slot::Secondary, now)
+    {
         windows.insert(kind, window);
     }
 

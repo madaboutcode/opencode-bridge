@@ -162,7 +162,13 @@ fn name_field_width(col_width: u16, show_countdown: bool) -> usize {
 /// [`WindowMode`]. In `Weekly` mode the band's otherwise-blank gutter row
 /// (row 0) also gets a short marker (design §6, R10.1's redundant signal) —
 /// see [`draw_mode_marker`].
-pub fn draw(f: &mut Frame, rect: Rect, accounts: &[AccountQuota], now: Timestamp, mode: WindowMode) {
+pub fn draw(
+    f: &mut Frame,
+    rect: Rect,
+    accounts: &[AccountQuota],
+    now: Timestamp,
+    mode: WindowMode,
+) {
     if rect.width == 0 || rect.height == 0 || accounts.is_empty() {
         return;
     }
@@ -527,11 +533,7 @@ const STATUS_WIDTH: usize = 10;
 /// account cannot use its otherwise-valid session window either. NoDataYet is
 /// deliberately excluded: before the first successful fetch, the renderer
 /// must not claim either availability or disablement.
-fn weekly_window_unavailable(
-    window: Option<&QuotaWindow>,
-    now_ms: i64,
-    no_data_yet: bool,
-) -> bool {
+fn weekly_window_unavailable(window: Option<&QuotaWindow>, now_ms: i64, no_data_yet: bool) -> bool {
     !no_data_yet
         && (window.is_none()
             || window.is_some_and(|weekly| {
@@ -695,10 +697,7 @@ fn window_spans(
         } else {
             spans.push(Span::styled(" \u{b7} ", Style::new().fg(palette::TEXT_DIM)));
             spans.push(Span::styled(
-                format!(
-                    "{:<STATUS_WIDTH$}",
-                    format_countdown(resets_at_ms, now_ms)
-                ),
+                format!("{:<STATUS_WIDTH$}", format_countdown(resets_at_ms, now_ms)),
                 Style::new().fg(text_color),
             ));
         }

@@ -217,7 +217,10 @@ mod tests {
         assert_eq!(accounts[0].account_key, "default");
         assert_eq!(accounts[0].label, None);
         let CredentialState::Usable(credential) = &accounts[0].credential else {
-            panic!("expected a usable credential, got {:?}", accounts[0].credential);
+            panic!(
+                "expected a usable credential, got {:?}",
+                accounts[0].credential
+            );
         };
         assert_eq!(credential.token().expose_secret(), "sk-ant-real-token");
     }
@@ -289,7 +292,10 @@ mod tests {
         let accounts = discover(dir.path(), false).unwrap();
 
         let CredentialState::Usable(credential) = &accounts[0].credential else {
-            panic!("expected a usable credential, got {:?}", accounts[0].credential);
+            panic!(
+                "expected a usable credential, got {:?}",
+                accounts[0].credential
+            );
         };
         let expires_at = credential
             .expires_at()
@@ -319,7 +325,10 @@ mod tests {
         let accounts = discover(dir.path(), false).unwrap();
 
         let CredentialState::Usable(credential) = &accounts[0].credential else {
-            panic!("expected a usable credential, got {:?}", accounts[0].credential);
+            panic!(
+                "expected a usable credential, got {:?}",
+                accounts[0].credential
+            );
         };
         let expires_at = credential
             .expires_at()
@@ -339,7 +348,10 @@ mod tests {
         let accounts = discover(dir.path(), false).unwrap();
 
         let CredentialState::Usable(credential) = &accounts[0].credential else {
-            panic!("expected a usable credential, got {:?}", accounts[0].credential);
+            panic!(
+                "expected a usable credential, got {:?}",
+                accounts[0].credential
+            );
         };
         assert_eq!(credential.expires_at(), None);
     }

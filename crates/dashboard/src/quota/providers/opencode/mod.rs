@@ -86,7 +86,11 @@ impl Provider for OpenCodeGoProvider {
         fetch_from(&self.http, USAGE_URL, account).await
     }
 
-    fn parse(&self, response: &RawResponse, _now: DateTime<Utc>) -> Result<QuotaSnapshot, ParseError> {
+    fn parse(
+        &self,
+        response: &RawResponse,
+        _now: DateTime<Utc>,
+    ) -> Result<QuotaSnapshot, ParseError> {
         mapper::parse(response)
     }
 }
@@ -117,7 +121,11 @@ impl Provider for TestProvider {
         fetch_from(&self.inner.http, &self.usage_url, account).await
     }
 
-    fn parse(&self, response: &RawResponse, now: DateTime<Utc>) -> Result<QuotaSnapshot, ParseError> {
+    fn parse(
+        &self,
+        response: &RawResponse,
+        now: DateTime<Utc>,
+    ) -> Result<QuotaSnapshot, ParseError> {
         self.inner.parse(response, now)
     }
 }

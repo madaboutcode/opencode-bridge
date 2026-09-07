@@ -578,9 +578,11 @@ mod tests {
         let secret = "FAKE_SECRET_TOKEN_XYZ";
         std::fs::write(&path, secret).expect("write fixture file");
 
-        let conn =
-            rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .expect("open succeeds; SQLite validates the format lazily, on first page read");
+        let conn = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open succeeds; SQLite validates the format lazily, on first page read");
         // `SELECT 1` is a pure constant and doesn't touch any page, so it
         // doesn't trigger the format check either (confirmed by running
         // it here first — it returns `Ok`). Querying `sqlite_master`
