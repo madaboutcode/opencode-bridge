@@ -2,7 +2,7 @@
 
 Source: three live captures against the running paired server (`127.0.0.1:49374`,
 auth from `~/.config/opencode/service.json` + `opencode2 pair`), taken while
-working the dashboard requirements doc. Not documentation review — every shape
+working the agentgrid requirements doc. Not documentation review — every shape
 below came from `curl -u opencode:<pw> http://127.0.0.1:49374/api/event`,
 scoped to a real session ID and read back from the saved output. Files:
 `/tmp/oc_event_sample.txt` (45s, ambient traffic from an unrelated live
@@ -106,7 +106,7 @@ Also seen with `timeout` in `input` on another session (`{"command","timeout","w
 The delegated child runs as a fully separate session (own `sessionID`,
 confirmed elsewhere never merged into the parent's message list). The
 parent's tool-call result embeds the child's answer wrapped in a
-`<subagent sessionID=... state=...>` tag — this is how a dashboard would
+`<subagent sessionID=... state=...>` tag — this is how agentgrid would
 render "delegated to subagent, got back: pong" without following the child
 session itself.
 
@@ -150,7 +150,7 @@ Confirmed on two bridge-launched test sessions (`GET /api/session/{id}`):
   literal string passed in, formatted as `"cc-bridge:17060:<slugified-title>"`
   — e.g. `"cc-bridge:17060:spike-exercise-all-tools-for-sse-event-c"`. The
   session-shape spike's example (`"Reviewing opencode..."`) was model-generated,
-  from a session NOT started with an explicit title. A dashboard reading
+  from a session NOT started with an explicit title. Agentgrid reading
   `title` verbatim will show these bridge-formatted strings for
   bridge-launched sessions and natural-language summaries for everything
   else — worth deciding whether to detect and reformat the `cc-bridge:` prefix.
@@ -171,7 +171,7 @@ opencode2 has no permission-gate or ask-question protocol event — a
 clarifying question is just ordinary text that happens to end the turn. The
 only way to tell "waiting because done" from "waiting because it needs a
 reply" is to read the final assistant text and apply a heuristic — see the
-dashboard requirements doc, R6.7.
+agentgrid requirements doc, R6.7.
 
 ## 6. `session.step.*` and `session.usage.updated` shapes
 

@@ -1,6 +1,6 @@
 # docs/specs — index
 
-Functional specs for the opencode dashboard TUI. Read `CLAUDE.md` in this
+Functional specs for the agentgrid TUI. Read `CLAUDE.md` in this
 directory first — it defines the format and the skill gate.
 
 ## Spec files

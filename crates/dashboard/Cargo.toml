@@ -6,6 +6,13 @@ rust-version = "1.75"
 description = "TUI dashboard watching opencode sessions across projects. Skeleton only — see docs/specs/dashboard/overview.md for the design later M3 tasks fill in."
 publish = false
 
+# Binary name is `agentgrid` (the agent grid: global ops view over agent
+# sessions). The package/lib name stays `dashboard` — code uses
+# `dashboard::...` paths throughout.
+[[bin]]
+name = "agentgrid"
+path = "src/main.rs"
+
 [dependencies]
 opencode-client = { path = "../opencode-client" }
 serde = { version = "1", features = ["derive"] }

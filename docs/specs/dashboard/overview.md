@@ -1,8 +1,8 @@
-# Dashboard — Overview
+# Agentgrid — Overview
 
 ## Purpose
 
-What the opencode dashboard is, its scope, and the conventions every sibling
+What agentgrid is, its scope, and the conventions every sibling
 spec in this tree builds on. Source: `tasks/2026-09-01-opencode-dashboard.requirements.md`.
 
 ## Contents
@@ -20,7 +20,7 @@ covers.
 
 ## File map
 
-This spec tree covers the dashboard in six files. Start here; follow the
+This spec tree covers agentgrid in six files. Start here; follow the
 pointers below for detail this file doesn't carry.
 
 | File | Covers |
@@ -34,45 +34,45 @@ pointers below for detail this file doesn't carry.
 
 ## Scope
 
-- **R1** — The dashboard is its own program, `dashboard`, separate from the
+- **R1** — Agentgrid is its own program, `agentgrid`, separate from the
   existing `opencode-mcp` binary. The two share one library for talking to
   the opencode server (authentication, plus the session-list, session-message,
   and event-stream calls) so that logic isn't duplicated between them.
 
   Scenario: Given the repo is built, when you look at its output binaries,
-  then both `dashboard` and the existing MCP binary exist independently, and
+  then both `agentgrid` and the existing MCP binary exist independently, and
   both link the same shared client library rather than each having its own
   copy of the server-talking code.
 
 - **R1.1** — The shared client library carries no TUI code and no MCP code.
-  Only the dashboard binary carries the TUI dependencies; only the MCP binary
+  Only agentgrid binary carries the TUI dependencies; only the MCP binary
   carries the MCP dependencies. This keeps each binary's dependency footprint
   to what it actually needs.
 
   Scenario: Given the shared client library's own dependency list, when you
   inspect it, then it contains neither a TUI toolkit nor an MCP toolkit —
-  those appear only in the dashboard's and the MCP binary's own dependency
+  those appear only in agentgrid's and the MCP binary's own dependency
   lists, respectively.
 
-- **R1.2** — The dashboard talks to the opencode server directly, using the
+- **R1.2** — Agentgrid talks to the opencode server directly, using the
   same local password file the server itself writes. It does not need the
   MCP process running to work. If session metadata happens to show the
-  session was started via MCP, the dashboard shows a small "via MCP" tag as
+  session was started via MCP, agentgrid shows a small "via MCP" tag as
   a bonus — but its absence changes nothing else about how a session is
   shown.
 
-  Scenario: Given the MCP process is stopped, when you start the dashboard,
+  Scenario: Given the MCP process is stopped, when you start agentgrid,
   then it still connects to the opencode server and shows live session data;
   no session shows a "via MCP" tag, since there's no MCP metadata to read.
 
-- **R1.3 (summary)** — The dashboard's core — everything that tracks session
+- **R1.3 (summary)** — Agentgrid's core — everything that tracks session
   state or decides what to render — does not talk to the opencode server's
   wire format directly. It sits behind a boundary called the `HarnessAdapter`:
-  each coding-agent tool the dashboard can watch ("harness") gets its own
+  each coding-agent tool agentgrid can watch ("harness") gets its own
   adapter, and only the adapter knows how that harness's wire protocol works.
   V1 ships the opencode adapter; a second, **opt-in** Claude hook adapter
   (`claude.md` R11-R17) is implemented on the same boundary with its Unix
-  listener wired into dashboard startup (T04); it remains opt-in and
+  listener wired into agentgrid startup (T04); it remains opt-in and
   experimental pending T05's authenticated evidence. The core is
   written so any harness can be added without changing how the core works.
   The full contract for this boundary — what an adapter must
@@ -81,48 +81,48 @@ pointers below for detail this file doesn't carry.
   establishes that the boundary exists.
 
   Scenario: Given a session snapshot arriving from the opencode adapter, when
-  the dashboard's core processes it, then the core reads only the shared
+  agentgrid's core processes it, then the core reads only the shared
   snapshot shape (title, status, current action, etc.) and never touches an
   opencode-specific field (like a raw SSE event or tool name) directly — see
   `client.md` for what that shared shape contains.
 
-  [REVIEW: T04 wires the Unix listener into dashboard startup; Claude
+  [REVIEW: T04 wires the Unix listener into agentgrid startup; Claude
   monitoring is still opt-in (active only after the user configures hooks,
   `claude.md` R11-R12), and T05 retains the final stale-session policy
   (`client.md` R1.7) and the authenticated Claude lifecycle evidence
   (`claude.md` R17).]
 
-- **R2** — The dashboard follows standard terminal-app engineering practice:
+- **R2** — Agentgrid follows standard terminal-app engineering practice:
   it takes over the full terminal screen while running and always restores
   the terminal (cursor, screen mode) on exit, even if it crashes; it reacts
   to terminal resize; and it responds to keyboard input within about 250ms
   without busy-waiting the CPU.
 
-  Scenario: Given the dashboard is running full-screen, when the process
+  Scenario: Given agentgrid is running full-screen, when the process
   exits normally, is killed, or panics, then the terminal is left in the
-  same state it was before the dashboard started (cursor visible, normal
+  same state it was before agentgrid started (cursor visible, normal
   screen buffer, normal input mode) — not stuck in raw/alternate-screen mode.
 
 ## Data & active window
 
-- **R3** — A session counts as "active" based on how long ago the dashboard
+- **R3** — A session counts as "active" based on how long ago agentgrid
   last received an update for it, not on any single harness's own notion of
   "last updated." A session is active if that time is within a configurable
   window, `W`.
 
   Scenario: Given a session's last update arrived 5 minutes ago and `W` is
-  10 minutes, when the dashboard evaluates that session, then it is
+  10 minutes, when agentgrid evaluates that session, then it is
   classified active.
 
 - **R3.1** — `W` defaults to 15 minutes and can be changed from the keyboard
-  while the dashboard is running (keys specified in `interactions.md` R8).
+  while agentgrid is running (keys specified in `interactions.md` R8).
   Raised from an earlier 10-minute default (2026-09-04): at real usage scale
   (`layout.md` R5.1) a project's region weight now depends on which sessions
   are inside `W`, not on lifetime history, so a slightly wider default window
   better matches how long a session realistically sits in `needs-you` before
   the user gets back to it.
 
-  Scenario: Given the dashboard has just started with no window change made,
+  Scenario: Given agentgrid has just started with no window change made,
   when you check the active window, then it reads 15 minutes; when you then
   press a window-control key, then the window changes accordingly.
 
@@ -132,7 +132,7 @@ pointers below for detail this file doesn't carry.
   instead (exact presentation is `layout.md`'s concern, R5.2/R5.6).
 
   Scenario: Given a project with one active session and one session last
-  updated 25 minutes ago (`W` = 10 minutes), when the dashboard renders that
+  updated 25 minutes ago (`W` = 10 minutes), when agentgrid renders that
   project, then the idle session is still visible somewhere in that
   project's display, not hidden.
 
@@ -151,7 +151,7 @@ pointers below for detail this file doesn't carry.
   subagents, R10, so this never needs to apply more than one level).
 
   Scenario: Given a top-level session last updated 88 minutes ago (`W` = 15
-  minutes) with one subagent last updated 3 minutes ago, when the dashboard
+  minutes) with one subagent last updated 3 minutes ago, when agentgrid
   evaluates that top-level session, then it is classified active — not
   idle — because its subagent's update counts as an update to it; the
   top-level session's own displayed age still reads 88 minutes, not 3.
@@ -162,12 +162,12 @@ pointers below for detail this file doesn't carry.
   projects at a time (around 8 sessions total). This is the scale every
   layout and interaction tradeoff in this spec tree is actually designed
   for — not the 10-50+ session case some earlier exploratory designs assumed.
-  The dashboard must not break badly at larger scale, but larger scale is a
+  Agentgrid must not break badly at larger scale, but larger scale is a
   secondary check, not the design target. Full layout consequences are in
   `layout.md` (R5.1, R5.6).
 
   Scenario: Given 4 projects open with 2 sessions each (8 sessions total),
-  when the dashboard lays out the screen, then this is the scale its design
+  when agentgrid lays out the screen, then this is the scale its design
   is validated against — not a stress case treated as secondary.
 
 ## Non-goals (V1)
@@ -179,7 +179,7 @@ pointers below for detail this file doesn't carry.
   making a stalled session's tile bigger than a running one) is a V2 idea,
   not built now.
 
-  Scenario: Given the dashboard running in V1, when you look for token/cost
+  Scenario: Given agentgrid running in V1, when you look for token/cost
   totals, a diff view, or any control that only works with a mouse, then
-  none of these exist — every dashboard action is reachable from the
+  none of these exist — every agentgrid action is reachable from the
   keyboard alone (see `interactions.md`).

@@ -1,4 +1,4 @@
-# Dashboard — Visuals
+# Agentgrid — Visuals
 
 ## Purpose
 
@@ -33,9 +33,9 @@ action is `client.md`'s domain (R6.5).
 
 ## Look and chrome
 
-- **R6** — The dashboard is styled as a dark-themed TUI: the Tokyo Night
+- **R6** — Agentgrid is styled as a dark-themed TUI: the Tokyo Night
   color palette, set assuming a monospace terminal font (JetBrains Mono is
-  the reference font used when picking colors/spacing, though the dashboard
+  the reference font used when picking colors/spacing, though agentgrid
   cannot force which font the user's terminal actually renders with).
   Projects and sessions are shown as nested, padded, rounded-corner boxes —
   not flush/flat tiles packed edge to edge. The attention model is 3 states,
@@ -50,7 +50,7 @@ action is `client.md`'s domain (R6.5).
   the border-per-project clause is void; see R5.11 for the current rule and
   R6.2 below for what (if anything) uses a border at all.
 
-  Scenario: Given the dashboard is rendered in a terminal with 24-bit color
+  Scenario: Given agentgrid is rendered in a terminal with 24-bit color
   support, when you look at its projects and sessions, then they render as
   padded, rounded-corner nested boxes in the Tokyo Night palette — not flat
   tiles butted against each other, and no card carries a full border in its
@@ -164,10 +164,10 @@ action is `client.md`'s domain (R6.5).
     one `running`/`needs-you` session, or collapsed into an overflow chip.
 
   Scenario: Given a session's turn just ended and its final assistant
-  message ends in "?", when the dashboard evaluates its state, then it
+  message ends in "?", when agentgrid evaluates its state, then it
   shows `needs-you` with the question badge and sorts it ahead of every
   other non-question session; given instead a session whose turn ended 14
-  minutes ago with no question match, when the dashboard evaluates it, then
+  minutes ago with no question match, when agentgrid evaluates it, then
   it shows `needs-you · 14m` with no badge, ordered by that elapsed time
   among other plain `needs-you` sessions.
 
@@ -222,14 +222,14 @@ action is `client.md`'s domain (R6.5).
 
   **Claim order is pinned, not incidental.** When more than one project (or
   more than one session within a project) is discovered at the same time —
-  most commonly at dashboard startup, when an adapter's initial reconcile
+  most commonly at agentgrid startup, when an adapter's initial reconcile
   can report many live entities in one batch — claims are resolved in
   ascending order of when each entity was actually *created* (a project's
   position is its earliest live session's creation time; a session's
   position is its own creation time), never the order they happened to
   arrive over the wire (REST pagination order, SSE delivery order, etc.).
   Without this, the same live set of sessions could produce different names
-  across two dashboard restarts depending on transport-level arrival order —
+  across two agentgrid restarts depending on transport-level arrival order —
   that's observable, restart-visible behavior, not an implementation detail,
   so it has to be pinned here rather than left to whichever order M3's
   adapter happens to deliver things in.
@@ -250,7 +250,7 @@ action is `client.md`'s domain (R6.5).
   categories;
   (b) no single word is duplicated across two different category files.
   Both are the responsibility of whoever curates the wordlists and category
-  count, not something the running dashboard verifies — see "Capacity edge
+  count, not something the running agentgrid verifies — see "Capacity edge
   case" below for what happens if either is violated.
 
   **Reversal of the 2026-09-01 decision.** This scheme replaces an earlier

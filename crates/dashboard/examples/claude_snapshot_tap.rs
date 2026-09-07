@@ -14,7 +14,7 @@
 //!     cargo run -p dashboard --example claude_snapshot_tap
 //!
 //! Then point a *scratch* Claude settings file's command hook at
-//! `dashboard claude-hook` with the same `DASHBOARD_CLAUDE_SOCKET` and run
+//! `agentgrid claude-hook` with the same `DASHBOARD_CLAUDE_SOCKET` and run
 //! `claude --settings <scratch-path>` — never the real `.claude/settings.json`.
 //!
 //! Do not point this at a real dashboard's own socket path while that

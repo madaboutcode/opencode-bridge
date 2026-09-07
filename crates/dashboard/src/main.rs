@@ -1,4 +1,4 @@
-//! `dashboard`'s binary entry point (T12 — replaces T08's placeholder).
+//! `agentgrid`'s binary entry point (T12 — replaces T08's placeholder).
 //! Pairs with the local opencode2 server the same way the existing MCP
 //! bridge does (`opencode_client::pair`, paired via the local password
 //! file, no MCP process required — `overview.md` R1.2), starts the
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("dashboard: failed to start async runtime: {e}");
+            eprintln!("agentgrid: failed to start async runtime: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -58,7 +58,7 @@ fn main() -> ExitCode {
     let client = match rt.block_on(connect()) {
         Ok(client) => client,
         Err(e) => {
-            eprintln!("dashboard: {e}");
+            eprintln!("agentgrid: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -73,7 +73,7 @@ fn main() -> ExitCode {
     let mut claude_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     if let Err(error) = start_claude_listener(&rt, tx.clone(), &mut claude_handles) {
         eprintln!(
-            "dashboard: claude listener unavailable ({})",
+            "agentgrid: claude listener unavailable ({})",
             error.as_str()
         );
     }
@@ -113,7 +113,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("dashboard: {e}");
+            eprintln!("agentgrid: {e}");
             ExitCode::FAILURE
         }
     }

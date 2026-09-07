@@ -1,9 +1,9 @@
-# Dashboard — Interactions
+# Agentgrid — Interactions
 
 ## Purpose
 
 Keyboard navigation, zoom, and the active-window controls — everything the
-user does with their hands once the dashboard is running. Source:
+user does with their hands once agentgrid is running. Source:
 `tasks/2026-09-01-opencode-dashboard.requirements.md`, section 5
 ("Interactions"), R7-R8.1.
 
@@ -29,7 +29,7 @@ only specifies the keys and the footer text.
 
 ## At-a-glance view and navigation
 
-- **R7** — Without opening anything, the dashboard's main screen shows every
+- **R7** — Without opening anything, agentgrid's main screen shows every
   active session across every project at once, grouped by project, each
   showing its attention state at a glance.
 
@@ -40,8 +40,8 @@ only specifies the keys and the footer text.
   "needs-reply"), and `idle`. This file uses R6.7's three-state vocabulary;
   "waiting"/"needs-reply" from the original text are not a fourth state.
 
-  Scenario: Given sessions are running across 3 different projects, when the
-  dashboard is showing its main screen (no zoom, no help overlay open), then
+  Scenario: Given sessions are running across 3 different projects, when agentgrid
+  is showing its main screen (no zoom, no help overlay open), then
   all three projects and their sessions are visible at once, each showing
   running/needs-you/idle per `visuals.md` R6.7, with no extra keypress
   needed to reveal any of them.
@@ -91,13 +91,13 @@ only specifies the keys and the footer text.
   - **Back / quit.** `q` and `Esc` do the same thing: back out one level.
     From the full-screen trace view or the help overlay, they return to the
     at-a-glance main screen. From the at-a-glance main screen itself (no
-    zoom, no overlay open), they quit the dashboard, restoring the terminal
+    zoom, no overlay open), they quit agentgrid, restoring the terminal
     exactly as `overview.md` R2 describes.
 
     Scenario: Given the full-screen trace view is open, when the user
-    presses `q`, then the dashboard returns to the at-a-glance main screen
+    presses `q`, then agentgrid returns to the at-a-glance main screen
     with the same tile selected as before zooming in; when `q` is pressed
-    again from the main screen, then the dashboard process exits and the
+    again from the main screen, then agentgrid process exits and the
     terminal is restored to normal mode.
 
   - **Help.** `?` opens a help overlay listing the current key bindings
@@ -183,6 +183,6 @@ only specifies the keys and the footer text.
   the requirements source's own framing ("use sensible defaults - we can
   switch them later").
 
-  Scenario: Given the dashboard is running V1, when a user looks for a way
+  Scenario: Given agentgrid is running V1, when a user looks for a way
   to change what `]` or `j` do, then no such option exists anywhere in the
   UI — the bindings in R7.1/R8 are the only ones available.

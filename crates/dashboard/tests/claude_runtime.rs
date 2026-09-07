@@ -1,10 +1,10 @@
-//! T04 feature verification for the Claude runtime — `dashboard claude-hook`
+//! T04 feature verification for the Claude runtime — `agentgrid claude-hook`
 //! and the startup listener (T04; `tasks/2026-09-03-claude-dashboard-support/
 //! contracts/T04-claude-runtime.md`; `docs/specs/dashboard/claude.md`
 //! R11/R12/R16).
 //!
-//! The feature test spawns the **built** `dashboard claude-hook` binary from
-//! this package (`CARGO_BIN_EXE_dashboard`), feeds a real hook payload on
+//! The feature test spawns the **built** `agentgrid claude-hook` binary from
+//! this package (`CARGO_BIN_EXE_agentgrid`), feeds a real hook payload on
 //! stdin, reads exactly one newline-delimited envelope from a real Unix
 //! listener, decodes it with T03's `decode_envelope`, runs it through a live
 //! T03 `ClaudeAdapter`, and asserts a provider-neutral event — plus invalid
@@ -80,7 +80,7 @@ fn run_hook(input: &[u8], socket: &Path) -> Output {
     let input = input.to_vec();
     let socket = socket.to_path_buf();
     std::thread::spawn(move || {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_dashboard"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agentgrid"))
             .arg("claude-hook")
             .env("DASHBOARD_CLAUDE_SOCKET", &socket)
             .stdin(Stdio::piped())
@@ -482,7 +482,7 @@ fn hook_exits_within_read_deadline_when_stdin_stays_open() {
     let socket = TempSocket::new("stall");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_dashboard"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agentgrid"))
             .arg("claude-hook")
             .env("DASHBOARD_CLAUDE_SOCKET", socket.path())
             .stdin(Stdio::piped())

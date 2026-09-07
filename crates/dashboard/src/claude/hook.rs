@@ -1011,7 +1011,7 @@ pub fn claude_socket_path() -> Option<PathBuf> {
 /// Category-only drop log line (R14: rejected values never appear in logs).
 fn report_drop(reason: DropReason) {
     log_line(&format!(
-        "dashboard claude-hook: dropped ({})",
+        "agentgrid claude-hook: dropped ({})",
         reason.as_str()
     ));
 }
@@ -1022,7 +1022,7 @@ fn report_drop(reason: DropReason) {
 fn report_delivery(outcome: DeliveryOutcome) {
     if outcome != DeliveryOutcome::Sent {
         log_line(&format!(
-            "dashboard claude-hook: delivery unavailable ({})",
+            "agentgrid claude-hook: delivery unavailable ({})",
             outcome.as_str()
         ));
     }

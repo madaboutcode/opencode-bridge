@@ -9,7 +9,7 @@
 //! - [`hook`] (T02, consumed unchanged) — parsing and best-effort delivery.
 //! - [`wire`] — decoding one bounded newline-delimited envelope, strictly.
 //! - [`state`] — pure in-memory transitions and snapshot construction.
-//! - [`command`] (T04) — the `dashboard claude-hook` helper command.
+//! - [`command`] (T04) — the `agentgrid claude-hook` helper command.
 //! - [`listener`] (T04) — the user-scoped Unix listener for startup.
 //! - this module — the `HarnessAdapter` channel loop wiring them together.
 //!
@@ -77,7 +77,7 @@ pub use hook::{
 /// The public T03 wire decoder T04 calls after reading one socket line.
 pub use wire::{decode_envelope, DecodeError};
 
-/// The T04 helper command (`dashboard claude-hook`) and the T04 listener.
+/// The T04 helper command (`agentgrid claude-hook`) and the T04 listener.
 pub use command::ClaudeHookCommand;
 pub use listener::{ClaudeListener, ListenerError};
 

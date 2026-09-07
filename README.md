@@ -11,7 +11,7 @@ Three crates share one workspace:
 | --- | --- |
 | [`opencode-client`](crates/opencode-client) | Shared HTTP + SSE client for opencode2 — auth, session-list/session-message calls, the raw event-stream primitive. No TUI or MCP dependency. |
 | [`opencode-bridge`](crates/opencode-bridge) | MCP stdio server: gives Claude Code `Agent`/`SendMessage`-style tools to drive opencode2, with async task dispatch and completion callbacks pushed back into the launching session. |
-| [`dashboard`](crates/dashboard) | TUI dashboard watching opencode sessions across projects — live tiles, activity, quota tracking, keyboard navigation. |
+| [`dashboard`](crates/dashboard) (`agentgrid` binary) | TUI dashboard watching opencode sessions across projects — live tiles, activity, quota tracking, keyboard navigation. |
 
 All three build from one `cargo build --workspace` and share the same opencode2
 client code, so there's no duplicated auth or wire-format logic between the MCP
@@ -96,9 +96,9 @@ Documented in [`SPEC.md`](SPEC.md) §8, not engineered around:
 Full functional spec — API facts, MCP protocol, tool schemas, robustness
 contracts — lives in [`SPEC.md`](SPEC.md).
 
-## dashboard
+## agentgrid
 
-A terminal dashboard that watches opencode2 sessions across every project at
+A terminal dashboard (the agent grid: global ops view over agent sessions) that watches opencode2 sessions across every project at
 once: live session tiles with activity state, quota tracking against your
 opencode2 plan, and keyboard-driven navigation between sessions. It talks to
 the opencode2 server directly (same client library as the bridge) and doesn't
@@ -119,7 +119,7 @@ message if the service is down.
 
 ```sh
 make release
-make install   # installs opencode-bridge and dashboard to ~/.local/bin/
+make install   # installs opencode-bridge and agentgrid to ~/.local/bin/
 ```
 
 Or by hand:
@@ -127,7 +127,7 @@ Or by hand:
 ```sh
 cargo build --release
 install -m 0755 target/release/opencode-bridge ~/.local/bin/opencode-bridge
-install -m 0755 target/release/dashboard ~/.local/bin/dashboard
+install -m 0755 target/release/agentgrid ~/.local/bin/agentgrid
 ```
 
 Register the bridge with Claude Code (user scope works across all projects):
@@ -160,7 +160,7 @@ Everything else — port, password, model selection — comes from `opencode2 pa
 Run the dashboard:
 
 ```sh
-dashboard
+agentgrid
 ```
 
 Smoke-test the bridge directly over stdio:

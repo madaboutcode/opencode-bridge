@@ -1,8 +1,8 @@
-# Dashboard — Client / Harness-Adapter Contract
+# Agentgrid — Client / Harness-Adapter Contract
 
 ## Purpose
 
-The full data contract between the dashboard's core (session tracking,
+The full data contract between agentgrid's core (session tracking,
 layout, rendering) and whatever is watching a coding-agent tool ("harness")
 on the core's behalf. `overview.md` R1.3 only establishes that this boundary
 exists; this file is the full contract — what an adapter must produce, how
@@ -54,9 +54,9 @@ final on-screen form.
 
 ## Harness-adapter boundary
 
-- **R1.3 (full)** — The dashboard's core never talks to a harness's wire
+- **R1.3 (full)** — Agentgrid's core never talks to a harness's wire
   protocol directly. It depends on a shared boundary, the `HarnessAdapter`:
-  one adapter per harness the dashboard can watch. An adapter's sole job is
+  one adapter per harness agentgrid can watch. An adapter's sole job is
   to watch its harness however that harness requires — the mechanism is
   entirely the adapter's own choice and invisible to the core (opencode:
   REST + SSE, see R4 below; a hypothetical future hook-based harness: a
@@ -81,7 +81,7 @@ final on-screen form.
 
   V1 builds the opencode adapter (meeting R4/R6.4/R6.5 below) against this
   boundary, plus an opt-in Claude hook adapter (`claude.md` R11-R17, mapped
-  in this file) whose Unix listener is wired into dashboard startup with
+  in this file) whose Unix listener is wired into agentgrid startup with
   T04; it remains opt-in, and its authenticated lifecycle evidence still
   depends on T05 — see ["The Claude hook adapter"](#the-claude-hook-adapter-opt-in-experimental)
   below. Nothing else is implemented; the core's data model must not assume
@@ -253,7 +253,7 @@ final on-screen form.
   silently-stale session leaks its claimed seat forever.
 
   Scenario: Given a session's last snapshot arrived long enough ago to cross
-  the (not-yet-decided) staleness threshold, when the dashboard evaluates
+  the (not-yet-decided) staleness threshold, when agentgrid evaluates
   that session, then it is treated as stale rather than assumed current —
   the exact threshold value and the resulting on-screen treatment are
   `[REVIEW: OPEN, see requirements doc]`.
@@ -273,10 +273,10 @@ final on-screen form.
   design once a second adapter actually renders live data.]
 
   Scenario: Given only the opencode adapter is active — the default, since
-  Claude monitoring requires the user to configure hooks — when the
-  dashboard renders any tile, then no harness-tag glyph is shown; given a
+  Claude monitoring requires the user to configure hooks — when
+  agentgrid renders any tile, then no harness-tag glyph is shown; given a
   build with Claude hooks configured and both harness kinds live at the
-  same time, when the dashboard renders a tile, then a small reserved slot
+  same time, when agentgrid renders a tile, then a small reserved slot
   identifies which harness that session came from — exact glyph and
   placement `[REVIEW: OPEN]`.
 
@@ -284,10 +284,10 @@ final on-screen form.
 
 Claude monitoring is a second, opt-in harness in this spec tree
 (`claude.md` R11-R17). Its adapter is implemented on exactly this
-`HarnessAdapter` boundary, and T04 wires the Unix listener into dashboard
+`HarnessAdapter` boundary, and T04 wires the Unix listener into agentgrid
 startup: normal startup opens the user-scoped listener and starts the
-adapter, alongside the `dashboard claude-hook` hook command (R11), so a
-configured hook's events reach the dashboard. Claude sessions still appear
+adapter, alongside the `agentgrid claude-hook` hook command (R11), so a
+configured hook's events reach agentgrid. Claude sessions still appear
 only after the user configures hooks — the capability is opt-in, and
 nothing at startup reads or writes Claude configuration; the hooks the
 user adds are the sole switch (R11-R12). The adapter remains an
@@ -365,7 +365,7 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   The opencode adapter keeps a per-session `call_id → name` map: populated
   when `input.started` arrives, consumed when the matching `tool.called`
   arrives (to build the display line — see R6.5), then dropped once
-  consumed. The core dashboard never sees the raw SSE events or this map —
+  consumed. The agentgrid core never sees the raw SSE events or this map —
   only the already-rendered action line, inside the session snapshot (R1.4).
   This tracking is in addition to the SSE consumption already needed for the
   terminal `session.execution.*` events (R4).
@@ -374,8 +374,8 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   `name: "edit"` arrives, followed later by a `session.tool.called` event
   with `id: "call_1"`, `input: {path: "foo.rs", ...}`, when the adapter
   processes both, then it produces the rendered line `"editing: foo.rs"`
-  from the joined id and discards the `call_1` entry from its map — the core
-  dashboard's snapshot carries only that rendered line, never `"edit"`,
+  from the joined id and discards the `call_1` entry from its map — the agentgrid core's
+  snapshot carries only that rendered line, never `"edit"`,
   `"call_1"`, or the raw input object.
 
 ## Action-line rendering (opencode adapter internals)

@@ -16,10 +16,10 @@ build: ## Debug build of all crates
 release: ## Release build of all crates
 	cargo build --workspace --release
 
-install: release ## Install opencode-bridge and dashboard to $(PREFIX) (755 perms)
+install: release ## Install opencode-bridge and agentgrid to $(PREFIX) (755 perms)
 	mkdir -p $(PREFIX)
 	install -m 0755 target/release/opencode-bridge $(PREFIX)/opencode-bridge
-	install -m 0755 target/release/dashboard $(PREFIX)/dashboard
+	install -m 0755 target/release/agentgrid $(PREFIX)/agentgrid
 
 test: ## Run the full workspace test suite
 	cargo test --all

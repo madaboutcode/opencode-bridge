@@ -1,20 +1,20 @@
-# Dashboard — Claude Monitoring (Hook Ingress)
+# Agentgrid — Claude Monitoring (Hook Ingress)
 
 ## Purpose
 
-How the dashboard monitors Claude Code as a second, opt-in, read-only
-harness. Claude is the only harness in this spec tree that the dashboard
+How agentgrid monitors Claude Code as a second, opt-in, read-only
+harness. Claude is the only harness in this spec tree that agentgrid
 cannot poll: the integration seam is a command hook the user adds to their
 own Claude settings, which forwards a strict, bounded lifecycle-and-activity
 envelope over a local Unix socket — the tool being called, its arguments and
 result, the prompt and final assistant text, and subagent identity, each
 individually size-bounded, never the raw transcript. This file specifies
 what a user observes when they configure, use, and remove that capability,
-what the dashboard will and will not claim about Claude sessions, and the
-exact boundary on what may cross from a hook into the dashboard. It is
-the sixth dashboard spec file; the other five (`overview.md`, `client.md`,
+what agentgrid will and will not claim about Claude sessions, and the
+exact boundary on what may cross from a hook into agentgrid. It is
+the sixth agentgrid spec file; the other five (`overview.md`, `client.md`,
 `layout.md`, `visuals.md`, `interactions.md`) describe the shared
-dashboard those sessions render into (`docs/specs/CLAUDE.md`'s File
+agentgrid those sessions render into (`docs/specs/CLAUDE.md`'s File
 organization table).
 
 Source: `tasks/2026-09-03-claude-dashboard-support.plan.md` (Claude sections),
@@ -46,57 +46,56 @@ File organization table for the full six-file map.
 
 Covered: what the user must do for Claude monitoring to exist at all
 (R11), how it is turned off (R12), which Claude hook events are accepted
-(R13), what data may cross from Claude into the dashboard and what may
+(R13), what data may cross from Claude into agentgrid and what may
 never (R14), the local socket and envelope contract (R15-R15.1), behavior
-when the dashboard is absent or overwhelmed (R16), and the documented
+when agentgrid is absent or overwhelmed (R16), and the documented
 completeness limits pending the authenticated end-to-end gate (R17).
 
-Not covered: how Claude sessions are turned into dashboard tiles or
+Not covered: how Claude sessions are turned into agentgrid tiles or
 attention states after they cross the boundary — that is the adapter's
 mapping, fed only identity, project, and the bounded activity fields this
 file's R13/R14 allow through, with presentation following the shared rules
 (see dashboard/visuals.md R6) and (see dashboard/layout.md R5.3); the
-operation of the dashboard's own listener process; and anything about the
+operation of agentgrid's own listener process; and anything about the
 authenticated, real-session Claude flow, which is deferred to T05 (see
 R17).
 
 ## Manual opt-in hook configuration
 
-- **R11** — Claude monitoring is opt-in and manual: the dashboard shows a
+- **R11** — Claude monitoring is opt-in and manual: agentgrid shows a
   Claude session only after the user configures Claude Code's command hooks
-  to run the dashboard's hook helper on Claude lifecycle events. The helper
-  is the standalone command `dashboard claude-hook`: each hook entry binds
+  to run agentgrid's hook helper on Claude lifecycle events. The helper
+  is the standalone command `agentgrid claude-hook`: each hook entry binds
   one supported event (R13) to that command, and Claude runs the command
   with that event's payload on stdin whenever the event fires. The user
   chooses the scope — Claude Code's user-level or project-level hook
   settings — and nothing in the system ever installs, writes, edits, or
-  registers those entries; neither starting nor running the dashboard
-  creates, modifies, or reads any Claude settings file. In normal mode the
-  dashboard opens the listener the helper writes to (R15-R16) before its
-  adapters start, so a configured hook's events reach the dashboard. With
-  no hooks configured, the dashboard is a pure OpenCode dashboard: no Claude
+  registers those entries; neither starting nor running agentgrid
+  creates, modifies, or reads any Claude settings file. In normal mode agentgrid
+  opens the listener the helper writes to (R15-R16) before its
+  adapters start, so a configured hook's events reach agentgrid. With
+  no hooks configured, agentgrid is a pure OpenCode agentgrid: no Claude
   session ever appears in it and nothing about Claude is touched.
 
   Scenario: Given a user has never configured Claude hooks, when they start
-  the dashboard and use Claude Code normally, then the dashboard shows only
+  agentgrid and use Claude Code normally, then agentgrid shows only
   OpenCode sessions and no Claude configuration file is created or modified
   — the hooks are the sole switch, and they are off.
 
 ## Removal and deactivation
 
-- **R12** — Removing the hook entries a user added (or uninstalling the
-  dashboard) disables Claude monitoring completely and permanently for that
-  user's configuration. Because the dashboard never wrote those entries,
+- **R12** — Removing the hook entries a user added (or uninstalling agentgrid) disables Claude monitoring completely and permanently for that
+  user's configuration. Because agentgrid never wrote those entries,
   the only user action is deleting them: with no entry invoking
-  `dashboard claude-hook` (R11), no event is ever forwarded, there is no
+  `agentgrid claude-hook` (R11), no event is ever forwarded, there is no
   cleanup step and no repair, and no leftover setting silently re-enables
-  forwarding later. When the dashboard stops, it closes its listener and
+  forwarding later. When agentgrid stops, it closes its listener and
   removes the listener's socket (R16), so a removed capability also leaves
   no stale socket behind.
 
   Scenario: Given a user has configured hooks and then deletes them from
-  their Claude settings, when they continue using Claude Code, then the
-  dashboard receives no Claude events — nothing is forwarded, nothing is
+  their Claude settings, when they continue using Claude Code, then agentgrid
+  receives no Claude events — nothing is forwarded, nothing is
   retained to replay later, and no file exists that could re-enable
   monitoring by itself.
 
@@ -121,7 +120,7 @@ R17).
   adapter-owned, outside this file's implementation scope (see Scope above).
   Every other
   event name is ignored as a no-op: not forwarded, not retained, nothing
-  about the dashboard's view changes. Excluded events fail the same three
+  about agentgrid's view changes. Excluded events fail the same three
   questions, not an unstated one:
 
   - `CwdChanged` — redundant, not missing. Every accepted event already
@@ -162,13 +161,13 @@ R17).
   attention state unchanged.
 
   Scenario: Given a configured hook fires a `WorktreeCreate` event, when the
-  hook helper processes it, then nothing is sent over the socket and the
-  dashboard's view of that session is unchanged — the event is a silent
+  hook helper processes it, then nothing is sent over the socket and agentgrid's
+  view of that session is unchanged — the event is a silent
   no-op.
 
   Scenario: Given a `PreToolUse` for a tool a policy denies, when the hook
   helper receives the resulting `PermissionRequest` and then
-  `PermissionDenied`, then the dashboard shows the session needing
+  `PermissionDenied`, then agentgrid shows the session needing
   attention after the first event and no longer needing it after the
   second — the tile never gets stuck asking for a decision that already
   happened.
@@ -176,7 +175,7 @@ R17).
 ## Bounded activity fields
 
 - **R14** — From an accepted event, the following may cross from the hook
-  into the dashboard, by exact field — every field named here is a
+  into agentgrid, by exact field — every field named here is a
   documented field on that event's own hook payload (see the Source note
   above); nothing here is inferred:
 
@@ -212,10 +211,10 @@ R17).
   claims no completeness guarantee for any Claude session.
 
   Every event also carries `session_id`, `cwd`, the event name
-  (`hook_event_name`), and `received_at` — the local time the dashboard
+  (`hook_event_name`), and `received_at` — the local time agentgrid
   received the event, never a Claude timestamp. `transcript_path` and
   `agent_transcript_path` are never read by name and never cross this
-  boundary under any event — the dashboard does not follow them to the
+  boundary under any event — agentgrid does not follow them to the
   transcript (see R17). Any field not named in the table above, and any
   unrecognized field on a named event, is discarded before anything leaves
   the hook helper and never appears in the delivered envelope, in any log
@@ -225,7 +224,7 @@ R17).
   dropped whole: content past the cap is cut at a valid UTF-8 boundary and
   the field carries a trailing truncation marker. `tool_input` is the
   tool's argument object serialized to compact JSON text before the same
-  cap applies — the dashboard never parses it back into structured data.
+  cap applies — agentgrid never parses it back into structured data.
 
   A field marked "(label)" (`tool_name`, `tool_use_id`, `agent_id`,
   `agent_type`, `notification_type`, `error_type`, `stop_reason`,
@@ -244,8 +243,8 @@ R17).
   dropped (above).
 
   Allowlisted content — every field in the table above, once it has
-  crossed the boundary — is treated as sensitive for as long as the
-  dashboard holds it, and that "as long as" is bounded: it exists only in
+  crossed the boundary — is treated as sensitive for as long as agentgrid
+  holds it, and that "as long as" is bounded: it exists only in
   memory, only for the lifetime of the tracked session it belongs to.
   `SessionEnd`/`SubagentStop` (R13) already remove that session's tracked
   state as a tombstone (no separate retention step is needed or added by
@@ -253,21 +252,21 @@ R17).
   This bound has a known gap, not a hidden one: if `SessionEnd` is never
   observed — the Claude process crashes, or the event is one of the ones
   R16's rate paragraph drops under load — that session's content is held
-  for as long as the dashboard keeps running, the same discovery-less gap
+  for as long as agentgrid keeps running, the same discovery-less gap
   R17 already claims for the session's existence generally. No independent
   time- or idle-based eviction exists for Claude content today.
   While tracked, it is never written to a log line (the existing
   category-only logging discipline applies to accepted content exactly as
   it already applies to rejected content), never persisted to disk, and
   never included in a crash report or panic message — this is a claim
-  about the dashboard's behavior that a QA pass should confirm directly
+  about agentgrid's behavior that a QA pass should confirm directly
   (grep for any state-dump/snapshot-to-disk path and prove Claude content
   is excluded from it) rather than take on the strength of this sentence
   alone. This replaces the previous "metadata-only" guarantee, which is no
   longer this file's privacy position — content now crosses by design —
   but the fields that still never cross under any event are unchanged:
   `transcript_path` and `agent_transcript_path` are never read by name and
-  never appear anywhere in the dashboard (see below), and any field not
+  never appear anywhere in agentgrid (see below), and any field not
   named in the table above is discarded the same way it always was.
 
   Scenario: Given a `PostToolUse` payload whose `tool_response` is 40 KiB of
@@ -280,7 +279,7 @@ R17).
   an unknown field, when the hook helper parses and forwards the event,
   then the delivered envelope contains `source`/`model` plus the common
   fields, and neither the transcript path nor the unknown field appears in
-  the envelope, in logs, or in anything the dashboard retains.
+  the envelope, in logs, or in anything agentgrid retains.
 
 ## Bounded versioned local socket ingress
 
@@ -339,8 +338,8 @@ R17).
 
 ## Best-effort degraded delivery
 
-- **R16** — The hook helper never delays, blocks, or fails Claude. If the
-  dashboard's listener is absent, unreachable, busy, or full, the helper
+- **R16** — The hook helper never delays, blocks, or fails Claude. If agentgrid's
+  listener is absent, unreachable, busy, or full, the helper
   finishes successfully without sending, and Claude continues exactly as if
   the hook had not fired. The entire delivery attempt — from resolving the
   user-scoped socket path through checking the socket file to connecting
@@ -352,19 +351,19 @@ R17).
   Concurrent short-lived hooks are independent — one slow or failing helper
   cannot affect another session's delivery.
 
-  The listener side is equally non-blocking and bounded. Normal dashboard
+  The listener side is equally non-blocking and bounded. Normal agentgrid
   startup binds the listener before any adapter starts; if no user-scoped
   socket path can be established (R15) or binding fails, Claude monitoring
-  is simply unavailable and the OpenCode dashboard continues normally. The
+  is simply unavailable and the OpenCode agentgrid continues normally. The
   listener serves short-lived concurrent hook connections up to a fixed
   bound; a connection that is malformed, carries an unknown version or
   event, is out of bounds, oversized, unterminated, silent past its read
   deadline, or carries more than one frame is dropped without affecting any
-  later connection. When the dashboard stops, the listener is shut down and
-  its socket is removed (best effort), so a later dashboard takes the path
+  later connection. When agentgrid stops, the listener is shut down and
+  its socket is removed (best effort), so a later agentgrid takes the path
   over cleanly.
 
-  Scenario: Given the dashboard is not running when a configured hook
+  Scenario: Given agentgrid is not running when a configured hook
   fires, when the hook helper runs, then it exits successfully and quickly
   and the user's Claude session proceeds with no error and no delay —
   nothing about the absence is visible to the user.
@@ -381,7 +380,7 @@ R17).
   a hook caught behind a full bound can wait close to the full half-second
   deadline before giving up, not near-zero time — still within the stated
   bound, but the flood path is measurably slower than the ordinary one, not
-  identical to it. On the dashboard side, a burst that drops some events
+  identical to it. On agentgrid side, a burst that drops some events
   never corrupts a tile: every accepted event replaces the tracked
   session's whole state (never an incremental diff), so the visible
   consequence of a dropped event under load is a `recent_actions` entry
@@ -396,16 +395,16 @@ R17).
 
 ## Completeness boundary and the authenticated end-to-end gate
 
-- **R17** — The dashboard claims no completeness for Claude sessions: it
-  shows only sessions the configured hooks delivered while the dashboard
-  was running. A session that started before the dashboard, or while the
-  dashboard was down, is absent until a later observed event for it
-  arrives — and if none ever arrives, it never appears. The dashboard never
+- **R17** — Agentgrid claims no completeness for Claude sessions: it
+  shows only sessions the configured hooks delivered while agentgrid
+  was running. A session that started before agentgrid, or while agentgrid
+  was down, is absent until a later observed event for it
+  arrives — and if none ever arrives, it never appears. Agentgrid never
   scans transcripts, history, or session lists to fill that gap, and never
   opens `transcript_path`/`agent_transcript_path` even though every event
   carries it (R14) — activity comes from the hook payload only, never from
   reading the session's own recorded output. Wiring the listener into
-  dashboard startup changes none of this: the capability remains
+  agentgrid startup changes none of this: the capability remains
   discovery-less and replay-less.
 
   [REVIEW: the R13 event/field set is now evidence-backed against the
@@ -421,8 +420,8 @@ R17).
   against a real session and recording that evidence — tracked as the
   live-proof step of the 2026-09-05 revision, not a further schema spike.]
 
-  Scenario: Given a Claude session starts while the dashboard is not
-  running, when the dashboard starts later, then that session does not
+  Scenario: Given a Claude session starts while agentgrid is not
+  running, when agentgrid starts later, then that session does not
   appear until a later observed hook event for it arrives — and if no such
   event ever arrives, it never appears, with no transcript or history scan
   ever performed.

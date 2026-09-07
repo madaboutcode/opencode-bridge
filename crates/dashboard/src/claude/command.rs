@@ -1,4 +1,4 @@
-//! The `dashboard claude-hook` helper command — T04 (see
+//! The `agentgrid claude-hook` helper command — T04 (see
 //! `tasks/2026-09-03-claude-dashboard-t04-runtime.design.md`).
 //!
 //! A user-configured Claude Code command hook (R11-R12) runs this command
@@ -66,7 +66,7 @@ pub const HOOK_COMMAND: &str = "claude-hook";
 /// stdin is still open (R16).
 pub const HOOK_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The `dashboard claude-hook` command. See the module CONTRACT.
+/// The `agentgrid claude-hook` command. See the module CONTRACT.
 pub struct ClaudeHookCommand;
 
 impl ClaudeHookCommand {
@@ -163,5 +163,5 @@ impl ClaudeHookCommand {
 
 /// Category-only stderr line: never payload values (R14).
 fn log_category(message: &str) {
-    eprintln!("dashboard claude-hook: {message}");
+    eprintln!("agentgrid claude-hook: {message}");
 }

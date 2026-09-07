@@ -1,10 +1,10 @@
-# Dashboard — Layout ("Mosaic")
+# Agentgrid — Layout ("Mosaic")
 
 ## Purpose
 
 The area-proportional "Mosaic" layout: how project regions and session tiles
 are packed and sized on screen, how tile content scales with the space it's
-given, and what the dashboard shows when there's nothing to show or not
+given, and what agentgrid shows when there's nothing to show or not
 enough room to show it. Source: `tasks/2026-09-01-opencode-dashboard.requirements.md`
 R5-R5.11, R9-R9.2, and (for the tile-content regime table pulled in under
 R5.3) `tmp/20260901-prototype-dashboard-layout/BRIEF-v2.md`. This section of
@@ -49,7 +49,7 @@ R6.4-R6.6).
   design outright: at real usage scale (R5.8) that design left most of the
   screen blank, and it is not being revisited.
 
-  Scenario: Given 4 projects with 3/2/2/1 sessions open, when the dashboard
+  Scenario: Given 4 projects with 3/2/2/1 sessions open, when agentgrid
   renders, then the body area is divided into 4 project regions sized
   roughly in proportion to session count, and each region is further divided
   into tiles for that project's own sessions — not into 4 identical
@@ -105,13 +105,13 @@ R6.4-R6.6).
   exceptions, confirmed twice by the project owner.
 
   Scenario: Given project A has 3 sessions, project B has 1 session, and
-  project C has sessions that are all idle, when the dashboard renders, then
+  project C has sessions that are all idle, when agentgrid renders, then
   A's region is roughly 3x the area of B's region, C does not appear as a
   region at all, and the footer shows `hidden: C (N idle)`.
 
   Scenario: Given project A has 1 running session inside `W` and 73 sessions
   outside `W`, and project B has 1 running session inside `W` and 15
-  sessions outside `W`, when the dashboard renders, then A's and B's regions
+  sessions outside `W`, when agentgrid renders, then A's and B's regions
   are the same size — both project weights equal R5.2's `running` weight,
   since none of either project's out-of-window sessions contribute anything
   — not a 74:16 ratio, which the old flat-count rule would have produced.
@@ -182,14 +182,14 @@ R6.4-R6.6).
   region-height thresholds are unchanged.
 
   Scenario: Given a project region 3 rows tall with one running session and
-  one idle session, when the dashboard renders, then row 1 is the project
+  one idle session, when agentgrid renders, then row 1 is the project
   tag, row 2 is the running session's tile, and row 3 reads `+1 idle` — the
   idle session is neither a second tile competing for tile area nor an
   individually named chip.
 
   Scenario: Given a project region with one `running` session and one
   `needs-you` session of otherwise identical content demand (no subagents),
-  when the dashboard renders, then the `running` tile gets a larger share
+  when agentgrid renders, then the `running` tile gets a larger share
   of the region's tile-packing weight than the `needs-you` tile (3 vs 2,
   superseded 2026-09-06 from the reverse) — the still-growing tile gets
   more room to show that growth, not the waiting one, unlike the original
@@ -197,7 +197,7 @@ R6.4-R6.6).
 
   Scenario: Given two projects, each with exactly one `running` session, and
   one of those sessions has two subagents running under it while the other
-  has none, when the dashboard renders, then both projects' regions are the
+  has none, when agentgrid renders, then both projects' regions are the
   same width — the subagent count changes what the tile shows, not how wide
   it is.
 
@@ -211,7 +211,7 @@ R6.4-R6.6).
   proportional box left blank space below the text instead of using it.
 
   Scenario: Given the same running session rendered once in a 12x3 tile and
-  once in a 30x10 tile, when the dashboard renders both, then the small tile
+  once in a 30x10 tile, when agentgrid renders both, then the small tile
   shows only glyph/nickname/status-line content while the large tile
   additionally shows current action, subagent lines, wire title, files
   touched, and a scrollable recent-actions list — the same session's content
@@ -356,20 +356,20 @@ R6.4-R6.6).
   unaffected — this requirement only gates *when* a fresh squarify pass
   runs, never *whether* its result is allowed to differ from the last one.
 
-  Scenario: Given the dashboard running at 100 columns wide, when the
+  Scenario: Given agentgrid running at 100 columns wide, when the
   terminal is resized to 180 columns, then the grid is recomputed
   immediately and project regions/tiles grow and rearrange to use the new
   width — the layout is never left stretched or re-drawn with dead space
   around unchanged-size boxes.
 
   Scenario: Given a `running` session whose current-action text changes
-  three times in a row with nothing else changing anywhere, when the
-  dashboard redraws each time, then the tile's text updates every time but
+  three times in a row with nothing else changing anywhere, when agentgrid
+  redraws each time, then the tile's text updates every time but
   its Rect — and every other tile's Rect — stays exactly the same, since
   neither a window crossing nor a running/needs-you switch occurred.
 
   Scenario: Given that same session's turn then ends (`running` ->
-  `needs-you`), when the dashboard redraws next, then the grid recomputes —
+  `needs-you`), when agentgrid redraws next, then the grid recomputes —
   this transition is one of the two named triggers, even though nothing
   about the terminal size changed.
 
@@ -377,7 +377,7 @@ R6.4-R6.6).
   (10x3 usable after its 1-cell inset). A project region needs at least
   14x7 cells, or it collapses to a single project-summary tile (name +
   status counts) instead of showing individual session tiles. Below a
-  40x12 total viewport, the dashboard shows a centered "terminal too small"
+  40x12 total viewport, agentgrid shows a centered "terminal too small"
   panel instead of any layout (R9.1). No layout ever draws an unreadable
   sliver of a tile or region.
 
@@ -387,7 +387,7 @@ R6.4-R6.6).
   shrink. Not yet re-verified against the current build.
 
   Scenario: Given a project region that would size to 10x5 cells under the
-  current packing, when the dashboard renders, then that region collapses
+  current packing, when agentgrid renders, then that region collapses
   to a project-summary tile (name + status counts) rather than drawing
   under-sized session tiles inside it.
 
@@ -409,7 +409,7 @@ R6.4-R6.6).
   strategy looks like across all projects at once under `a` is not decided.
 
   Scenario: Given a project with 5 active sessions — 1 question, 2 running,
-  2 needs-you at 20m and 5m waiting — when the dashboard renders that
+  2 needs-you at 20m and 5m waiting — when agentgrid renders that
   project, then the visible tiles are the question session, the 20m
   needs-you session, and one running session (in that priority order), and
   the remaining 2 sessions collapse into a `+2 sessions` chip.
@@ -450,7 +450,7 @@ R6.4-R6.6).
   secondary check, not what this layout is optimized for.
 
   Scenario: Given 4 projects with 2 sessions each open (8 sessions total),
-  when the dashboard renders, then the full body area is used by
+  when agentgrid renders, then the full body area is used by
   proportionally-sized project regions and tiles, with no per-project
   overflow chips needed — this is the layout's primary design point, not
   an edge case.
@@ -491,15 +491,15 @@ R6.4-R6.6).
   looked like "nothing pops." In the current layout there are no borders at
   all — a tile's background carries its state, and a badge carries urgency.
 
-  Scenario: Given a project assigned a purple accent color, when the
-  dashboard renders that project's region, then only the project name text
+  Scenario: Given a project assigned a purple accent color, when agentgrid
+  renders that project's region, then only the project name text
   in the tag row is purple — the tiles inside it keep their normal
   state-colored backgrounds, and no border anywhere is purple.
 
 ## Degrade and edge states
 
 - **R9** — When zero sessions are active within the current window
-  (`overview.md` R3), the dashboard shows a centered empty-state panel
+  (`overview.md` R3), agentgrid shows a centered empty-state panel
   instead of tiling idle sessions into tiny boxes: `No sessions updated in
   last Xm — N older sessions hidden — press ] or a` (`X` = the current
   window in minutes, `N` = count of idle sessions that exist but aren't
@@ -508,23 +508,23 @@ R6.4-R6.6).
   what's shown when no project qualifies for that at all.
 
   Scenario: Given the active window is 10 minutes and every existing
-  session was last updated 25 minutes ago, when the dashboard renders, then
+  session was last updated 25 minutes ago, when agentgrid renders, then
   the body shows the centered panel `No sessions updated in last 10m — 6
   older sessions hidden — press ] or a` instead of any project regions or
   tiles.
 
-- **R9.1** — Below a 40x12 total viewport, the dashboard shows a centered
+- **R9.1** — Below a 40x12 total viewport, agentgrid shows a centered
   `terminal too small` panel and draws nothing else — no project regions,
   no tiles, no header/footer content beyond what's needed for the panel
   itself. This is the same minimum-viewport threshold stated in R5.5.
 
-  Scenario: Given the terminal is resized to 35x10, when the dashboard
+  Scenario: Given the terminal is resized to 35x10, when agentgrid
   redraws, then the entire body shows a centered `terminal too small`
   message and no attempt is made to pack any project regions into the
   remaining space.
 
 - **R9.2** — When there isn't enough room to show everything at full detail,
-  the dashboard degrades through a fixed hierarchy, in this order: full
+  agentgrid degrades through a fixed hierarchy, in this order: full
   session tiles (normal case) → project-summary tiles (name + status counts
   only, R5.5) → an aggregated `+N projects` chip → the terminal-too-small
   panel (R9.1) as the final fallback. The priority behind this ordering,
@@ -536,7 +536,7 @@ R6.4-R6.6).
   a higher-priority rule to fill it.
 
   Scenario: Given a viewport too narrow to fit every project as a full
-  region but wide enough to be above the R9.1 threshold, when the dashboard
+  region but wide enough to be above the R9.1 threshold, when agentgrid
   renders, then smaller projects degrade to project-summary tiles (or
   further, to an aggregated `+N projects` chip) before any project is
   dropped from view entirely or any text becomes unreadably small.
