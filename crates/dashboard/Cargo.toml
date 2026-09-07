@@ -64,3 +64,9 @@ security-framework = "3.7"
 
 [dev-dependencies]
 tempfile = "3"
+# `#[tokio::test(start_paused = true)]` + `tokio::time::advance` for
+# `run_loop`'s select!/latch test (scheduler.rs) — deterministic,
+# non-flaky control over its sleep/refresh-trigger race without a real
+# wall-clock wait. Cargo unifies this into the main `tokio` dependency's
+# feature set only for test builds; it never reaches the release binary.
+tokio = { version = "1", features = ["test-util"] }

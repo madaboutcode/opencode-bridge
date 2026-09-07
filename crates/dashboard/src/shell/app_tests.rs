@@ -195,6 +195,31 @@ fn native_quota_watch_snapshot_reaches_the_rendered_band() {
 }
 
 #[test]
+fn refresh_quota_sends_on_the_channel_when_a_sender_is_set() {
+    let mut app = App::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_quota_refresh_tx(tx);
+
+    app.handle_action(Action::RefreshQuota);
+
+    assert_eq!(
+        rx.try_recv(),
+        Ok(()),
+        "RefreshQuota must send a trigger when a sender is wired"
+    );
+}
+
+#[test]
+fn refresh_quota_is_a_silent_noop_with_no_sender_wired() {
+    let mut app = App::new();
+    // No set_quota_refresh_tx call — mirrors unit-test construction that
+    // never wires the real scheduler channel.
+    app.handle_action(Action::RefreshQuota);
+    // No panic, no observable effect: the assertion is simply that the
+    // line above didn't panic.
+}
+
+#[test]
 fn subagent_reaches_render_with_a_claimed_nickname_not_the_raw_id() {
     // End-to-end smoke of AC9 through the actual App, not just
     // `LiveState` in isolation: a subagent snapshot arrives, gets

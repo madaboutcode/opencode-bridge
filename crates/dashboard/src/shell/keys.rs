@@ -20,6 +20,11 @@ pub enum Action {
     /// `w`'s old binding ("reset window to 15m") moved to `0` to make room
     /// — see this function's own doc comment.
     ToggleQuotaMode,
+    /// `r` (`docs/specs/dashboard/interactions.md` R8.2): forces an
+    /// immediate, full re-discover-and-refetch of every quota provider's
+    /// accounts, mid-session, instead of waiting for the next per-account
+    /// timer.
+    RefreshQuota,
     Noop,
 }
 
@@ -64,6 +69,7 @@ pub fn map_key(key: KeyEvent, help_open: bool) -> Action {
         KeyCode::Char('0') => Action::Window(WindowKey::Reset),
         KeyCode::Char('w') => Action::ToggleQuotaMode,
         KeyCode::Char('a') => Action::Window(WindowKey::ShowAll),
+        KeyCode::Char('r') => Action::RefreshQuota,
         _ => Action::Noop,
     }
 }
@@ -187,6 +193,18 @@ mod tests {
         assert_eq!(
             map_key(key(KeyCode::Char('w'), KeyModifiers::NONE), false),
             Action::ToggleQuotaMode
+        );
+    }
+
+    #[test]
+    fn r_triggers_a_manual_quota_refresh_only_when_the_overlay_is_closed() {
+        assert_eq!(
+            map_key(key(KeyCode::Char('r'), KeyModifiers::NONE), false),
+            Action::RefreshQuota
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('r'), KeyModifiers::NONE), true),
+            Action::Noop
         );
     }
 

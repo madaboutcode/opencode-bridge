@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::Frame;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::sync::watch;
 
 use crate::adapter::SessionEvent;
@@ -59,6 +59,10 @@ pub struct App {
     /// Latest native scheduler snapshot. `None` keeps unit-test construction
     /// practical; production wires the receiver through [`run`].
     quota_rx: Option<watch::Receiver<Vec<AccountQuota>>>,
+    /// The scheduler's manual-refresh trigger (`r`, `interactions.md`
+    /// R8.2). `None` keeps unit-test construction practical, same as
+    /// `quota_rx`; production wires it through [`run`].
+    quota_refresh_tx: Option<mpsc::UnboundedSender<()>>,
     /// The quota band's session/weekly toggle (`w`, native-quota T06,
     /// design §6 Render layer contract R10) — one flag for the whole band,
     /// not per-row. Defaults to `Session` (design §1: "a live 5h-session
@@ -84,6 +88,7 @@ impl App {
             render_caches: mosaic::RenderCaches::new(),
             activity: ActivityLog::new(),
             quota_rx: None,
+            quota_refresh_tx: None,
             quota_mode: QuotaWindowMode::default(),
         }
     }
@@ -92,6 +97,13 @@ impl App {
     /// separate setter keeps `App::new()` useful for render-focused tests.
     pub fn set_quota_rx(&mut self, rx: watch::Receiver<Vec<AccountQuota>>) {
         self.quota_rx = Some(rx);
+    }
+
+    /// Wires the native scheduler's manual-refresh trigger sender into the
+    /// app. A separate setter keeps `App::new()` useful for tests that
+    /// don't care about the `r` key.
+    pub fn set_quota_refresh_tx(&mut self, tx: mpsc::UnboundedSender<()>) {
+        self.quota_refresh_tx = Some(tx);
     }
 
     pub fn should_quit(&self) -> bool {
@@ -141,6 +153,14 @@ impl App {
             }
             Action::Window(key) => self.window.apply(key),
             Action::ToggleQuotaMode => self.quota_mode = self.quota_mode.toggled(),
+            Action::RefreshQuota => {
+                // A gone scheduler task (send error) is tolerated silently,
+                // same as this crate's other best-effort channel sends —
+                // there's nothing useful to do about it from the shell.
+                if let Some(tx) = &self.quota_refresh_tx {
+                    let _ = tx.send(());
+                }
+            }
             Action::Noop => {}
         }
     }
@@ -273,11 +293,13 @@ fn drain(rx: &mut UnboundedReceiver<SessionEvent>) -> Vec<SessionEvent> {
 pub fn run(
     mut rx: UnboundedReceiver<SessionEvent>,
     quota_rx: watch::Receiver<Vec<AccountQuota>>,
+    quota_refresh_tx: mpsc::UnboundedSender<()>,
 ) -> io::Result<()> {
     super::terminal::install_panic_hook();
     let (_guard, mut terminal) = TerminalGuard::enter()?;
     let mut app = App::new();
     app.set_quota_rx(quota_rx);
+    app.set_quota_refresh_tx(quota_refresh_tx);
 
     loop {
         let now = Timestamp::now();

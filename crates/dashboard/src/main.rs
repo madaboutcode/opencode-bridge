@@ -80,7 +80,9 @@ fn main() -> ExitCode {
 
     // Native quota integration performs one startup discovery pass and then
     // starts the provider-neutral scheduler before the shell owns the thread.
-    let quota_rx = rt.block_on(dashboard::quota::spawn_native_poller());
+    // `quota_refresh_tx` is the shell's handle for the manual `r` refresh
+    // key (`docs/specs/dashboard/interactions.md` R8.2).
+    let (quota_rx, quota_refresh_tx) = rt.block_on(dashboard::quota::spawn_native_poller());
 
     let adapter = Box::new(OpencodeAdapter::new(client));
     // `HarnessAdapter::run` spawns its own background tasks via an internal
@@ -97,7 +99,7 @@ fn main() -> ExitCode {
     // poll/tick terminal loop while the adapter's own tasks keep running on
     // the runtime's other worker threads (`shell::app`'s own doc comment
     // explains why).
-    let result = dashboard::shell::run(rx, quota_rx);
+    let result = dashboard::shell::run(rx, quota_rx, quota_refresh_tx);
 
     // T04: stop the Claude listener and adapter tasks before the runtime
     // drops so their socket cleanup and shutdown are deterministic

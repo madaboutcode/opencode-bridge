@@ -15,12 +15,33 @@
 //!   (inside `spawn_blocking`, since it's file/keychain I/O) and
 //!   `fetch()`/`parse()`, and feeds the result into the pure state
 //!   machine. This is the only part of this file that touches tokio.
+//!
+//! Manual refresh (`docs/specs/dashboard/interactions.md` R8.2, the `r`
+//! key): [`Scheduler::spawn`] also returns an `mpsc::UnboundedSender<()>`.
+//! Sending on it makes [`run_loop`] re-run [`refresh_accounts`], which
+//! rediscovers every provider's account *list* from scratch (a genuinely
+//! new account is picked up, a genuinely removed one is dropped — the
+//! "clean" part of the manual-refresh product decision) but carries
+//! forward an existing account's display state (`windows`,
+//! `last_success_at`, and a same-kind `RowState`'s own `since`) instead of
+//! blanking it before the immediate re-fetch this refresh triggers has a
+//! chance to confirm or contradict it — see
+//! [`AccountFetchState::carry_over_from`]. A provider whose `discover()`
+//! call itself errors this pass keeps its whole previous account set
+//! untouched, the same tolerance the per-account recheck path already
+//! gives a transient credential-store read failure. No `force` flag exists
+//! anywhere in this file: a freshly rebuilt `Active` account's
+//! `next_due_at()` is already in the past (see
+//! `new_active_account_with_no_prior_attempt_is_due_immediately`), so the
+//! very next loop pass fetches it with no bypass of `is_due()` needed; a
+//! freshly rebuilt `Paused`/`Unusable` account correctly stays not-due,
+//! since its credential is still known bad.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::quota::model::{Account, AccountQuota, QuotaWindow, RowState, WindowKind};
 use crate::quota::provider::{
@@ -174,10 +195,23 @@ impl AccountFetchState {
                     .expect("consecutive_failures > 0 implies at least one attempt happened");
                 last + retry_delay(self.consecutive_failures)
             }
-            RowState::Active => match self.last_attempt_at.or(self.last_success_at) {
+            RowState::Active => match self.last_attempt_at {
                 Some(t) => t + POLL_INTERVAL,
-                // Never attempted: a brand-new account's first fetch runs
-                // immediately rather than waiting a full POLL_INTERVAL.
+                // No attempt recorded since this state was built: a
+                // brand-new account's first fetch, or a manual-refresh
+                // rebuild that carried forward an old `last_success_at`
+                // for display (`carry_over_from`) without an attempt of
+                // its own yet — either way, due immediately rather than
+                // waiting a full POLL_INTERVAL. (Before `carry_over_from`
+                // existed, `last_success_at.is_some()` always implied
+                // `last_attempt_at.is_some()` too — `record_fetch_success`
+                // is the only setter of either, and it sets both to the
+                // same instant — so this arm never used to consult
+                // `last_success_at` at all; the old `.or(self
+                // .last_success_at)` here was dead code that would have
+                // silently broken this same guarantee the day something
+                // *did* decouple the two fields, which is exactly what
+                // happened.)
                 None => DateTime::<Utc>::MIN_UTC,
             },
             RowState::EntitlementMissing { .. } => {
@@ -260,9 +294,10 @@ impl AccountFetchState {
         self.last_attempt_at = Some(now);
         let resumes = match (&self.state, &fresh.credential) {
             (RowState::Unusable(_), CredentialState::Usable(_)) => true,
-            (RowState::Paused { .. } | RowState::CredentialDead { .. }, CredentialState::Usable(_)) => {
-                fresh.credential != self.discovered.credential
-            }
+            (
+                RowState::Paused { .. } | RowState::CredentialDead { .. },
+                CredentialState::Usable(_),
+            ) => fresh.credential != self.discovered.credential,
             _ => false,
         };
         if resumes {
@@ -288,9 +323,16 @@ impl AccountFetchState {
     /// `Active` (the normal cadence) or `EntitlementMissing` (its own real
     /// `fetch()` retry) — `tick` is the only caller and never calls
     /// `fetch()` from any other state.
-    pub fn record_fetch_success(&mut self, windows: HashMap<WindowKind, QuotaWindow>, now: DateTime<Utc>) {
+    pub fn record_fetch_success(
+        &mut self,
+        windows: HashMap<WindowKind, QuotaWindow>,
+        now: DateTime<Utc>,
+    ) {
         debug_assert!(
-            matches!(self.state, RowState::Active | RowState::EntitlementMissing { .. }),
+            matches!(
+                self.state,
+                RowState::Active | RowState::EntitlementMissing { .. }
+            ),
             "record_fetch_success called from a state fetch() is never invoked from: {:?}",
             self.state
         );
@@ -354,6 +396,32 @@ impl AccountFetchState {
             last_success_at: self.last_success_at,
         }
     }
+
+    /// Manual refresh's merge (`refresh_accounts`, below): carries a
+    /// same-identity account's previous display state onto a freshly
+    /// rebuilt `Self` (built via `AccountFetchState::new`, so `state`,
+    /// `consecutive_failures`, and `last_attempt_at` all already reflect a
+    /// clean classification of the fresh `discover()` read). Without this,
+    /// a rebuild blanked `windows`/`last_success_at` before the immediate
+    /// re-fetch this refresh triggers had a chance to confirm them, so a
+    /// transient failure on that very re-fetch left the row reading "no
+    /// data" even though it was fine one keypress earlier.
+    fn carry_over_from(&mut self, old: &AccountFetchState) {
+        self.windows = old.windows.clone();
+        self.last_success_at = old.last_success_at;
+        // A fresh classification into the same `RowState` variant as
+        // before isn't a real transition — don't reset the variant's own
+        // `since`. `state_for_fresh_credential` only ever produces
+        // `Active`/`Paused`/`Unusable`, so `Paused` is the only variant
+        // reachable here that carries a `since` to preserve. `Unusable`
+        // deliberately keeps taking the fresh reason even when the variant
+        // doesn't change — `apply_recheck_discovery`'s own convention,
+        // since a reason can change shape between rereads (e.g. EmptyValue
+        // -> UnparseableJson) even while staying not-yet-usable.
+        if let (RowState::Paused { since }, RowState::Paused { .. }) = (&old.state, &self.state) {
+            self.state = RowState::Paused { since: *since };
+        }
+    }
 }
 
 /// Re-reads one account's current entry from a fresh `discover()` call.
@@ -398,7 +466,11 @@ async fn do_fetch(
 /// This is the entire "call discover()/fetch()/parse() async-safely"
 /// surface the scheduler owns — everything else lives in
 /// [`AccountFetchState`]'s pure methods above.
-pub async fn tick(provider: Arc<dyn Provider + Send + Sync>, state: &mut AccountFetchState, now: DateTime<Utc>) {
+pub async fn tick(
+    provider: Arc<dyn Provider + Send + Sync>,
+    state: &mut AccountFetchState,
+    now: DateTime<Utc>,
+) {
     if !state.is_due(now) {
         return;
     }
@@ -427,7 +499,8 @@ pub async fn tick(provider: Arc<dyn Provider + Send + Sync>, state: &mut Account
                 Err(_store_unreadable) => {
                     state.record_fetch_failure(
                         FetchError::Failed(FailureCause::Transport(
-                            "credential store unreadable during proactive expiry recheck".to_string(),
+                            "credential store unreadable during proactive expiry recheck"
+                                .to_string(),
                         )),
                         now,
                     );
@@ -448,6 +521,118 @@ pub async fn tick(provider: Arc<dyn Provider + Send + Sync>, state: &mut Account
     }
 }
 
+/// One provider's `discover()` call via `spawn_blocking` — the shared I/O
+/// primitive both [`discover_accounts`] (startup's full wipe-and-rebuild)
+/// and [`refresh_accounts`] (manual refresh's rediscover-then-merge) run
+/// per provider. The two callers differ only in what they do with an
+/// `Err` here.
+async fn discover_one_provider(
+    provider: &Arc<dyn Provider + Send + Sync>,
+) -> Result<Vec<DiscoveredAccount>, DiscoverError> {
+    let provider = Arc::clone(provider);
+    tokio::task::spawn_blocking(move || provider.discover())
+        .await
+        .expect("discover() blocking task panicked")
+}
+
+/// Re-reads every registered provider's accounts from scratch and returns a
+/// brand-new [`AccountFetchState`] per discovered account — [`Scheduler::
+/// discover_all`]'s startup pass, where there is no prior state to carry
+/// forward. Manual refresh mid-session uses [`refresh_accounts`] instead,
+/// which preserves existing accounts' display state across the rebuild.
+/// One provider's unreadable credential store doesn't stop another's
+/// discovery.
+async fn discover_accounts<'a>(
+    providers: impl Iterator<Item = &'a Arc<dyn Provider + Send + Sync>>,
+    now: DateTime<Utc>,
+) -> Vec<AccountFetchState> {
+    let mut states = Vec::new();
+    for provider in providers {
+        let provider_id = provider.provider_id();
+        let discovered = match discover_one_provider(provider).await {
+            Ok(accounts) => accounts,
+            Err(_) => continue,
+        };
+        for da in discovered {
+            let account = Account {
+                provider_id,
+                account_key: da.account_key.clone(),
+                label: da.label.clone(),
+            };
+            states.push(AccountFetchState::new(account, da, now));
+        }
+    }
+    states
+}
+
+/// Manual refresh's (`r` key, R8.2) rebuild pass: re-discovers each
+/// provider's account list from scratch — a genuinely new account is
+/// picked up, a genuinely removed one is dropped, the "clean" part of the
+/// manual-refresh product decision — but carries forward an existing
+/// account's display state (see [`AccountFetchState::carry_over_from`])
+/// instead of blanking it before the immediate re-fetch this refresh
+/// triggers has a chance to confirm or contradict it.
+///
+/// `providers` is a slice (not a `HashMap`'s `.values()`), and is walked in
+/// its own fixed order: a `HashMap`'s iteration order is unspecified and
+/// would reshuffle row order on every `r` press even when nothing actually
+/// changed. Within one provider, row order follows the fresh `discover()`
+/// result's own order on success, or the previous order unchanged on
+/// failure.
+///
+/// A provider whose `discover()` call errors this pass keeps its entire
+/// previous account set completely unchanged — not rebuilt at all — the
+/// same tolerance the per-account recheck path (`tick`) already gives a
+/// transient credential-store read failure elsewhere in this file, rather
+/// than dropping that provider's rows wholesale.
+async fn refresh_accounts(
+    old_states: Vec<AccountFetchState>,
+    providers: &[Arc<dyn Provider + Send + Sync>],
+    now: DateTime<Utc>,
+) -> Vec<AccountFetchState> {
+    let mut old_by_provider: HashMap<&'static str, Vec<AccountFetchState>> = HashMap::new();
+    for state in old_states {
+        old_by_provider
+            .entry(state.account.provider_id)
+            .or_default()
+            .push(state);
+    }
+
+    let mut new_states = Vec::new();
+    for provider in providers {
+        let provider_id = provider.provider_id();
+        let mut old_for_provider = old_by_provider.remove(provider_id).unwrap_or_default();
+
+        match discover_one_provider(provider).await {
+            Ok(discovered) => {
+                for da in discovered {
+                    let old = old_for_provider
+                        .iter()
+                        .position(|s| s.account.account_key == da.account_key)
+                        .map(|idx| old_for_provider.remove(idx));
+                    let account = Account {
+                        provider_id,
+                        account_key: da.account_key.clone(),
+                        label: da.label.clone(),
+                    };
+                    let mut fresh = AccountFetchState::new(account, da, now);
+                    if let Some(old) = old {
+                        fresh.carry_over_from(&old);
+                    }
+                    new_states.push(fresh);
+                }
+                // Anything left in `old_for_provider` is genuinely absent
+                // from this successful `discover()` result — correctly
+                // dropped, not carried forward.
+            }
+            Err(_) => {
+                new_states.extend(old_for_provider);
+            }
+        }
+    }
+    new_states
+}
+
 /// Holds every registered provider and drives every account it discovers.
 /// Provider *registration* (constructing the concrete `ClaudeProvider`,
 /// `CodexProvider`, etc. and handing them here) is a later task's job —
@@ -464,57 +649,82 @@ impl Scheduler {
     /// The full `discover()` pass across every registered provider — runs
     /// once, at startup, per design §6's "Account lifecycle" rule (finding
     /// a brand-new account only happens here; an account added or removed
-    /// mid-session isn't noticed until the next restart). One provider's
-    /// unreadable credential store doesn't stop another's discovery.
+    /// mid-session isn't noticed until the next restart, save for the
+    /// manual-refresh `r` key documented on [`Scheduler::spawn`]). One
+    /// provider's unreadable credential store doesn't stop another's
+    /// discovery.
     pub async fn discover_all(&self, now: DateTime<Utc>) -> Vec<AccountFetchState> {
-        let mut states = Vec::new();
-        for provider in &self.providers {
-            let provider_id = provider.provider_id();
-            let provider = Arc::clone(provider);
-            let discovered = tokio::task::spawn_blocking(move || provider.discover())
-                .await
-                .expect("discover() blocking task panicked");
-            let discovered = match discovered {
-                Ok(accounts) => accounts,
-                Err(_) => continue,
-            };
-            for da in discovered {
-                let account = Account {
-                    provider_id,
-                    account_key: da.account_key.clone(),
-                    label: da.label.clone(),
-                };
-                states.push(AccountFetchState::new(account, da, now));
-            }
-        }
-        states
+        discover_accounts(self.providers.iter(), now).await
     }
 
     /// Spawns the background loop driving every account's independent
     /// timer forever, publishing the current `Vec<AccountQuota>` snapshot
-    /// on the returned channel after each pass. Five accounts today (per
-    /// the contract's scale note) is comfortably cheap to drive from one
-    /// task iterating in a loop rather than one task per account; the
-    /// per-account *state* independence R12.1 asks for lives in
+    /// on the returned `watch::Receiver` after each pass. Five accounts
+    /// today (per the contract's scale note) is comfortably cheap to drive
+    /// from one task iterating in a loop rather than one task per account;
+    /// the per-account *state* independence R12.1 asks for lives in
     /// `AccountFetchState`, not in how many OS tasks are running.
-    pub fn spawn(self, states: Vec<AccountFetchState>) -> watch::Receiver<Vec<AccountQuota>> {
-        let initial = states.iter().map(AccountFetchState::to_account_quota).collect();
+    ///
+    /// Also returns an `mpsc::UnboundedSender<()>`: sending on it (the `r`
+    /// key, `docs/specs/dashboard/interactions.md` R8.2) makes the loop
+    /// re-run [`refresh_accounts`] across every provider before its next
+    /// pass, instead of waiting for the per-account timer — see this
+    /// file's module doc comment for why no separate "force fetch now"
+    /// bypass is needed alongside it.
+    pub fn spawn(
+        self,
+        states: Vec<AccountFetchState>,
+    ) -> (
+        watch::Receiver<Vec<AccountQuota>>,
+        mpsc::UnboundedSender<()>,
+    ) {
+        let initial = states
+            .iter()
+            .map(AccountFetchState::to_account_quota)
+            .collect();
         let (tx, rx) = watch::channel(initial);
+        let (refresh_tx, refresh_rx) = mpsc::unbounded_channel();
         let providers_by_id: HashMap<&'static str, Arc<dyn Provider + Send + Sync>> = self
             .providers
             .iter()
             .map(|p| (p.provider_id(), Arc::clone(p)))
             .collect();
-        tokio::spawn(run_loop(states, providers_by_id, tx));
-        rx
+        // `refresh_accounts` needs a *fixed-order* provider list (a
+        // `HashMap`'s iteration order is unspecified and would reshuffle
+        // row order on every `r` press); `providers_by_id` above stays
+        // for the per-tick provider-id lookup, unrelated to ordering.
+        let providers_ordered = self.providers;
+        tokio::spawn(run_loop(
+            states,
+            providers_by_id,
+            providers_ordered,
+            tx,
+            refresh_rx,
+        ));
+        (rx, refresh_tx)
     }
 }
 
+/// The background loop [`Scheduler::spawn`] starts. Each pass ticks every
+/// due account, publishes the resulting snapshot, then waits for either the
+/// next account's due time or a manual-refresh trigger on `refresh_rx` —
+/// whichever comes first. A trigger runs [`refresh_accounts`] — rediscovers
+/// every provider's account list and merges it against the existing
+/// `states` (see the module doc comment) — before the loop's next
+/// top-of-loop pass runs, which is what actually fetches the rebuilt
+/// accounts.
 async fn run_loop(
     mut states: Vec<AccountFetchState>,
     providers: HashMap<&'static str, Arc<dyn Provider + Send + Sync>>,
+    providers_ordered: Vec<Arc<dyn Provider + Send + Sync>>,
     tx: watch::Sender<Vec<AccountQuota>>,
+    mut refresh_rx: mpsc::UnboundedReceiver<()>,
 ) {
+    // Once the sender side is gone, `refresh_rx.recv()` resolves to `None`
+    // immediately on every future poll — selecting on it forever after
+    // that would busy-loop instead of ever really sleeping. Latch it closed
+    // the first time that happens and fall back to sleep-only.
+    let mut refresh_channel_open = true;
     loop {
         let now = Utc::now();
         for state in states.iter_mut() {
@@ -525,7 +735,12 @@ async fn run_loop(
             }
         }
         if tx
-            .send(states.iter().map(AccountFetchState::to_account_quota).collect())
+            .send(
+                states
+                    .iter()
+                    .map(AccountFetchState::to_account_quota)
+                    .collect(),
+            )
             .is_err()
         {
             return; // no receiver left; nothing left to publish to.
@@ -537,6 +752,33 @@ async fn run_loop(
             .min()
             .unwrap_or(now + POLL_INTERVAL);
         let wait = (next_due - now).max(ChronoDuration::zero());
-        tokio::time::sleep(wait.to_std().unwrap_or(std::time::Duration::ZERO)).await;
+        let sleep = tokio::time::sleep(wait.to_std().unwrap_or(std::time::Duration::ZERO));
+
+        if !refresh_channel_open {
+            sleep.await;
+            continue;
+        }
+        tokio::select! {
+            _ = sleep => {}
+            trigger = refresh_rx.recv() => match trigger {
+                Some(()) => {
+                    // A burst of `r` presses queues one trigger per
+                    // keypress on this unbounded channel; draining any
+                    // already-queued triggers here collapses a burst into
+                    // exactly one rebuild pass instead of running one full
+                    // sequential discover()+fetch() round trip per
+                    // keypress. This doesn't conflict with this project's
+                    // "no debounce" convention for window keys — that
+                    // convention is for cheap, synchronous, idempotent key
+                    // effects; this coalesces redundant network/IO work, a
+                    // different concern.
+                    while refresh_rx.try_recv().is_ok() {}
+                    states = refresh_accounts(states, &providers_ordered, Utc::now()).await;
+                }
+                None => {
+                    refresh_channel_open = false;
+                }
+            },
+        }
     }
 }

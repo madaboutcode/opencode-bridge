@@ -5,12 +5,16 @@
 Keyboard navigation, zoom, and the active-window controls — everything the
 user does with their hands once agentgrid is running. Source:
 `tasks/2026-09-01-opencode-dashboard.requirements.md`, section 5
-("Interactions"), R7-R8.1.
+("Interactions"), R7-R8.1. R8.2 was added later, alongside the native-quota
+feature (`tasks/2026-09-06-dashboard-native-quota.requirements.md`) —
+closing the drift `tasks/2026-09-06-dashboard-native-quota/deferred.md`
+flagged when that feature shipped without an interactions.md edit.
 
 ## Contents
 
 - [At-a-glance view and navigation](#at-a-glance-view-and-navigation) — R7-R7.1
 - [Window controls](#window-controls) — R8-R8.1
+- [Quota band controls](#quota-band-controls) — R8.2
 
 No child spec files — this is a leaf file in the tree; see `overview.md`
 for the full five-file map.
@@ -25,7 +29,11 @@ Not covered: there is no mouse support in V1 (`overview.md` R10) — every
 screen and control in this file is reachable and fully operable from the
 keyboard alone. The content of the empty-state panel and the trace-view's
 layout are `layout.md`'s and `client.md`'s domains respectively; this file
-only specifies the keys and the footer text.
+only specifies the keys and the footer text. The quota band's own visual
+content (what it shows, when it appears) has no R-numbered spec anywhere
+in this tree yet — R8.2 below covers only the two keys that control it, the
+same "keys and footer text only" boundary this file already draws for
+everything else.
 
 ## At-a-glance view and navigation
 
@@ -144,10 +152,15 @@ only specifies the keys and the footer text.
   |---|---|
   | `]` | `W += 5m` |
   | `[` | `W -= 5m` |
-  | `w` | Reset `W` to the default, 15m (`overview.md` R3.1) |
+  | `0` | Reset `W` to the default, 15m (`overview.md` R3.1) |
   | `a` | Set `W` to "show all" — every session counts as active regardless of age |
   | `Shift+]` | `W += 1m` (fine-tune) |
   | `Shift+[` | `W -= 1m` (fine-tune) |
+
+  `w` is not a window-control key — see R8.2 below for what it does instead.
+  (This corrects a drift `tasks/2026-09-06-dashboard-native-quota/deferred.md`
+  flagged: the native-quota feature moved `w`'s reset-window duty to `0`
+  and repurposed `w` itself, without this file being updated at the time.)
 
   `W` is clamped to 1-60 minutes: `[`/`Shift+[` never take it below 1m, and
   `]`/`Shift+]` never take it above 60m. [REVIEW: the source doesn't say
@@ -186,3 +199,28 @@ only specifies the keys and the footer text.
   Scenario: Given agentgrid is running V1, when a user looks for a way
   to change what `]` or `j` do, then no such option exists anywhere in the
   UI — the bindings in R7.1/R8 are the only ones available.
+
+## Quota band controls
+
+- **R8.2** — Two keys control the quota band, independent of the R8 window
+  keys above (the quota band shows account usage, not session
+  active/idle status, so `W` has no effect on it):
+
+  | Key | Effect |
+  |---|---|
+  | `w` | Toggle the quota band between its session (5h) view and its weekly view, for every row at once |
+  | `r` | Manually refresh: immediately re-check every quota account's login and fetch fresh usage data, without waiting for the normal background cadence |
+
+  `r`'s refresh is a full replace, not an incremental update: every
+  provider's account list is re-discovered from scratch, so an account
+  that no longer resolves (e.g. a logged-out login) disappears from the
+  band until it resolves again — the same as it would look at a fresh
+  agentgrid launch — rather than staying visible in its last-known state.
+
+  Scenario: Given the quota band is showing the session (5h) view, when the
+  user presses `w`, then every row switches to showing its weekly view.
+
+  Scenario: Given an account's quota row shows a paused state because its
+  login expired, when the user logs back in and presses `r`, then the row
+  updates to reflect fresh data without waiting for the next scheduled
+  background check.
