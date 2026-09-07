@@ -82,6 +82,38 @@ R17).
   OpenCode sessions and no Claude configuration file is created or modified
   — the hooks are the sole switch, and they are off.
 
+  **Permission-prompt coverage needs two hook entries, not one (added
+  2026-09-07).** A session blocked at a permission prompt (`visuals.md`
+  R6.7's permission sub-state) is reported to Claude Code's hook system by
+  two different events, not one, and a hook configuration that wires only
+  one of them misses whatever the other alone would have reported:
+  - `PermissionRequest` fires immediately, the moment Claude requests the
+    user's approval, and carries the tool name and its argument detail
+    (R13/R14).
+  - `Notification` with `notification_type: permission_prompt` fires only
+    as a fallback, roughly six seconds later, and carries just Claude's own
+    generic prompt text, not the tool detail `PermissionRequest` carries
+    (R13/R14).
+  Both must have their own hook entry bound to `agentgrid claude-hook`
+  (R13's allowlist already accepts both) for a permission-blocked session
+  to reliably show its permission badge — this was the exact configuration
+  gap behind a real session that sat at a permission prompt without ever
+  showing as needing attention. Wiring only `PermissionRequest` leaves a
+  session's permission badge dependent on that one event alone ever firing
+  for every kind of permission prompt Claude can raise; wiring only
+  `Notification` gives every permission-blocked session a badge, but always
+  the slower, less detailed one, never the immediate, detailed one
+  `PermissionRequest` would have given it. Without both hook entries
+  configured, the permission-badge capability does not work reliably — this
+  remains opt-in, manual configuration exactly as stated above, not
+  something agentgrid enables or wires for the user.
+
+  Scenario: Given a user has wired only `PermissionRequest` to `agentgrid
+  claude-hook` and their Claude session hits a permission prompt, when that
+  prompt's `PermissionRequest` event is dropped or never fires for that
+  prompt type, then agentgrid never shows the session's permission badge —
+  not until `Notification` is also wired to the same command as a fallback.
+
 ## Removal and deactivation
 
 - **R12** — Removing the hook entries a user added (or uninstalling agentgrid) disables Claude monitoring completely and permanently for that
@@ -113,9 +145,11 @@ R17).
   include attention-worthy states (`agent_needs_input`, `permission_prompt`,
   `idle_prompt`) even though its own sub-type set overlaps the dedicated
   permission/elicitation events above — R14 admits the label for that
-  reason. The adapter maps `idle_prompt` to a needs-you state without the
-  question flag, and maps `permission_prompt` and `agent_needs_input` to a
-  needs-you state with the question flag. An absent or unrecognized subtype
+  reason. The adapter maps `idle_prompt` to a plain needs-you nudge,
+  `permission_prompt` to the needs-you permission sub-state, and
+  `agent_needs_input` to the needs-you question sub-state (widened
+  2026-09-07 from a single question/not-question flag to the three
+  sub-states `visuals.md` R6.7 now names). An absent or unrecognized subtype
   leaves the session's existing attention state unchanged; the mapping remains
   adapter-owned, outside this file's implementation scope (see Scope above).
   Every other
@@ -157,8 +191,9 @@ R17).
   Scenario: Given a configured hook fires a `Notification` event with
   `notification_type: permission_prompt`, when the hook helper processes it,
   then the session is represented as needing the user's attention with the
-  question indicator; an absent or unrecognized subtype leaves its existing
-  attention state unchanged.
+  permission sub-state (`visuals.md` R6.7) — distinct from the question
+  sub-state a plain `agent_needs_input` produces; an absent or unrecognized
+  subtype leaves its existing attention state unchanged.
 
   Scenario: Given a configured hook fires a `WorktreeCreate` event, when the
   hook helper processes it, then nothing is sent over the socket and agentgrid's
@@ -209,6 +244,18 @@ R17).
   a time. An accepted `PermissionRequest` or `Elicitation` with no matching
   `tool_use_id` ever appearing again is a known, accepted gap — R17 already
   claims no completeness guarantee for any Claude session.
+
+  `Notification`'s `notification_message` field is now consumed rather than
+  discarded once forwarded (2026-09-07): for `permission_prompt` and
+  `agent_needs_input`, it fills the permission/question tile's body text
+  (`layout.md` R5.3's needs-you/question elastic block) — but **only when
+  that text is not already showing something more detailed**.
+  `PermissionRequest`'s own tool-name-and-argument text always wins over
+  this plainer fallback for the same permission prompt, regardless of which
+  of the two events arrives first, because a real permission prompt fires
+  both. `idle_prompt` never fills tile body text from
+  `notification_message` this way — a plain nudge's tile shows only the
+  wire title.
 
   Every event also carries `session_id`, `cwd`, the event name
   (`hook_event_name`), and `received_at` — the local time agentgrid

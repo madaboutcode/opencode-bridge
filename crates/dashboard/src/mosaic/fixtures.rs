@@ -19,7 +19,7 @@ use chrono::{TimeZone, Utc};
 use crate::naming::{LiveSession, NamingClaimMap};
 use crate::quota::model::{Account, AccountQuota, QuotaWindow, RowState, WindowKind};
 use crate::snapshot::{
-    AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+    AttentionState, HarnessKind, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
 };
 use std::path::PathBuf;
 
@@ -143,7 +143,7 @@ pub fn design_center() -> (Vec<SessionSnapshot>, NamingClaimMap, Timestamp) {
         "wd-1",
         None,
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Question,
             turn_ended: ms_ago(now, 9 * 60),
         },
         None,
@@ -194,7 +194,7 @@ pub fn design_center() -> (Vec<SessionSnapshot>, NamingClaimMap, Timestamp) {
         "/repo/infra-tools",
         "it-1",
         None,
-        AttentionState::NeedsYou { question: true, turn_ended: ms_ago(now, 6 * 60) },
+        AttentionState::NeedsYou { kind: NeedsKind::Question, turn_ended: ms_ago(now, 6 * 60) },
         None,
         Some("Apply terraform destroy for staging, are you sure?"),
         Some("terraform plan -destroy reports 12 resources in staging. Confirm destroy of 12 resources?"),
@@ -239,7 +239,7 @@ pub fn design_center() -> (Vec<SessionSnapshot>, NamingClaimMap, Timestamp) {
         "ma-2",
         None,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: ms_ago(now, 60),
         },
         None,
@@ -426,9 +426,9 @@ pub fn quota_band_design_center(now: Timestamp) -> Vec<AccountQuota> {
     let now_ms = now.epoch_millis();
     let at = |in_ms: i64| Utc.timestamp_millis_opt(now_ms + in_ms).single();
     let windows = |session_pct: f32,
-                    session_in_ms: i64,
-                    weekly_pct: f32,
-                    weekly_in_ms: i64|
+                   session_in_ms: i64,
+                   weekly_pct: f32,
+                   weekly_in_ms: i64|
      -> std::collections::HashMap<WindowKind, QuotaWindow> {
         let mut m = std::collections::HashMap::new();
         m.insert(

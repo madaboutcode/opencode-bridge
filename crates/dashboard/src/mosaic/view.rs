@@ -12,15 +12,21 @@
 use std::collections::HashMap;
 
 use crate::naming::NamingClaimMap;
-use crate::snapshot::{AttentionState, ProjectId, SessionId, SessionSnapshot, Timestamp};
+use crate::snapshot::{
+    AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+};
 
-/// The four states a session card renders as. `Question` is `NeedsYou`'s
-/// sub-state, split out here because `layout.md`'s content-regime table and
-/// R5.6's priority order treat it as functionally distinct (`visuals.md`
-/// R6.7).
+/// The five states a session card renders as. `Question` and `Permission`
+/// are `NeedsYou`'s sub-states, split out here because `layout.md`'s
+/// content-regime table and R5.6's priority order treat `Question` as
+/// functionally distinct (`visuals.md` R6.7); `Permission` (its own
+/// color/glyph/word landed 2026-09-07 from the visual spike) gets its own
+/// identity so a session blocked on a
+/// permission prompt renders distinctly from a plain question or nudge.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     Question,
+    Permission,
     NeedsYou,
     Running,
     Idle,
@@ -150,14 +156,11 @@ fn project_display_name(id: &ProjectId) -> String {
 fn resolve_state(attention: AttentionState, now: Timestamp) -> (State, Timestamp, Option<u32>) {
     match attention {
         AttentionState::Running { turn_started } => (State::Running, turn_started, None),
-        AttentionState::NeedsYou {
-            question,
-            turn_ended,
-        } => {
-            let state = if question {
-                State::Question
-            } else {
-                State::NeedsYou
+        AttentionState::NeedsYou { kind, turn_ended } => {
+            let state = match kind {
+                NeedsKind::Question => State::Question,
+                NeedsKind::Permission => State::Permission,
+                NeedsKind::Nudge => State::NeedsYou,
             };
             let minutes = (elapsed_secs(now, turn_ended) / 60) as u32;
             (state, turn_ended, Some(minutes))
@@ -166,13 +169,17 @@ fn resolve_state(attention: AttentionState, now: Timestamp) -> (State, Timestamp
     }
 }
 
-/// Lower sorts first: `Question` (most urgent) through `Idle` (least).
-/// Used only to order a project's subagent list by how much it needs a
-/// human's attention — never to order top-level sessions, which follow
-/// `layout.md` R5.6's own priority rule elsewhere.
+/// Lower sorts first: `Question`/`Permission` (most urgent, tied — both were
+/// the same `question: true` state before `NeedsKind` split them, and the
+/// scoping gate kept that tie: no new prioritization for permission,
+/// `layout.md` R5.6 documents it) through `Idle` (least). Used only to
+/// order a project's
+/// subagent list by how much it needs a human's attention — never to order
+/// top-level sessions, which follow `layout.md` R5.6's own priority rule
+/// elsewhere.
 fn state_urgency(state: State) -> u8 {
     match state {
-        State::Question => 0,
+        State::Question | State::Permission => 0,
         State::NeedsYou => 1,
         State::Running => 2,
         State::Idle => 3,

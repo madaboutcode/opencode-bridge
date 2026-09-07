@@ -34,7 +34,9 @@
 //!
 //! **Generic exit-path clearing (R14, advisor review round 2).**
 //! `PermissionRequest`/`Elicitation` set a tracked session's
-//! `pending_tool_use_id` and put it in `NeedsYou { question: true }`. That
+//! `pending_tool_use_id` and put it in `NeedsYou { kind: Permission }` /
+//! `NeedsYou { kind: Question }` respectively (widened 2026-09-07 from a
+//! `question: bool` flag — see `snapshot::NeedsKind`). That
 //! pending state clears on **any subsequent accepted event carrying the same
 //! `tool_use_id`** — `PermissionDenied`, `ElicitationResult`, `PostToolUse`,
 //! or `PostToolUseFailure` all qualify, whichever arrives — never a
@@ -65,31 +67,45 @@
 //! `PermissionRequest`/`Elicitation`.
 //!
 //! **`Notification` attention mapping.** `notification_type` (`Option<
-//! String>`) drives attention for the two sub-types Claude documents as
-//! attention-worthy (R13): `Some("idle_prompt")` maps to `NeedsYou {
-//! question: false, .. }` and also clears `turn_started` to `None`,
-//! mirroring `Stop`'s own "turn is over" bookkeeping so a later tool event
-//! doesn't resurrect a stale start time. `Some("permission_prompt")` or
-//! `Some("agent_needs_input")` map to `NeedsYou { question: true, .. }` but
-//! leave `turn_started` untouched — unlike `idle_prompt`, the turn may
-//! still be running with a subprocess waiting on the user. Any other value
-//! (`None`, or a sub-type not in this list) changes nothing but
-//! `last_updated`. A `Notification`-driven `NeedsYou` has no dedicated
-//! clearing event — it carries no `tool_use_id` to correlate a clear
-//! against, unlike `PermissionRequest`/`Elicitation` — so it relies on the
-//! next event that unconditionally sets attention (any `UserPromptSubmit`
-//! or tool event); this is intentional, not a gap to fix here. `wire_title`
-//! and `files_touched` have no evidence-backed source field (R14) and stay
-//! `None`/empty for every event.
+//! String>`) drives attention for the three sub-types Claude documents as
+//! attention-worthy (R13, widened 2026-09-07 — see `snapshot::NeedsKind`):
+//! `Some("idle_prompt")` maps to `NeedsYou { kind: Nudge, .. }` and also
+//! clears `turn_started` to `None`, mirroring `Stop`'s own "turn is over"
+//! bookkeeping so a later tool event doesn't resurrect a stale start time.
+//! `Some("permission_prompt")` maps to `NeedsYou { kind: Permission, .. }`
+//! and `Some("agent_needs_input")` maps to `NeedsYou { kind: Question, .. }`
+//! — both leave `turn_started` untouched — unlike `idle_prompt`, the turn
+//! may still be running with a subprocess waiting on the user. For
+//! `permission_prompt`/`agent_needs_input`, `final_assistant_text` is filled
+//! from this event's own `notification_message` **only when it is currently
+//! `None`** — `PermissionRequest`'s own unconditionally-written "allow: X"
+//! text always wins over this plainer fallback, regardless of which event
+//! arrives first (both are confirmed to fire together for a real permission
+//! prompt). Any other `notification_type` value (`None`, or a sub-type not
+//! in this list) changes nothing but `last_updated`. A `Notification`-driven
+//! `NeedsYou` has no dedicated clearing event — it carries no `tool_use_id`
+//! to correlate a clear against, unlike `PermissionRequest`/`Elicitation` —
+//! so it relies on the next event that unconditionally sets attention (any
+//! `UserPromptSubmit` or tool event) or on `Stop`; this is intentional, not
+//! a gap to fix here. **Known limitation** (see `DESIGN.md`'s "Assumptions
+//! And Fallbacks"): if the only event ever observed for a pending
+//! permission prompt is `Notification`, and the user then rejects or aborts
+//! it and no further event of any kind arrives for that session, its
+//! permission badge persists indefinitely — nothing left ever clears it.
+//! This is the adapter-side staleness/expiry domain `claude.md` R17 already
+//! defers, not a bug in this mapping. `wire_title` and `files_touched` have
+//! no evidence-backed source field (R14) and stay `None`/empty for every
+//! event.
 //!
 //! **`Stop` attention mapping.** A subagent `Stop` (`agent_id: Some(_)`)
 //! sets `Idle`, not `NeedsYou`: a finished subagent does not need anyone —
 //! it is superseded by its own `SubagentStop` tombstone shortly after, and
 //! until then should read as done, not blocking. The top-level case
-//! (`agent_id: None`) sets `NeedsYou { question: looks_like_question(
-//! last_assistant_message), .. }` — Claude's `Stop` carries only text, the
-//! same as OpenCode's own turn-end signal, so the same shared, text-based
-//! heuristic (`crate::text::looks_like_question`) applies to both.
+//! (`agent_id: None`) sets `NeedsYou { kind: Question, .. }` when
+//! `looks_like_question(last_assistant_message)`, else `NeedsYou {
+//! kind: Nudge, .. }` — Claude's `Stop` carries only text, the same as
+//! OpenCode's own turn-end signal, so the same shared, text-based heuristic
+//! (`crate::text::looks_like_question`) applies to both.
 //!
 //! CONTRACT: ClaudeLifecycleState (`docs/specs/dashboard/claude.md`
 //! R13-R14; `crates/dashboard/src/claude/DESIGN.md`)
@@ -136,7 +152,9 @@ use std::path::Path;
 
 use crate::adapter::SessionEvent;
 use crate::project_identity::{DirResolver, GitDirResolver, ProjectIdentityCache};
-use crate::snapshot::{AttentionState, ProjectId, SessionId, SessionSnapshot, Timestamp};
+use crate::snapshot::{
+    AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+};
 use crate::text::looks_like_question;
 
 use super::action_line;
@@ -158,9 +176,9 @@ struct ClaudeTrackedSession {
     created_at: Timestamp,
     /// The current turn's start basis, reused by tool events when present.
     turn_started: Option<Timestamp>,
-    /// The latest needs-you transition and its question bit. Attention is
+    /// The latest needs-you transition and its `NeedsKind`. Attention is
     /// projected from this fact and `turn_started` at snapshot receipt time.
-    turn_ended: Option<(Timestamp, bool)>,
+    turn_ended: Option<(Timestamp, NeedsKind)>,
     /// Receipt of the current Idle projection, retained across no-op and
     /// preserved-projection paths.
     idle_since: Option<Timestamp>,
@@ -327,10 +345,16 @@ impl<R: DirResolver> ClaudeState<R> {
                 let tracked = self.sessions.get_mut(&top_id).expect("just ensured");
                 clear_pending_tool_use(tracked, &envelope.record.event, receipt);
                 tracked.pending_tool_use_id = Some(tool_use_id.clone());
-                tracked.turn_ended = Some((receipt, true));
+                tracked.turn_ended = Some((receipt, NeedsKind::Permission));
                 tracked.idle_since = None;
-                // Finding 4, item 7: the Question tile shows what is being
-                // asked for, reusing finding 2's own object extraction.
+                // Finding 4, item 7: the Permission tile shows what is
+                // being asked for, reusing finding 2's own object
+                // extraction. Unconditional write — this is the most
+                // detailed available text and must always win, even if a
+                // Notification{permission_prompt} for the same prompt
+                // already set (or later sets) final_assistant_text from its
+                // own, less detailed notification_message (see the
+                // Notification arm's directionality comment below).
                 tracked.final_assistant_text =
                     Some(action_line::render_permission_text(tool_name, tool_input));
                 snapshot_event(&top_id, tracked, receipt)
@@ -357,7 +381,7 @@ impl<R: DirResolver> ClaudeState<R> {
                 let tracked = self.sessions.get_mut(&top_id).expect("just ensured");
                 clear_pending_tool_use(tracked, &envelope.record.event, receipt);
                 tracked.pending_tool_use_id = Some(tool_use_id.clone());
-                tracked.turn_ended = Some((receipt, true));
+                tracked.turn_ended = Some((receipt, NeedsKind::Question));
                 tracked.idle_since = None;
                 // Finding 4, item 8: already natural-language request text,
                 // no extraction needed.
@@ -374,7 +398,8 @@ impl<R: DirResolver> ClaudeState<R> {
                 snapshot_event(&top_id, tracked, receipt)
             }
             ClaudeEvent::Notification {
-                notification_type, ..
+                notification_type,
+                notification_message,
             } => {
                 // See the module doc comment's "Notification attention
                 // mapping" for the full rationale, incl. why idle_prompt
@@ -384,12 +409,34 @@ impl<R: DirResolver> ClaudeState<R> {
                 match notification_type.as_deref() {
                     Some("idle_prompt") => {
                         tracked.turn_started = None;
-                        tracked.turn_ended = Some((receipt, false));
+                        tracked.turn_ended = Some((receipt, NeedsKind::Nudge));
                         tracked.idle_since = None;
                     }
-                    Some("permission_prompt") | Some("agent_needs_input") => {
-                        tracked.turn_ended = Some((receipt, true));
+                    Some("permission_prompt") => {
+                        tracked.turn_ended = Some((receipt, NeedsKind::Permission));
                         tracked.idle_since = None;
+                        // Directionality rule: PermissionRequest's own
+                        // "allow: X" text (set unconditionally, see that
+                        // arm) always wins over this event's plainer
+                        // notification_message, regardless of which event
+                        // arrives first — so this only fills the text when
+                        // nothing is set yet. Without this, a
+                        // Notification-only permission prompt (no
+                        // PermissionRequest observed) would otherwise show
+                        // a blank tile body.
+                        if tracked.final_assistant_text.is_none() {
+                            tracked.final_assistant_text = Some(notification_message.clone());
+                        }
+                    }
+                    Some("agent_needs_input") => {
+                        tracked.turn_ended = Some((receipt, NeedsKind::Question));
+                        tracked.idle_since = None;
+                        // Same directionality rule as permission_prompt
+                        // above, though agent_needs_input has no
+                        // PermissionRequest counterpart to defer to today.
+                        if tracked.final_assistant_text.is_none() {
+                            tracked.final_assistant_text = Some(notification_message.clone());
+                        }
                     }
                     _ => {
                         // Any other value (None, or an unrecognized
@@ -412,9 +459,14 @@ impl<R: DirResolver> ClaudeState<R> {
                 // subagent Stop settles to Idle (superseded by its own
                 // SubagentStop shortly after), only the top-level case gets
                 // the question-glyph heuristic.
-                tracked.turn_ended = agent_id
-                    .is_none()
-                    .then(|| (receipt, looks_like_question(last_assistant_message)));
+                tracked.turn_ended = agent_id.is_none().then(|| {
+                    let kind = if looks_like_question(last_assistant_message) {
+                        NeedsKind::Question
+                    } else {
+                        NeedsKind::Nudge
+                    };
+                    (receipt, kind)
+                });
                 tracked.final_assistant_text = Some(last_assistant_message.clone());
                 tracked.turn_started = None;
                 tracked.idle_since = if agent_id.is_some() {
@@ -427,7 +479,7 @@ impl<R: DirResolver> ClaudeState<R> {
             ClaudeEvent::StopFailure { .. } => {
                 self.ensure_tracked(&top_id, cwd, receipt, None);
                 let tracked = self.sessions.get_mut(&top_id).expect("just ensured");
-                tracked.turn_ended = Some((receipt, false));
+                tracked.turn_ended = Some((receipt, NeedsKind::Nudge));
                 tracked.idle_since = None;
                 snapshot_event(&top_id, tracked, receipt)
             }
@@ -631,11 +683,8 @@ fn snapshot_event(
 }
 
 fn project_attention(tracked: &ClaudeTrackedSession, receipt: Timestamp) -> AttentionState {
-    if let Some((turn_ended, question)) = tracked.turn_ended {
-        AttentionState::NeedsYou {
-            question,
-            turn_ended,
-        }
+    if let Some((turn_ended, kind)) = tracked.turn_ended {
+        AttentionState::NeedsYou { kind, turn_ended }
     } else if let Some(turn_started) = tracked.turn_started {
         AttentionState::Running { turn_started }
     } else {

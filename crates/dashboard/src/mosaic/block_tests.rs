@@ -518,3 +518,46 @@ fn waiting_subagent_row_stays_the_static_dot_across_ticks() {
         );
     }
 }
+
+// --- Item 8: State::Permission reaches its own Bucket, distinct from Waiting ---
+
+#[test]
+fn permission_state_resolves_to_its_own_bucket_word_and_color() {
+    assert_eq!(resolve_bucket(State::Permission), Bucket::Permission);
+    assert_ne!(
+        resolve_bucket(State::Permission),
+        resolve_bucket(State::Question),
+        "Permission must not collapse into the Waiting bucket that Question/NeedsYou share"
+    );
+    assert_eq!(bucket_word(Bucket::Permission), "permission");
+    assert_ne!(
+        bucket_color(Bucket::Permission),
+        bucket_color(Bucket::Waiting),
+        "Permission's tile color must be distinct from plain waiting"
+    );
+}
+
+#[test]
+fn permission_tile_renders_the_permission_word_and_a_distinct_stripe_color() {
+    let s = sample_view(State::Permission, None);
+    let (wi, h) = (30u16, 6u16);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
+    term.draw(|f| {
+        render(f, &s, 1, 0, wi, h, 0, false);
+    })
+    .unwrap();
+    let buf = term.backend().buffer();
+    let row = row_with(buf, wi + 1, h, "permission");
+    assert!(
+        row.contains("permission"),
+        "title row's state block must render the word \"permission\", not \"waiting\": {row:?}"
+    );
+    for y in 0..h {
+        assert_eq!(buf[(0, y)].symbol(), "\u{258c}");
+        assert_eq!(
+            buf[(0, y)].fg,
+            palette::STATUS_PERMISSION,
+            "row {y} stripe must be the permission color, distinct from needs-you amber"
+        );
+    }
+}

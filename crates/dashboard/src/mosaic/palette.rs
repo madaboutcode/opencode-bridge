@@ -48,6 +48,12 @@ pub const TEXT_DIM: Color = Color::Rgb(0x56, 0x5f, 0x89);
 
 pub const STATUS_RUNNING: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
 pub const STATUS_NEEDS_YOU: Color = Color::Rgb(0xe0, 0xaf, 0x68);
+/// `State::Permission`'s tile color — Ajeesh's pick from the 2026-09-07
+/// visual spike (`tmp/permission-spike/show.sh`, candidate 3): Tokyo Night
+/// red, distinct from STATUS_RUNNING (blue), STATUS_NEEDS_YOU (amber),
+/// [`ACCENT`] (orange), and every [`IDENTITY_HUES`] entry — enforced by
+/// `palette_tests.rs`'s collision test, not just avoided by hand.
+pub const STATUS_PERMISSION: Color = Color::Rgb(0xf7, 0x76, 0x8e);
 
 // ---------------------------------------------------------------------
 // `tasks/2026-09-06-dashboard-ux-redesign.design.md`'s "Chosen direction
@@ -106,6 +112,23 @@ pub fn running_static_glyph() -> &'static str {
     match icon_mode() {
         IconMode::Plain => "\u{25b6}", // ▶
         IconMode::Nerd => "\u{f04b}",  // nf-fa-play
+    }
+}
+
+/// `State::Permission`'s glyph — Ajeesh's pick from the 2026-09-07 visual
+/// spike (`tmp/permission-spike/show.sh`, candidate 3): the Nerd Font lock
+/// (U+F023) in Nerd mode, falling back to a bare `!` in Plain mode (the
+/// spike's agreed fallback — no plain-Unicode lock reads clearly at one
+/// cell). Unlike Waiting's `●`, the lock is *not* mode-invariant, so it
+/// follows the same `for(mode)` split as [`harness_glyph_for`].
+pub fn permission_glyph() -> &'static str {
+    permission_glyph_for(icon_mode())
+}
+
+fn permission_glyph_for(mode: IconMode) -> &'static str {
+    match mode {
+        IconMode::Nerd => "\u{f023}", // nf-fa-lock
+        IconMode::Plain => "!",
     }
 }
 

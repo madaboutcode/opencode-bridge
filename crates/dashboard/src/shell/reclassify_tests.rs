@@ -1,5 +1,5 @@
 use super::*;
-use crate::snapshot::{HarnessKind, ProjectId, SessionId};
+use crate::snapshot::{HarnessKind, NeedsKind, ProjectId, SessionId};
 use std::path::PathBuf;
 
 fn snap(last_updated_ms: i64, attention: AttentionState) -> SessionSnapshot {
@@ -138,7 +138,7 @@ fn session_older_than_window_becomes_idle() {
     let s = snap(
         0, // last updated at t=0, i.e. 20 minutes ago
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: Timestamp::from_epoch_millis(0),
         },
     );
@@ -180,7 +180,7 @@ fn show_all_never_reclassifies_anything_regardless_of_age() {
     let s = snap(
         0,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: Timestamp::from_epoch_millis(0),
         },
     );
@@ -198,7 +198,7 @@ fn r6_needs_you_parent_with_a_running_child_is_displayed_running() {
         None,
         0,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: Timestamp::from_epoch_millis(0),
         },
     );
@@ -229,7 +229,7 @@ fn r6_parent_with_no_running_children_is_unchanged() {
         None,
         0,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: Timestamp::from_epoch_millis(0),
         },
     );
@@ -238,7 +238,7 @@ fn r6_parent_with_no_running_children_is_unchanged() {
         Some("parent"),
         0,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: Timestamp::from_epoch_millis(0),
         },
     );
@@ -278,7 +278,7 @@ fn r6_overrides_window_demotion_to_idle() {
         None,
         2 * 60_000, // 88 minutes ago
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: Timestamp::from_epoch_millis(2 * 60_000),
         },
     );

@@ -11,7 +11,9 @@ use std::path::Path;
 use opencode_client::{Message, SessionInfo};
 
 use crate::project_identity::ProjectIdentityCache;
-use crate::snapshot::{AttentionState, ProjectId, SessionId, SessionSnapshot, Timestamp};
+use crate::snapshot::{
+    AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+};
 
 use crate::text::looks_like_question;
 
@@ -110,12 +112,16 @@ pub(crate) fn build_snapshot(
             .idle
             .map(Timestamp::from_epoch_millis)
             .unwrap_or(last_updated);
-        let question = final_assistant_text
+        let is_question = final_assistant_text
             .as_deref()
             .map(looks_like_question)
             .unwrap_or(false);
         AttentionState::NeedsYou {
-            question,
+            kind: if is_question {
+                NeedsKind::Question
+            } else {
+                NeedsKind::Nudge
+            },
             turn_ended,
         }
     };

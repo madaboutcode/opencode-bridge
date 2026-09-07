@@ -145,7 +145,8 @@ action is `client.md`'s domain (R6.5).
   - **running** — a turn is in progress. The card shows its live current
     action line (R6.3 line 3). Not urgent; sorts after `needs-you`.
   - **needs-you** — the harness's turn has ended and it's waiting on the
-    user. Two visual sub-states share this one underlying status:
+    user. Three visual sub-states share this one underlying status (widened
+    2026-09-07 from two — the added sub-state is **permission**, below):
     - **question badge** — the ended turn's final assistant message looks
       like a question. [REVIEW: OPEN — the exact detection rule/phrase
       list is unspecified. The only settled part is that it's checked once,
@@ -155,10 +156,28 @@ action is `client.md`'s domain (R6.5).
       'do you want', etc." and explicitly leaves as a placeholder, not a
       spec.] Shown with a distinct badge/color and sorted first among all
       sessions (`layout.md` R5.6, forward reference).
-    - **needs-you `Nm`** — ended turn, question heuristic didn't match.
-      Shows elapsed time since the turn ended; the number itself carries
-      the urgency ordering (longest-waiting sorts earlier), with no
-      separate "stalled" tier.
+    - **permission badge** — the harness itself reported the session
+      blocked on a permission prompt (a tool-call approval, or another
+      approval Claude gates the same way — `claude.md` R13/R14's
+      `PermissionRequest` and `Notification { notification_type:
+      "permission_prompt" }`), never inferred from message text the way
+      the question badge is. Visually distinct from both the question
+      badge and a plain `needs-you` tile — its own glyph, its own color,
+      and its own word ("permission") — never blended into either. Landed
+      2026-09-07 from a visual spike in a real terminal render
+      (`tmp/permission-spike/show.sh`, candidate 3): the lock glyph (Nerd
+      Font U+F023, `!` in plain mode) in red `#f7768e` —
+      `palette::STATUS_PERMISSION` / `palette::permission_glyph` — with a
+      unit test enforcing it collides with no identity hue and no
+      status/accent color (dashboard/CLAUDE.md's identity-must-not-overlap-
+      urgency rule). Where it sorts and how much tile weight it carries relative to
+      the question badge is `layout.md` R5.2/R5.6's concern, not
+      re-specified here (forward reference).
+    - **needs-you `Nm`** (plain nudge) — ended turn, neither the question
+      heuristic matched nor a permission prompt is pending. Shows elapsed
+      time since the turn ended; the number itself carries the urgency
+      ordering (longest-waiting sorts earlier), with no separate "stalled"
+      tier.
   - **idle** — outside the active window `W` (`overview.md` R3.2, forward
     reference). Shown only as context inside a project that has at least
     one `running`/`needs-you` session, or collapsed into an overflow chip.
@@ -169,7 +188,11 @@ action is `client.md`'s domain (R6.5).
   other non-question session; given instead a session whose turn ended 14
   minutes ago with no question match, when agentgrid evaluates it, then
   it shows `needs-you · 14m` with no badge, ordered by that elapsed time
-  among other plain `needs-you` sessions.
+  among other plain `needs-you` sessions; given instead a session the
+  harness itself reports as blocked on a permission prompt, when agentgrid
+  evaluates it, then it shows `needs-you` with the permission badge —
+  visually its own glyph/color/word, never the question badge or the plain
+  form — regardless of whether the pending text looks like a question.
 
 ## Session and project naming
 

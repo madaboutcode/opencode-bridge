@@ -34,7 +34,9 @@ use dashboard::claude::hook::{
 };
 use dashboard::claude::wire::{decode_envelope, DecodeError};
 use dashboard::claude::ClaudeAdapter;
-use dashboard::snapshot::{AttentionState, HarnessKind, SessionId, SessionSnapshot, Timestamp};
+use dashboard::snapshot::{
+    AttentionState, HarnessKind, NeedsKind, SessionId, SessionSnapshot, Timestamp,
+};
 use dashboard::HarnessAdapter;
 
 /// Fixed receipt timestamps (epoch millis), distinct and increasing.
@@ -245,7 +247,7 @@ async fn feature_real_socket_delivery_reaches_adapter_snapshot_and_gone() {
     assert_eq!(
         second_snapshot.attention,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: ts(R2)
         }
     );

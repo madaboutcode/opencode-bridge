@@ -305,10 +305,24 @@ fn notification_typed(
     notification_type: Option<&str>,
     received_at: u64,
 ) -> ClaudeIpcEnvelope {
+    notification_typed_with_message(session, cwd, notification_type, "idle", received_at)
+}
+
+/// Like `notification_typed`, but with an explicit `notification_message` —
+/// for the tests proving the blank-body fix (a `Notification`-only
+/// permission/question, with no `PermissionRequest`/`Elicitation`, must show
+/// its own message rather than nothing).
+fn notification_typed_with_message(
+    session: &str,
+    cwd: &str,
+    notification_type: Option<&str>,
+    notification_message: &str,
+    received_at: u64,
+) -> ClaudeIpcEnvelope {
     envelope(
         ClaudeEvent::Notification {
             notification_type: notification_type.map(str::to_string),
-            notification_message: "idle".to_string(),
+            notification_message: notification_message.to_string(),
         },
         session,
         cwd,
@@ -463,7 +477,7 @@ fn unmatched_elicitation_result_preserves_needs_you() {
     assert_eq!(
         snapshot.attention,
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Question,
             turn_ended: ts(R1),
         }
     );
@@ -580,7 +594,7 @@ fn unrelated_subagent_post_tool_events_do_not_clear_top_level_pending() {
         assert_eq!(
             top.attention,
             AttentionState::NeedsYou {
-                question: true,
+                kind: NeedsKind::Permission,
                 turn_ended: ts(R2),
             },
             "unrelated subagent tool must not clear top-level pending state"
@@ -597,7 +611,7 @@ fn stop_failure_as_first_event_admits_with_its_receipt_time() {
     assert_eq!(
         snapshot.attention,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: ts(R2)
         }
     );
@@ -790,7 +804,7 @@ fn recent_actions_ring_is_bounded_at_five_and_never_contains_current_action() {
 }
 
 #[test]
-fn permission_request_is_needs_you_question() {
+fn permission_request_is_needs_you_permission() {
     let mut state = ClaudeState::new(IdentityResolver);
     state.process(&prompt("sess-1", "/work/proj", "go", R1));
     let snapshot = single_snapshot(state.process(&permission_request(
@@ -802,7 +816,7 @@ fn permission_request_is_needs_you_question() {
     assert_eq!(
         snapshot.attention,
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Permission,
             turn_ended: ts(R2)
         }
     );
@@ -907,7 +921,7 @@ fn approval_path_permission_request_then_post_tool_use_clears_to_running() {
     assert_eq!(
         waiting.attention,
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Permission,
             turn_ended: ts(R2)
         }
     );
@@ -966,7 +980,7 @@ fn subagent_tool_call_clears_a_pending_permission_on_the_top_level_session() {
     assert_eq!(
         waiting.attention,
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Permission,
             turn_ended: ts(R2)
         }
     );
@@ -1036,7 +1050,7 @@ fn mismatched_tool_use_id_does_not_clear_the_pending_permission() {
     assert_eq!(
         still_waiting.attention,
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Permission,
             turn_ended: ts(R2)
         },
         "a denial for an unrelated tool_use_id must not clear this pending permission"
@@ -1062,7 +1076,7 @@ fn elicitation_then_elicitation_result_clears_to_running() {
     assert_eq!(
         waiting.attention,
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Question,
             turn_ended: ts(R2)
         }
     );
@@ -1234,7 +1248,7 @@ fn notification_idle_prompt_needs_you_and_clears_turn_started() {
     assert_eq!(
         notified.attention,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: ts(R3)
         }
     );
@@ -1254,42 +1268,166 @@ fn notification_idle_prompt_needs_you_and_clears_turn_started() {
     );
 }
 
+/// Shared body for the two `notification_type` sub-types that leave
+/// `turn_started` untouched (unlike `idle_prompt`) — split into
+/// per-sub-type tests below (2026-09-07) because `permission_prompt` and
+/// `agent_needs_input` now map to distinct `NeedsKind`s (`Permission` vs
+/// `Question`) instead of a shared `question: true`.
+fn assert_notification_needs_kind_keeps_turn_started(sub_type: &str, expected_kind: NeedsKind) {
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    state.process(&pre_tool("sess-1", "/work/proj", "Edit", None, R2));
+
+    let notified = single_snapshot(state.process(&notification_typed(
+        "sess-1",
+        "/work/proj",
+        Some(sub_type),
+        R3,
+    )));
+    assert_eq!(
+        notified.attention,
+        AttentionState::NeedsYou {
+            kind: expected_kind,
+            turn_ended: ts(R3)
+        },
+        "notification_type {sub_type:?} must set kind: {expected_kind:?}"
+    );
+
+    // Unlike idle_prompt, turn_started is untouched — the turn may
+    // still be running with a subprocess waiting on the user. A
+    // later tool event reuses the original turn start (R1), not
+    // its own receipt.
+    let resumed =
+        single_snapshot(state.process(&pre_tool("sess-1", "/work/proj", "Bash", None, R4)));
+    assert_eq!(
+        resumed.attention,
+        AttentionState::Running {
+            turn_started: ts(R1)
+        },
+        "notification_type {sub_type:?} must not clear turn_started"
+    );
+}
+
 #[test]
-fn notification_permission_prompt_and_agent_needs_input_are_question_and_keep_turn_started() {
-    for sub_type in ["permission_prompt", "agent_needs_input"] {
-        let mut state = ClaudeState::new(IdentityResolver);
-        state.process(&prompt("sess-1", "/work/proj", "go", R1));
-        state.process(&pre_tool("sess-1", "/work/proj", "Edit", None, R2));
+fn notification_permission_prompt_is_needs_you_permission_and_keeps_turn_started() {
+    // Item 4 of the brief's test list's counterpart — permission_prompt's
+    // own dedicated kind.
+    assert_notification_needs_kind_keeps_turn_started("permission_prompt", NeedsKind::Permission);
+}
 
-        let notified = single_snapshot(state.process(&notification_typed(
-            "sess-1",
-            "/work/proj",
-            Some(sub_type),
-            R3,
-        )));
-        assert_eq!(
-            notified.attention,
-            AttentionState::NeedsYou {
-                question: true,
-                turn_ended: ts(R3)
-            },
-            "notification_type {sub_type:?} must set question: true"
-        );
+#[test]
+fn notification_agent_needs_input_is_needs_you_question_and_keeps_turn_started() {
+    assert_notification_needs_kind_keeps_turn_started("agent_needs_input", NeedsKind::Question);
+}
 
-        // Unlike idle_prompt, turn_started is untouched — the turn may
-        // still be running with a subprocess waiting on the user. A
-        // later tool event reuses the original turn start (R1), not
-        // its own receipt.
-        let resumed =
-            single_snapshot(state.process(&pre_tool("sess-1", "/work/proj", "Bash", None, R4)));
-        assert_eq!(
-            resumed.attention,
-            AttentionState::Running {
-                turn_started: ts(R1)
-            },
-            "notification_type {sub_type:?} must not clear turn_started"
-        );
-    }
+// --- Permission's own identity (2026-09-07 NeedsKind widening) ---
+
+#[test]
+fn notification_permission_prompt_alone_sets_final_assistant_text_from_its_own_message() {
+    // Item 2: a Notification{permission_prompt} with no PermissionRequest
+    // ever observed previously left final_assistant_text blank (nothing
+    // ever wrote it). It must now fill in from the notification's own
+    // message.
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    let notified = single_snapshot(state.process(&notification_typed_with_message(
+        "sess-1",
+        "/work/proj",
+        Some("permission_prompt"),
+        "Bash wants to run `rm -rf build` — allow?",
+        R2,
+    )));
+    assert_eq!(
+        notified.attention,
+        AttentionState::NeedsYou {
+            kind: NeedsKind::Permission,
+            turn_ended: ts(R2)
+        }
+    );
+    assert_eq!(
+        notified.final_assistant_text.as_deref(),
+        Some("Bash wants to run `rm -rf build` — allow?")
+    );
+}
+
+#[test]
+fn permission_request_then_notification_permission_prompt_keeps_the_permission_request_text() {
+    // Item 3(a): PermissionRequest's own unconditional write must survive
+    // a later Notification{permission_prompt} for the same prompt — order
+    // independence.
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    state.process(&permission_request_with_input(
+        "sess-1",
+        "/work/proj",
+        "Bash",
+        r#"{"command":"rm -rf build"}"#,
+        "call-1",
+        R2,
+    ));
+    let notified = single_snapshot(state.process(&notification_typed_with_message(
+        "sess-1",
+        "/work/proj",
+        Some("permission_prompt"),
+        "a plainer notification-only message",
+        R3,
+    )));
+    assert_eq!(
+        notified.attention,
+        AttentionState::NeedsYou {
+            kind: NeedsKind::Permission,
+            turn_ended: ts(R3)
+        }
+    );
+    assert_eq!(
+        notified.final_assistant_text.as_deref(),
+        Some("allow: rm -rf build"),
+        "PermissionRequest's detailed text must not be overwritten by a \
+         later Notification's plainer message"
+    );
+}
+
+#[test]
+fn notification_permission_prompt_then_permission_request_ends_with_the_permission_request_text() {
+    // Item 3(b): the reverse order — Notification arrives first (filling
+    // final_assistant_text from its own message since nothing was set
+    // yet), then PermissionRequest arrives and overwrites it up to its own
+    // more detailed text.
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    let notified = single_snapshot(state.process(&notification_typed_with_message(
+        "sess-1",
+        "/work/proj",
+        Some("permission_prompt"),
+        "a plainer notification-only message",
+        R2,
+    )));
+    assert_eq!(
+        notified.final_assistant_text.as_deref(),
+        Some("a plainer notification-only message")
+    );
+
+    let requested = single_snapshot(state.process(&permission_request_with_input(
+        "sess-1",
+        "/work/proj",
+        "Bash",
+        r#"{"command":"rm -rf build"}"#,
+        "call-1",
+        R3,
+    )));
+    assert_eq!(
+        requested.attention,
+        AttentionState::NeedsYou {
+            kind: NeedsKind::Permission,
+            turn_ended: ts(R3)
+        }
+    );
+    assert_eq!(
+        requested.final_assistant_text.as_deref(),
+        Some("allow: rm -rf build"),
+        "PermissionRequest's own unconditional write must overwrite the \
+         earlier Notification's plainer text"
+    );
 }
 
 #[test]
@@ -1321,7 +1459,7 @@ fn stop_ends_the_turn_and_clears_turn_started() {
     assert_eq!(
         stopped.attention,
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: ts(R3)
         }
     );
@@ -1336,6 +1474,56 @@ fn stop_ends_the_turn_and_clears_turn_started() {
         AttentionState::Running {
             turn_started: ts(R4)
         }
+    );
+}
+
+#[test]
+fn stop_already_clears_a_notification_driven_permission_needs_you_when_it_fires() {
+    // Phase 2b assessment (escalated, not a new fix — see the implementer's
+    // report): a top-level Stop unconditionally overwrites turn_ended/
+    // final_assistant_text (see the arm above), so it already clears any
+    // stale Notification-driven Permission state whenever Stop actually
+    // fires — no code change was needed for that case. The gap the brief
+    // described (a reject/abort with NO following event at all) can't be
+    // closed from inside the Stop arm, since by definition nothing fires
+    // in that case; this test only documents the already-correct behavior
+    // for when Stop does fire.
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    let notified = single_snapshot(state.process(&notification_typed_with_message(
+        "sess-1",
+        "/work/proj",
+        Some("permission_prompt"),
+        "Bash wants to run `rm -rf build` — allow?",
+        R2,
+    )));
+    assert_eq!(
+        notified.attention,
+        AttentionState::NeedsYou {
+            kind: NeedsKind::Permission,
+            turn_ended: ts(R2)
+        }
+    );
+
+    let stopped = single_snapshot(state.process(&stop_with_message(
+        "sess-1",
+        "/work/proj",
+        "Never mind, done.",
+        None,
+        R3,
+    )));
+    assert_eq!(
+        stopped.attention,
+        AttentionState::NeedsYou {
+            kind: NeedsKind::Nudge,
+            turn_ended: ts(R3)
+        },
+        "Stop already replaces a stale notification-driven Permission state \
+         with its own attention mapping whenever it fires"
+    );
+    assert_eq!(
+        stopped.final_assistant_text.as_deref(),
+        Some("Never mind, done.")
     );
 }
 
@@ -1355,7 +1543,7 @@ fn top_level_stop_ending_in_a_question_sets_question_true() {
     assert_eq!(
         stopped.attention,
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Question,
             turn_ended: ts(R2)
         },
         "a top-level Stop whose text looks like a question sets question: true"

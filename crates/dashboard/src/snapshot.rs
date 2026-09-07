@@ -126,12 +126,24 @@ pub enum AttentionState {
         turn_started: Timestamp,
     },
     NeedsYou {
-        question: bool,
+        kind: NeedsKind,
         turn_ended: Timestamp,
     },
     Idle {
         last_update: Timestamp,
     },
+}
+
+/// `NeedsYou`'s sub-state (widened from a `question: bool` flag): a plain
+/// nudge, an open question, or a permission prompt. The opencode adapter
+/// only ever produces `Nudge`/`Question` — `Permission` is Claude-only
+/// today (`claude/state.rs`'s `PermissionRequest`/`Notification
+/// { notification_type: "permission_prompt" }` mapping).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum NeedsKind {
+    Nudge,
+    Question,
+    Permission,
 }
 
 /// One session's complete current state, as handed across the

@@ -14,6 +14,14 @@ elicitation exit paths, each individually bounded. This file describes the
 current, widened contract; where a design note below says "unchanged," it
 means unchanged since the cited revision.
 
+Widened again 2026-09-07 (`tasks/2026-09-07-dashboard-permission-attention.
+requirements.md`): `AttentionState::NeedsYou`'s `question: bool` flag split
+into `NeedsKind { Nudge, Question, Permission }` (`snapshot::NeedsKind`), so
+a permission prompt renders as its own distinct sub-state rather than
+sharing the question badge. No event, field, or clearing rule changed —
+only how many distinct `NeedsYou` sub-states one `bool` vs. one enum can
+express.
+
 ## Problem Model
 
 `hook` produces a typed, versioned `ClaudeIpcEnvelope` containing exactly the
@@ -139,8 +147,10 @@ without changing the layer shape.
   `parent_id = Some(top)`, and shares the parent's already-resolved
   `project_id` when the parent is tracked (resolved independently from the
   event's own `cwd` otherwise — event ordering is not guaranteed, R17).
-- A tracked session's `pending_tool_use_id` (set by `PermissionRequest`/
-  `Elicitation`, alongside `NeedsYou { question: true }`) clears on any
+- A tracked session's `pending_tool_use_id` (set by `PermissionRequest`,
+  alongside `NeedsYou { kind: Permission }`, or by `Elicitation`, alongside
+  `NeedsYou { kind: Question }` — widened 2026-09-07 from a `question: bool`
+  flag, `snapshot::NeedsKind`) clears on any
   subsequent accepted event whose own `tool_use_id` (`ClaudeEvent::
   tool_use_id`) matches it — `PermissionDenied`, `ElicitationResult`,
   `PostToolUse`, and `PostToolUseFailure` all qualify, whichever arrives
@@ -197,9 +207,33 @@ passed straight to snapshot construction.
   provisional. This module records local receipt time in `last_updated` and
   leaves active-window reclassification to the core; it does not invent
   adapter-side expiry or removal. Final policy remains deferred (R17).
-- `Notification`'s many sub-types are deliberately not mapped to distinct
-  attention/content changes — only `last_updated` advances. A future need to
-  distinguish them is a new mapping decision, not a bug in this one.
+- `Notification`'s three attention-worthy sub-types (`idle_prompt`,
+  `permission_prompt`, `agent_needs_input`) are mapped to distinct
+  `NeedsKind` values — `Nudge`, `Permission`, and `Question` respectively
+  (widened 2026-09-07, `claude.md` R13/R14; `snapshot::NeedsKind`). Every
+  other sub-type (`None`, or anything not in this list) still advances only
+  `last_updated`, unchanged from the original design. `permission_prompt`/
+  `agent_needs_input` also fill the tile's body text from
+  `notification_message`, but only when it is currently unset:
+  `PermissionRequest`'s own unconditionally-written tool-name-and-argument
+  text always wins over this plainer `Notification` fallback for the same
+  prompt, regardless of which of the two events arrives first (see
+  `state.rs`'s `Notification`/`PermissionRequest` match arms and their doc
+  comments for the exact directionality rule). A future need to distinguish
+  the remaining, still-unmapped sub-types is a new mapping decision, not a
+  bug in this one.
+- A `Notification`-driven `NeedsYou` carries no `tool_use_id` to correlate a
+  clear against, unlike `PermissionRequest`/`Elicitation` (see `state.rs`'s
+  module doc, "`Notification` attention mapping"), so it clears only on the
+  next event that unconditionally sets attention — any `UserPromptSubmit`
+  or tool event — or on `Stop`. **Known limitation:** if the user rejects
+  or aborts a permission prompt whose only observed event was `Notification`
+  (no `PermissionRequest`/`PermissionDenied` ever arrived for it) and no
+  further event of any kind ever arrives for that session afterward, the
+  permission badge persists indefinitely — there is nothing left to clear
+  it against. This falls inside the adapter-side staleness/expiry domain
+  `claude.md` R17 already defers, not a bug in this mapping; it is not
+  fixed here.
 - `wire_title`/`files_touched` have no evidence-backed source field on any
   of the fifteen events and stay `None`/empty; inventing a mapping for
   either would violate the same evidence discipline that unblocked this

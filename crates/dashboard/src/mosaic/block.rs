@@ -9,10 +9,10 @@
 //! as a known cost, not yet measured against this render path's real
 //! frame budget.
 //!
-//! Session blocks only ever render `State::Running` or a "waiting" bucket
-//! (`State::Question`/`State::NeedsYou` collapsed together — the task
-//! briefing is explicit that `Blocked` doesn't exist yet and only
-//! Running/NeedsYou-as-waiting/Idle should render): `State::Idle` never
+//! Session blocks only ever render `State::Running`, a "waiting" bucket
+//! (`State::Question`/`State::NeedsYou` collapsed together), or `State::
+//! Permission`'s own bucket (distinct color/glyph/word, `visuals.md`
+//! R6.7's permission sub-state — see `Bucket` below): `State::Idle` never
 //! reaches here, because `layout::build_region` already excludes idle
 //! sessions from tiling (they fold into the frame border's `+N` instead),
 //! and `view::build_projects` already drops idle *subagents* from a
@@ -45,17 +45,24 @@ pub(super) struct BlockReport {
     pub regime: &'static str,
 }
 
-/// The two buckets a rendered session block ever shows (see module doc for
-/// why `State::Idle` never reaches this function).
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The three buckets a rendered session block ever shows (see module doc for
+/// why `State::Idle` never reaches this function). `Permission` is its own
+/// bucket — the permission sub-state's distinct color/glyph/word landed
+/// 2026-09-07 from the visual spike (`palette::STATUS_PERMISSION`,
+/// `palette::permission_glyph`) — rather than folding into `Waiting` like
+/// `Question` does, because a permission prompt is a harness-reported fact,
+/// not a text heuristic, and gets its own look (`visuals.md` R6.7).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Bucket {
     Waiting,
     Running,
+    Permission,
 }
 
 fn resolve_bucket(state: State) -> Bucket {
     match state {
         State::Question | State::NeedsYou => Bucket::Waiting,
+        State::Permission => Bucket::Permission,
         State::Running => Bucket::Running,
         State::Idle => {
             // FALLBACK-OK: unreachable under the current call graph (see
@@ -73,6 +80,7 @@ fn bucket_color(bucket: Bucket) -> ratatui::style::Color {
     match bucket {
         Bucket::Waiting => palette::STATUS_NEEDS_YOU,
         Bucket::Running => palette::STATUS_RUNNING,
+        Bucket::Permission => palette::STATUS_PERMISSION,
     }
 }
 
@@ -107,15 +115,19 @@ fn bucket_word(bucket: Bucket) -> &'static str {
     match bucket {
         Bucket::Waiting => "waiting",
         Bucket::Running => "running",
+        Bucket::Permission => "permission",
     }
 }
 
 /// Waiting's glyph is `●` in both icon modes and Running's is the braille
-/// spinner in both modes (design's "Chosen direction" section).
+/// spinner in both modes (design's "Chosen direction" section). Permission's
+/// glyph (Ajeesh's 2026-09-07 pick) is the Nerd Font lock, with a `!`
+/// fallback in Plain mode — see `palette::permission_glyph`.
 fn bucket_glyph(bucket: Bucket, tick: usize) -> &'static str {
     match bucket {
         Bucket::Waiting => "●",
         Bucket::Running => palette::running_glyph(tick),
+        Bucket::Permission => palette::permission_glyph(),
     }
 }
 
@@ -467,13 +479,15 @@ pub(super) fn render(
     let title_budget = wiu.saturating_sub(left_len + 1 + state_len).max(1);
     let title_shown = truncate_ellipsis(&title_text, title_budget);
     // Design ("Color by status, with restraint"): title text takes the
-    // state color for a session that needs the user (waiting today,
-    // blocked once that state exists) — running and idle titles stay
+    // state color for a session that needs the user (Waiting and
+    // Permission both) — running and idle titles stay
     // `TEXT_PRIMARY`. 2026-09-06: selection no longer overrides this —
     // selection owns the stripe (and the `▸` above) instead, so a
     // selected tile's title keeps its normal state/primary color.
     let title_color = match bucket {
-        Bucket::Waiting => bucket_color(bucket),
+        // Permission also "needs the user" — same title-color treatment as
+        // Waiting.
+        Bucket::Waiting | Bucket::Permission => bucket_color(bucket),
         Bucket::Running => palette::TEXT_PRIMARY,
     };
     left_len += title_shown.chars().count();
@@ -556,7 +570,10 @@ pub(super) fn render(
                 remaining -= take;
             }
         }
-        Bucket::Waiting => {
+        // Permission's body content reuses Waiting's exactly:
+        // `final_assistant_text` carries the "allow: X"/
+        // notification text the same way a plain question's does.
+        Bucket::Waiting | Bucket::Permission => {
             if remaining > 0 {
                 let stripped = strip_markdown(&s.assistant_text);
                 let body_w = wiu.saturating_sub(2).max(1);

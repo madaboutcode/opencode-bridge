@@ -78,3 +78,45 @@ fn spark_glyph_height_uses_the_total_of_both_sources() {
         "subagent changes (4) outnumber own (3), so the cell must be purple"
     );
 }
+
+/// The advisor's close-gate constraint on the 2026-09-07 permission visual,
+/// enforced rather than just avoided once: `STATUS_PERMISSION` (Ajeesh's
+/// pick, Tokyo Night red `#f7768e`) must not equal any of the four
+/// project-identity hues (`IDENTITY_HUES` — dashboard/CLAUDE.md's "identity
+/// colors must not overlap urgency colors") nor any other status/accent
+/// color a tile can show. Lives here rather than in `mosaic`'s test module
+/// because `IDENTITY_HUES` is private to this module — an external test
+/// could only re-list the hues by hand and silently drift when the palette
+/// changes.
+#[test]
+fn status_permission_equals_no_identity_hue_or_status_accent_color() {
+    let permission = STATUS_PERMISSION;
+    for hue in IDENTITY_HUES {
+        assert_ne!(
+            permission, hue,
+            "STATUS_PERMISSION must not reuse an identity hue ({hue:?})"
+        );
+    }
+    for color in [STATUS_RUNNING, STATUS_NEEDS_YOU, ACCENT, SPARK_SUBAGENT] {
+        assert_ne!(
+            permission, color,
+            "STATUS_PERMISSION must not collide with a status/accent color ({color:?})"
+        );
+    }
+}
+
+/// Nerd mode is this binary's test default (`icon_mode()`), so the public
+/// accessor is the lock without needing `set_icon_mode`.
+#[test]
+fn permission_glyph_is_the_lock_in_nerd_mode() {
+    assert_eq!(permission_glyph(), "\u{f023}");
+}
+
+/// The lock is Nerd-Font-only; Plain mode must fall back to the spike's
+/// agreed `!`. Exercised through `permission_glyph_for` directly (same
+/// `OnceLock` reasoning as `harness_glyph_for`'s own Plain-mode test).
+#[test]
+fn permission_glyph_falls_back_to_bang_in_plain_mode() {
+    assert_eq!(permission_glyph_for(IconMode::Plain), "!");
+    assert_eq!(permission_glyph_for(IconMode::Nerd), "\u{f023}");
+}

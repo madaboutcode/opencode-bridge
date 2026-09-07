@@ -203,7 +203,7 @@ fn question_and_plain_needs_you_map_to_distinct_states() {
         sid("q"),
         pid("/tmp/proj"),
         AttentionState::NeedsYou {
-            question: true,
+            kind: NeedsKind::Question,
             turn_ended: Timestamp::from_epoch_millis(0),
         },
     );
@@ -211,12 +211,31 @@ fn question_and_plain_needs_you_map_to_distinct_states() {
         sid("p"),
         pid("/tmp/proj"),
         AttentionState::NeedsYou {
-            question: false,
+            kind: NeedsKind::Nudge,
             turn_ended: Timestamp::from_epoch_millis(0),
         },
     );
     let projects = build_projects(&[question, plain], &naming, now, &no_activity());
     assert_eq!(projects[0].sessions[0].state, State::Question);
     assert_eq!(projects[0].sessions[1].state, State::NeedsYou);
+    assert_eq!(projects[0].sessions[0].wait_m, Some(2));
+}
+
+#[test]
+fn permission_needs_kind_maps_to_its_own_distinct_state() {
+    // Item 8: NeedsKind::Permission must reach its own State::Permission —
+    // never collapsed into State::Question or State::NeedsYou.
+    let naming = NamingClaimMap::new();
+    let now = Timestamp::from_epoch_millis(120_000);
+    let permission = base_snapshot(
+        sid("perm"),
+        pid("/tmp/proj"),
+        AttentionState::NeedsYou {
+            kind: NeedsKind::Permission,
+            turn_ended: Timestamp::from_epoch_millis(0),
+        },
+    );
+    let projects = build_projects(&[permission], &naming, now, &no_activity());
+    assert_eq!(projects[0].sessions[0].state, State::Permission);
     assert_eq!(projects[0].sessions[0].wait_m, Some(2));
 }

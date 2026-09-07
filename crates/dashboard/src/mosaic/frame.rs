@@ -46,7 +46,7 @@ fn state_counts(project: &ProjectView) -> (usize, usize) {
     let mut run = 0usize;
     for s in &project.sessions {
         match s.state {
-            State::Question | State::NeedsYou => need += 1,
+            State::Question | State::NeedsYou | State::Permission => need += 1,
             State::Running => run += 1,
             State::Idle => {}
         }

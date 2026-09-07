@@ -118,8 +118,10 @@ R6.4-R6.6).
 
 - **R5.2** — Each session tile's weight (the squarify algorithm's input for
   the per-region pass, R5) is the same urgency-based per-session weight
-  R5.1 sums for the whole region: `running` = 3, `needs-you` (either
-  sub-state — question badge or plain, `visuals.md` R6.7) = 2. (Status still
+  R5.1 sums for the whole region: `running` = 3, `needs-you` (any of its
+  three sub-states — question badge, permission badge, or plain,
+  `visuals.md` R6.7, widened 2026-09-07 to add the permission badge) = 2.
+  (Status still
   governs color, glyph, and sort order per `visuals.md` R6.1/R6.7 — never
   tile area.) Idle (out-of-window) sessions
   are pulled out of the tile packing entirely and carry no weight of their
@@ -245,6 +247,15 @@ R6.4-R6.6).
   - `12 ≤ wi < 16`: shortened — badge ` ? 9m `, `need · 22m`, `run · 3m`,
     `idle · 51m`.
 
+  The permission sub-state (`visuals.md` R6.7, widened 2026-09-07) gets the
+  same two-width treatment as the question badge above — its own badge form
+  at both widths. Its glyph/color landed in the visual spike (red `#f7768e`
+  + lock, `visuals.md` R6.7); its exact status-line text at the two widths
+  stays unspecified for the same reason the question/plain-needs-you badge
+  forms above do — this table's content regime has not been reconciled with
+  the renderer's collapsed waiting bucket, a pre-existing design decision
+  (not a permission-work gap) tracked at the close gate.
+
   Elapsed time is measured differently per state: needs-you counts since the
   turn ended; running counts since the current turn started; idle counts
   since the session's last update. If the session has subagents
@@ -255,11 +266,15 @@ R6.4-R6.6).
   ### Compact form (`wi ≥ 12`, `h = 3–4`)
 
   Row 1: `glyph nick`, bold, in the state's color. Row 2: one content line,
-  truncated with `…` — for `question` it's the first line of the session's
-  final assistant text; for `running` it's the current action (R6.5, see
-  `client.md`); for `needs-you` (plain) and `idle` it's the wire title. Row
-  3: the status line. Row 4, only if `h = 4`: the first subagent line
-  (`↳ nick action`, truncated) if the session has one, else blank.
+  truncated with `…` — for `question` and `permission` alike (`visuals.md`
+  R6.7, widened 2026-09-07 — the permission sub-state shares this same
+  content-line rule) it's the first line of the session's final assistant
+  text (a synthesized "allow: X" string or the elicitation's own request
+  text, for permission — `claude.md` R14); for `running` it's the current
+  action (R6.5, see `client.md`); for `needs-you` (plain) and `idle` it's
+  the wire title. Row 3: the status line. Row 4, only if `h = 4`: the first
+  subagent line (`↳ nick action`, truncated) if the session has one, else
+  blank.
 
   ### Extended form (`wi ≥ 12`, `h ≥ 5`)
 
@@ -291,9 +306,15 @@ R6.4-R6.6).
      entries shown brighter. Shows the most recent `k` entries that fit,
      one entry per row, each truncated to fit.
 
-  **Question**
+  **Question and Permission** (the same block order serves both needs-you
+  sub-states — widened 2026-09-07 to name Permission explicitly, now that
+  agentgrid distinguishes a permission prompt from a plain question as its
+  own sub-state, `visuals.md` R6.7; block 2 is the one row that differs
+  between them)
   1. `glyph nick`, bold
-  2. the question badge
+  2. the question badge, for a `question`-kind session, or the permission
+     badge, for a `permission`-kind session (`visuals.md` R6.7) — never
+     both on the same tile, and never blended into one badge
   3. (blank row +) **elastic** — what is being asked: the assistant's own
      final text when the turn ended by asking a question (`Stop`), or, for a
      pending permission or elicitation request, a synthesized "allow: X"
@@ -303,7 +324,8 @@ R6.4-R6.6).
      replaced with `⋯`.
   4. (blank row +) `you: <last user prompt>`, dim, wraps up to 3 rows
   5. (blank row +) wire title, dim, wraps up to 2 rows
-  6. subagent lines (rare on a question tile; placed after the title)
+  6. subagent lines (rare on a question or permission tile; placed after
+     the title)
 
   When the fixed blocks don't all fit, they're dropped in this order: 6,
   then 5, then 4. The elastic block (3) always keeps at least 1 row as long
@@ -328,12 +350,13 @@ R6.4-R6.6).
 - **R5.4** — The viewport is the full terminal frame area. The grid (both
   squarify passes) is recomputed on every terminal resize event, and
   whenever a session crosses into or out of the active window `W`
-  (`overview.md` R3), or switches between `running` and `needs-you` (either
-  sub-state) — the two triggers that can change a project's or session's
-  weight (R5.1/R5.2). Nothing else forces a recompute: a new current-action
-  line, a subagent being added or removed, a `needs-you` session's wait
-  clock ticking up, or the question badge toggling on/off all redraw their
-  tile's own content on the next frame without moving or resizing any Rect.
+  (`overview.md` R3), or switches between `running` and `needs-you` (any of
+  its three sub-states — `visuals.md` R6.7) — the two triggers that can
+  change a project's or session's weight (R5.1/R5.2). Nothing else forces a
+  recompute: a new current-action line, a subagent being added or removed, a
+  `needs-you` session's wait clock ticking up, or the question or permission
+  badge toggling on/off all redraw their tile's own content on the next
+  frame without moving or resizing any Rect.
   A larger terminal fits more project regions per row and more tiles per
   region, at proportionally larger sizes — it never just stretches existing
   boxes into empty space.
@@ -393,9 +416,11 @@ R6.4-R6.6).
 
 - **R5.6** — At most 3 session tiles are shown per project at once. When
   more than 3 active sessions exist in a project, the visible 3 are chosen
-  in this order: sessions needing a reply first (question badge, R6.7),
-  then longest-waiting needs-you next, then running, then most recently
-  updated idle. Everything beyond the visible 3 collapses into one small,
+  in this order: sessions needing a reply first (question badge or
+  permission badge — the two are tied for this priority today, `visuals.md`
+  R6.7, widened 2026-09-07), then longest-waiting needs-you next, then
+  running, then most recently updated idle. Everything beyond the visible 3
+  collapses into one small,
   unweighted overflow chip (`+N idle` / `+N sessions`) rather than being
   tiled. Subagent sessions (sessions whose `parentID` points at another
   session) are shown as first-class tiles with a `↳` prefix inside their
@@ -413,6 +438,15 @@ R6.4-R6.6).
   project, then the visible tiles are the question session, the 20m
   needs-you session, and one running session (in that priority order), and
   the remaining 2 sessions collapse into a `+2 sessions` chip.
+
+  Scenario: Given a project with 4 active sessions — 1 question, 1
+  permission, and 2 running — when agentgrid renders that project, then
+  both the question and the permission session are chosen for the visible
+  3 ahead of either running session, tied for first priority (today's
+  question/permission tie, above) — the running session fills the third
+  slot, and which of the two tied sessions sorts first between themselves
+  is not specified, only that both outrank every plain
+  `needs-you`/`running`/`idle` session.
 
 - **R5.7** — Project region screen position is **not guaranteed stable**,
   and this is a deliberate reversal of an earlier decision, not an

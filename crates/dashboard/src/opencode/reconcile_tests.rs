@@ -67,11 +67,8 @@ fn stopped_session_with_question_text_gets_needs_you_question() {
     let mut cache = ProjectIdentityCache::new(IdentityResolver);
     let snap = upsert_snapshot(&mut sessions, &mut cache, &info, Some(&messages));
     match snap.attention {
-        AttentionState::NeedsYou {
-            question,
-            turn_ended,
-        } => {
-            assert!(question);
+        AttentionState::NeedsYou { kind, turn_ended } => {
+            assert_eq!(kind, NeedsKind::Question);
             assert_eq!(turn_ended, Timestamp::from_epoch_millis(5_000));
         }
         other => panic!("expected NeedsYou, got {other:?}"),
@@ -98,7 +95,7 @@ fn stopped_session_without_question_text_gets_plain_needs_you() {
     let mut cache = ProjectIdentityCache::new(IdentityResolver);
     let snap = upsert_snapshot(&mut sessions, &mut cache, &info, Some(&messages));
     match snap.attention {
-        AttentionState::NeedsYou { question, .. } => assert!(!question),
+        AttentionState::NeedsYou { kind, .. } => assert_eq!(kind, NeedsKind::Nudge),
         other => panic!("expected NeedsYou, got {other:?}"),
     }
 }

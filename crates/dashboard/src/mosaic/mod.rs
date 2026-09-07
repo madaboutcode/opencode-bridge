@@ -264,7 +264,11 @@ fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
             hc.sessions += 1;
             match s.state {
                 State::Question => hc.q += 1,
-                State::NeedsYou => hc.need += 1,
+                // Permission is a needs-you sub-state (`snapshot::NeedsKind`
+                // doc comment) — folded into the same aggregate counter as
+                // plain NeedsYou; the per-tile look stays distinct
+                // (`block.rs`'s `Bucket::Permission`).
+                State::NeedsYou | State::Permission => hc.need += 1,
                 State::Running => hc.run += 1,
                 State::Idle => hc.idle += 1,
             }
@@ -283,8 +287,9 @@ fn hidden_projects(projects: &[ProjectView]) -> Vec<(String, usize)> {
 
 /// Design rule 4: ` ↪ sessions` in accent bold, `  N projects · M
 /// sessions` dim, right-aligned `● K need you   ▶ R running` (the
-/// need-you count is `Question` + `NeedsYou` combined — this render path
-/// never distinguishes the two, see `block.rs`'s `Bucket` doc comment).
+/// need-you count is `Question` + `NeedsYou` + `Permission` combined — this
+/// render path never distinguishes them, see `block.rs`'s `Bucket` doc
+/// comment).
 /// The running mark here is the static one, not the animated spinner — a
 /// count, not "this one thing is running right now"
 /// (`palette::running_glyph`'s doc comment).

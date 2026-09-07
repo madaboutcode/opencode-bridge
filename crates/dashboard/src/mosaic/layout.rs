@@ -197,10 +197,16 @@ fn pack_by_weight(items: &[(usize, f64)], area: Rect) -> Vec<(usize, Rect)> {
         .collect()
 }
 
-/// Sort key for tiling: question -> needs-you (longest wait first) -> running -> idle.
+/// Sort key for tiling: question/permission (tied — see below) -> needs-you
+/// (longest wait first) -> running -> idle.
 fn session_order_key(s: &SessionView) -> (u8, i64) {
     match s.state {
-        State::Question => (0, -(s.wait_m.unwrap_or(0) as i64)),
+        // `Permission` shares Question's tier: both were the same
+        // `question: true` state before `NeedsKind` split them, so tying
+        // them here preserves prior ordering exactly — the scoping gate
+        // kept the tie (no new prioritization for permission; `layout.md`
+        // R5.6 documents it).
+        State::Question | State::Permission => (0, -(s.wait_m.unwrap_or(0) as i64)),
         State::NeedsYou => (1, -(s.wait_m.unwrap_or(0) as i64)),
         State::Running => (2, 0),
         State::Idle => (3, 0),
@@ -237,7 +243,7 @@ fn session_order_key(s: &SessionView) -> (u8, i64) {
 /// squarify pass) is unchanged.
 fn tile_weight(s: &SessionView) -> f64 {
     match s.state {
-        State::Question | State::NeedsYou => WEIGHT_NEEDS_YOU,
+        State::Question | State::NeedsYou | State::Permission => WEIGHT_NEEDS_YOU,
         State::Running => WEIGHT_RUNNING,
         State::Idle => 0.0,
     }
@@ -471,9 +477,10 @@ fn build_region(
 
 /// One top-level session's coarse bucket for [`LayoutCache`]'s reflow gate
 /// (`layout.md` R5.4, as revised): whether it's mid-turn, waiting on the
-/// user, or outside the active window. `Question` and `NeedsYou` collapse to
-/// the same bucket deliberately — the question sub-badge is not one of the
-/// two named triggers, only the running<->needs-you transition is.
+/// user, or outside the active window. `Question`, `Permission`, and
+/// `NeedsYou` collapse to the same bucket deliberately — the question/
+/// permission sub-badges are not one of the two named triggers, only the
+/// running<->needs-you transition is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ReflowBucket {
     Running,
@@ -484,7 +491,7 @@ enum ReflowBucket {
 fn reflow_bucket(state: State) -> ReflowBucket {
     match state {
         State::Running => ReflowBucket::Running,
-        State::Question | State::NeedsYou => ReflowBucket::NeedsYou,
+        State::Question | State::NeedsYou | State::Permission => ReflowBucket::NeedsYou,
         State::Idle => ReflowBucket::Idle,
     }
 }
