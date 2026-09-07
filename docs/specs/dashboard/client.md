@@ -29,7 +29,7 @@ R1.4–R1.8, R4, R6.4–R6.6.
 - [Staleness](#staleness) — R1.7
 - [Harness-tag slot](#harness-tag-slot) — R1.8
 - [The Claude hook adapter (opt-in, experimental)](#the-claude-hook-adapter-opt-in-experimental)
-- [The opencode adapter's own mechanism](#the-opencode-adapters-own-mechanism) — R4
+- [The opencode adapter's own mechanism](#the-opencode-adapters-own-mechanism) — R4-R4.1
 - [Tool-call correlation (opencode adapter internals)](#tool-call-correlation-opencode-adapter-internals) — R6.4
 - [Action-line rendering (opencode adapter internals)](#action-line-rendering-opencode-adapter-internals) — R6.5-R6.6
 - [Known implementation gap: adapter's session-metadata source](#known-implementation-gap-adapters-session-metadata-source)
@@ -354,6 +354,26 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   sweep runs, then it re-fetches session state via REST and corrects any
   snapshot that the dropped SSE connection would otherwise have left stale.
 
+- **R4.1** — A session whose current tool call is opencode's built-in
+  `question` tool (the ask-the-user tool — see R6.6) reads as needing the
+  user regardless of what the wire's own running/idle timing says. Confirmed
+  directly against a live opencode2 session: while `question` sits
+  unanswered, the session's `outcome`/`idle` fields keep reporting the turn
+  as still running, indefinitely — the tool holds the turn open on the wire
+  for as long as it waits. The tool name is itself a harness-reported fact
+  the adapter can see directly, so it overrides the running/idle read rather
+  than falling through to it. [REVIEW: the general mechanism this overrides
+  — deriving `Running` from wire timing, and `NeedsYou`'s `question` flag
+  from a text heuristic on the final assistant message once a turn has
+  ended — has no R-number of its own anywhere in this spec tree yet, despite
+  being implemented; this entry covers only the new `question`-tool
+  override, not a backfill of that pre-existing mechanism.]
+
+  Scenario: Given a session's current tool call is `question` and its wire
+  `outcome` is still absent (still running by wire timing alone), when the
+  adapter builds that session's snapshot, then it reads as needing the user,
+  not running.
+
 ## Tool-call correlation (opencode adapter internals)
 
 - **R6.4** — Confirmed field shapes on opencode's SSE wire: a
@@ -386,6 +406,9 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
     truncate to tile width with `…`.
   - `edit` → `"editing: "` + basename of `input.path` (fall back to the full
     relative path if it fits).
+  - `question` → `"asking: "` + the first entry's `question` text from
+    `input.questions` (verbatim model wording, no rendering invented; a
+    call can carry more than one question, only the first is shown).
   - any other/unrecognized `name` → `"running: <name>"` (generic fallback,
     no arg parsing).
 
@@ -405,11 +428,16 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   available width.
 
 - **R6.6** — Full tool-name vocabulary confirmed to exist on opencode's wire:
-  `shell, edit, grep, write, skill, subagent, glob, patch, read`. Confirmed
-  live `input`/`success` shapes for 7 of the 9 — `shell, edit, grep, write,
-  skill, subagent, read` — see
+  `shell, edit, grep, write, skill, subagent, glob, patch, read, question`.
+  Confirmed live `input`/`success` shapes for 8 of the 10 — `shell, edit,
+  grep, write, skill, subagent, read, question` — see
   `docs/internal/opencode-sse-event-catalog-2026-09-01.md` §3 for the exact
-  field shapes of each.
+  field shapes of the first 7; `question`'s shape (`input.questions[]`, each
+  with `header`/`question`/`options[].{label,description}`) was confirmed
+  separately, live, on 2026-09-07 (this entry's own source) — the
+  2026-09-01 catalog predates this tool and does not mention it. `question`
+  is opencode's built-in ask-the-user tool; see R4.1 for the attention-state
+  consequence of a session currently blocked on one.
 
   [REVIEW: OPEN — `glob` and `patch` are unconfirmed. Both were offered to
   the model in the same test session that confirmed the other 7, but it

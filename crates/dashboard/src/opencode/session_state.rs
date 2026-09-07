@@ -32,14 +32,34 @@ pub(crate) struct TrackedSession {
     /// turn start," so this is the adapter's own observation, not a value
     /// read off the wire.
     pub(crate) turn_started: Option<Timestamp>,
+    /// Set when the session's current tool call is opencode's built-in
+    /// `question` tool (the ask-the-user tool) — the wall-clock time that
+    /// call was recorded. While this is `Some`, the turn is blocked on an
+    /// unanswered clarifying question and the wire's own `outcome`/`idle`
+    /// timing still reports the turn as running (`reconcile::build_snapshot`
+    /// must treat this as `NeedsYou`, not `Running`, ahead of that wire
+    /// check). Cleared back to `None` the moment any other tool call is
+    /// recorded — whether the question got answered or the model just moved
+    /// on, `current_action` itself already rotates on every call the same
+    /// way, so this needs no separate completion signal.
+    pub(crate) awaiting_question_since: Option<Timestamp>,
 }
 
 impl TrackedSession {
     /// Called on `session.tool.called` once a call id resolves to a
     /// rendered action line: rotates the previous `current_action` (if any)
     /// into the recent-actions ring before replacing it, and — for
-    /// `edit`/`write` tools — records the touched path.
-    pub(crate) fn record_action(&mut self, tool_name: &str, path: Option<&str>, line: String) {
+    /// `edit`/`write` tools — records the touched path. `now` is this
+    /// adapter's own observation of wall-clock time (there is no wire field
+    /// for "when was this call recorded"), passed in rather than read via
+    /// `Timestamp::now()` here so tests can control it.
+    pub(crate) fn record_action(
+        &mut self,
+        tool_name: &str,
+        path: Option<&str>,
+        line: String,
+        now: Timestamp,
+    ) {
         if let Some(previous) = self.current_action.take() {
             if self.recent_actions.len() == RECENT_ACTIONS_CAP {
                 self.recent_actions.pop_front();
@@ -47,6 +67,12 @@ impl TrackedSession {
             self.recent_actions.push_back(previous);
         }
         self.current_action = Some(line);
+
+        self.awaiting_question_since = if tool_name == "question" {
+            Some(now)
+        } else {
+            None
+        };
 
         if matches!(tool_name, "edit" | "write") {
             if let Some(path) = path {
@@ -68,11 +94,15 @@ impl TrackedSession {
 mod tests {
     use super::*;
 
+    fn t0() -> Timestamp {
+        Timestamp::from_epoch_millis(1_000)
+    }
+
     #[test]
     fn record_action_rotates_previous_into_recent_actions() {
         let mut tracked = TrackedSession::default();
-        tracked.record_action("shell", None, "cargo build".to_string());
-        tracked.record_action("shell", None, "cargo test".to_string());
+        tracked.record_action("shell", None, "cargo build".to_string(), t0());
+        tracked.record_action("shell", None, "cargo test".to_string(), t0());
 
         assert_eq!(tracked.current_action.as_deref(), Some("cargo test"));
         assert_eq!(tracked.recent_actions, vec!["cargo build".to_string()]);
@@ -81,9 +111,19 @@ mod tests {
     #[test]
     fn record_action_tracks_edit_and_write_paths_once() {
         let mut tracked = TrackedSession::default();
-        tracked.record_action("edit", Some("src/foo.rs"), "editing: foo.rs".to_string());
-        tracked.record_action("edit", Some("src/foo.rs"), "editing: foo.rs".to_string());
-        tracked.record_action("shell", None, "cargo build".to_string());
+        tracked.record_action(
+            "edit",
+            Some("src/foo.rs"),
+            "editing: foo.rs".to_string(),
+            t0(),
+        );
+        tracked.record_action(
+            "edit",
+            Some("src/foo.rs"),
+            "editing: foo.rs".to_string(),
+            t0(),
+        );
+        tracked.record_action("shell", None, "cargo build".to_string(), t0());
 
         assert_eq!(tracked.files_touched, vec!["src/foo.rs".to_string()]);
     }
@@ -91,7 +131,12 @@ mod tests {
     #[test]
     fn start_turn_clears_files_touched_and_sets_turn_started() {
         let mut tracked = TrackedSession::default();
-        tracked.record_action("edit", Some("src/foo.rs"), "editing: foo.rs".to_string());
+        tracked.record_action(
+            "edit",
+            Some("src/foo.rs"),
+            "editing: foo.rs".to_string(),
+            t0(),
+        );
         assert!(!tracked.files_touched.is_empty());
 
         let t = Timestamp::from_epoch_millis(1_000);
@@ -105,11 +150,41 @@ mod tests {
     fn recent_actions_ring_is_bounded() {
         let mut tracked = TrackedSession::default();
         for i in 0..(RECENT_ACTIONS_CAP + 5) {
-            tracked.record_action("shell", None, format!("cmd {i}"));
+            tracked.record_action("shell", None, format!("cmd {i}"), t0());
         }
         assert_eq!(tracked.recent_actions.len(), RECENT_ACTIONS_CAP);
         // Oldest-first, and the oldest surviving entry is the one that just
         // fell inside the cap window.
         assert_eq!(tracked.recent_actions.front(), Some(&"cmd 4".to_string()));
+    }
+
+    #[test]
+    fn record_action_question_sets_awaiting_question_since() {
+        let mut tracked = TrackedSession::default();
+        let asked_at = Timestamp::from_epoch_millis(5_000);
+        tracked.record_action(
+            "question",
+            None,
+            "asking: pick a file".to_string(),
+            asked_at,
+        );
+
+        assert_eq!(tracked.awaiting_question_since, Some(asked_at));
+    }
+
+    #[test]
+    fn record_action_any_other_tool_clears_awaiting_question_since() {
+        let mut tracked = TrackedSession::default();
+        tracked.record_action(
+            "question",
+            None,
+            "asking: pick a file".to_string(),
+            Timestamp::from_epoch_millis(5_000),
+        );
+        assert!(tracked.awaiting_question_since.is_some());
+
+        tracked.record_action("shell", None, "cargo build".to_string(), t0());
+
+        assert_eq!(tracked.awaiting_question_since, None);
     }
 }

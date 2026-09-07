@@ -231,7 +231,7 @@ fn handle_sse_event(event: &Event, tracked: &mut TrackedSession) -> bool {
                 return false;
             };
             let path = input.get("path").and_then(Value::as_str);
-            tracked.record_action(&name, path, line);
+            tracked.record_action(&name, path, line, Timestamp::now());
             true
         }
         "session.execution.started" => {

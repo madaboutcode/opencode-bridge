@@ -67,6 +67,17 @@ pub(crate) fn render_action_line(name: &str, input: &Value) -> String {
             let path = input.get("path").and_then(Value::as_str).unwrap_or("");
             format!("editing: {}", basename(path))
         }
+        "question" => {
+            // input is `{"questions": [{"header", "question", "options": [...]}]}`
+            // — there can be more than one, but showing the first is
+            // enough for a one-line action; the field itself already
+            // carries the model's exact wording, no rendering to invent.
+            let question = input
+                .pointer("/questions/0/question")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            format!("asking: {}", collapse_newlines(question))
+        }
         other => format!("running: {other}"),
     }
 }
@@ -101,6 +112,27 @@ mod tests {
         let (name, line) = tracker.on_tool_called("call_2", &input).unwrap();
         assert_eq!(name, "edit");
         assert_eq!(line, "editing: scratch.txt");
+    }
+
+    #[test]
+    fn question_call_renders_first_question_text() {
+        let mut tracker = ToolCallTracker::default();
+        tracker.on_input_started("call_q", "question");
+        let input = json!({
+            "questions": [
+                {
+                    "header": "File choice",
+                    "question": "Which file should I delete?",
+                    "options": [
+                        {"label": "foo.rs", "description": "the scratch file"},
+                        {"label": "bar.rs", "description": "the other one"},
+                    ],
+                }
+            ]
+        });
+        let (name, line) = tracker.on_tool_called("call_q", &input).unwrap();
+        assert_eq!(name, "question");
+        assert_eq!(line, "asking: Which file should I delete?");
     }
 
     #[test]

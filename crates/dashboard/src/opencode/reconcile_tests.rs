@@ -101,6 +101,73 @@ fn stopped_session_without_question_text_gets_plain_needs_you() {
 }
 
 #[test]
+fn pending_question_wins_over_wire_running_state() {
+    // The wire still says running (outcome absent) — this is exactly what
+    // opencode reports while its built-in `question` tool sits unanswered
+    // — but the adapter's own tracked state has seen that tool call, and
+    // that harness-reported fact must win.
+    let info = fixture_session("ses_q", None, 2_000, None);
+    let session_id = SessionId::new(KIND, "ses_q".to_string());
+    let project_id = ProjectId::from_uncanonicalized(Path::new("/tmp/project-a"));
+    let tracked = TrackedSession {
+        awaiting_question_since: Some(Timestamp::from_epoch_millis(1_500)),
+        ..Default::default()
+    };
+
+    let snap = build_snapshot(&session_id, &project_id, &info, &tracked, None);
+
+    match snap.attention {
+        AttentionState::NeedsYou { kind, turn_ended } => {
+            assert_eq!(kind, NeedsKind::Question);
+            assert_eq!(turn_ended, Timestamp::from_epoch_millis(1_500));
+        }
+        other => panic!("expected NeedsYou, got {other:?}"),
+    }
+}
+
+#[test]
+fn running_session_with_no_pending_question_is_unaffected() {
+    let info = fixture_session("ses_r", None, 2_000, None);
+    let session_id = SessionId::new(KIND, "ses_r".to_string());
+    let project_id = ProjectId::from_uncanonicalized(Path::new("/tmp/project-a"));
+    let tracked = TrackedSession::default();
+
+    let snap = build_snapshot(&session_id, &project_id, &info, &tracked, None);
+
+    assert!(matches!(snap.attention, AttentionState::Running { .. }));
+}
+
+#[test]
+fn completed_turn_question_heuristic_is_unaffected_by_pending_question_field() {
+    // A finished turn's own `looks_like_question` path over the final
+    // assistant text must still work exactly as before when there is no
+    // pending `question` tool call recorded.
+    let info = fixture_session("ses_done", Some("succeeded"), 5_000, Some(5_000));
+    let session_id = SessionId::new(KIND, "ses_done".to_string());
+    let project_id = ProjectId::from_uncanonicalized(Path::new("/tmp/project-a"));
+    let tracked = TrackedSession::default();
+    let messages = vec![Message {
+        kind: "assistant".to_string(),
+        time: opencode_client::MessageTime { created: 4_000 },
+        content: vec![opencode_client::MessagePart {
+            kind: "text".to_string(),
+            text: Some("Which file should I delete?".to_string()),
+        }],
+        error: None,
+    }];
+
+    let snap = build_snapshot(&session_id, &project_id, &info, &tracked, Some(&messages));
+
+    match snap.attention {
+        AttentionState::NeedsYou { kind, turn_ended } => {
+            assert_eq!(kind, NeedsKind::Question);
+            assert_eq!(turn_ended, Timestamp::from_epoch_millis(5_000));
+        }
+        other => panic!("expected NeedsYou, got {other:?}"),
+    }
+}
+
+#[test]
 fn parent_id_carries_through_to_snapshot() {
     let mut info = fixture_session("ses_child", None, 2_000, None);
     info.parent_id = Some("ses_parent".to_string());

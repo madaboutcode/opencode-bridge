@@ -102,7 +102,22 @@ pub(crate) fn build_snapshot(
         None => (None, None),
     };
 
-    let attention = if is_running(info) {
+    let attention = if let Some(since) = tracked.awaiting_question_since {
+        // opencode's built-in `question` tool holds the turn open on the
+        // wire (`outcome`/`idle` keep reporting "still running") for as
+        // long as it waits unanswered — a harness-reported fact this
+        // adapter can see directly (the tool name), so it takes priority
+        // over the wire-timing `is_running` check below rather than
+        // falling through to it. `since` (when this call was recorded) is
+        // used as `turn_ended` because there is no real "turn end" for a
+        // mid-turn block; it plays the same role `turn_started` plays for
+        // `Running` — the basis `view.rs::resolve_state` measures "waiting
+        // how long" from.
+        AttentionState::NeedsYou {
+            kind: NeedsKind::Question,
+            turn_ended: since,
+        }
+    } else if is_running(info) {
         AttentionState::Running {
             turn_started: tracked.turn_started.unwrap_or(last_updated),
         }
