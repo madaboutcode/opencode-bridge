@@ -29,24 +29,24 @@ Limitations: the existing width-degradation ladder may omit the status field
 at narrow widths, just as it omits normal countdown text. Reversal: none
 anticipated; revisit only if the quota API's reset semantics change.
 
-## 2026-09-07 — Weekly expiry disables the session view
+## 2026-09-07 — Weekly expiry blocks the session view
 
 Considered: continue showing the rolling 5h value after the weekly window is
-missing or has ended; show the weekly `n/a`/`ended` cue in session mode; or
-show an explicit disabled session bar.
+missing, full, rate-limited, or ended; show the weekly `n/a`/`ended` cue in
+session mode; or show an explicit red `quota over` session bar.
 
-Chosen: after a successful snapshot, a missing or already-ended weekly window
-disables the session view too. Session mode draws an empty 5h bar with
-`disabled` and suppresses its percent and countdown; weekly mode retains the
-more specific `n/a` or `ended` wording. NoDataYet remains higher precedence and
-stays blank.
+Chosen: after a successful snapshot, a missing, full, rate-limited, or
+already-ended weekly window marks the session view as over quota too. Session
+mode draws an empty 5h bar with a centered red cross and `quota over`, suppressing its percent and
+countdown; weekly mode retains the more specific `n/a` or `ended` wording.
+NoDataYet remains higher precedence and stays blank.
 
 Why: the 5h number can look usable even though the account cannot make a
-request once its weekly entitlement has expired. `disabled` states the
-account-level consequence directly without conflating it with the weekly
-window's own reason. The rule is derived from the provider-agnostic windows,
-not from an OpenCode Go branch, so the renderer does not encode a provider
-exception.
+request once its weekly entitlement has expired. The centered cross makes the
+state legible at a glance, while `quota over` states the account-level
+consequence without conflating it with the weekly window's own reason. The
+provider-reported status is retained in the provider-agnostic window model,
+not handled by an OpenCode Go branch in the renderer.
 
 Limitations: this assumes a successful provider snapshot's missing or ended
 weekly window means the account cannot use its session allowance. Reversal:

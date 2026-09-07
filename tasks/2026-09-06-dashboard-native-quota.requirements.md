@@ -91,14 +91,18 @@ and is the reference implementation to port from.
     appears and the status remains blank.
 - R10.4: After a successful snapshot, when the weekly window is missing or its
   reset time is at or before the current time, session mode shows an empty 5h
-  bar with `disabled` and suppresses the session percent and countdown. Weekly
+  bar crossed with a red marker and reads `quota over`; it suppresses the
+  session percent and countdown. Weekly
   mode continues to show R10.3's `n/a` or `ended` cue. A future or absent-reset
-  weekly window does not disable session mode, and NoDataYet keeps its blank
-  status instead.
+  weekly window does not block session mode, and NoDataYet keeps its blank
+  status instead. A provider-reported rate-limited weekly window also marks
+  session mode `quota over`, even when its reset timestamp is still in the
+  future. A weekly window at 100% is treated as full and marked `quota over` as
+  well.
   - Scenario: Given `now` is `2026-09-07T12:00:00Z`, a successful snapshot at
     `2026-09-07T11:59:00Z` has a session window at 42% with a future reset and a
     weekly window whose `resets_at` is `2026-09-07T11:59:00Z`, when session mode
-    is shown, then the 5h bar is empty, reads `disabled`, and does not show
+    is shown, then the 5h bar is crossed in red, reads `quota over`, and does not show
     `42%`; when the weekly window is future-dated instead, then session mode
     continues to show `42%` and its countdown.
 - R11: The rendering rules shipped today stay: 13-cell bar, pace-based
