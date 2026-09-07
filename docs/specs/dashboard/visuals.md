@@ -155,13 +155,20 @@ action is `client.md`'s domain (R6.5).
       "ends in `?`, or matches a short phrase list — 'which', 'should I',
       'do you want', etc." and explicitly leaves as a placeholder, not a
       spec.] Shown with a distinct badge/color and sorted first among all
-      sessions (`layout.md` R5.6, forward reference).
+      sessions (`layout.md` R5.6, forward reference). The question badge is
+      also set directly by a harness-reported fact, not only by this text
+      heuristic: Claude's `Elicitation` event, and a `PreToolUse` for a
+      small set of tools that hand control to the human directly
+      (`AskUserQuestion`), both set it the same way `PermissionRequest`
+      sets the permission badge below (`claude.md` R13/R14).
     - **permission badge** — the harness itself reported the session
       blocked on a permission prompt (a tool-call approval, or another
       approval Claude gates the same way — `claude.md` R13/R14's
       `PermissionRequest` and `Notification { notification_type:
-      "permission_prompt" }`), never inferred from message text the way
-      the question badge is. Visually distinct from both the question
+      "permission_prompt" }`) — always a harness-reported fact for this
+      badge, never inferred from message text; the question badge above can
+      also be set from a harness-reported fact, but is not limited to it.
+      Visually distinct from both the question
       badge and a plain `needs-you` tile — its own glyph, its own color,
       and its own word ("permission") — never blended into either. Landed
       2026-09-07 from a visual spike in a real terminal render

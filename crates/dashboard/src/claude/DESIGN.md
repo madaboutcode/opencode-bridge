@@ -242,6 +242,26 @@ passed straight to snapshot construction.
   generic `pending_tool_use_id` clear — no attention/content mapping of
   their own is invented for them, matching the same "don't map what isn't
   evidenced" discipline applied to `Notification`.
+- `PreToolUse` for a tool name in the small, named `HUMAN_ANSWER_TOOL_NAMES`
+  list (currently `AskUserQuestion` only, `state.rs`) sets
+  `pending_tool_use_id`/`NeedsYou { kind: Question }` instead of `Running`,
+  reusing the same generic `tool_use_id` clearing `PermissionRequest`/
+  `Elicitation` already use (2026-09-07). This list is not audited against
+  Claude Code's full tool set — it reflects only what has been directly
+  observed or reasoned about for tools that hand the whole turn to a human
+  directly with no permission gate ever firing for them. A future tool
+  found to have the same shape belongs in the list, not a new `PreToolUse`
+  match arm.
+- **Tracked follow-up (advisor-required):** today the tile shows the
+  `NeedsYou { kind: Question }` badge from the mapping above next to
+  `current_action = "running: AskUserQuestion"` text — `action_line.rs`'s
+  generic fallback, since `AskUserQuestion`'s `tool_input` schema has not
+  been confirmed by a real capture. Badge and text disagree, which will
+  read as inconsistent to a user. This is not fixed here: guessing the
+  schema would violate this module's own no-inference discipline. The
+  follow-up is to capture a real `AskUserQuestion` `PreToolUse` event,
+  confirm its `tool_input` field shape, and add an `action_line.rs` case
+  rendering something like `"asking: {question text}"`.
 
 ## Validation Scenarios (all covered by tests)
 

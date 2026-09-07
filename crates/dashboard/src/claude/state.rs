@@ -53,7 +53,10 @@
 //! (T02 finding 4, item 9) — a resolved permission/elicitation's
 //! synthesized question text must not survive past the moment its pending
 //! state clears, for the same reason `UserPromptSubmit` clears it on a new
-//! turn. See `clear_pending_tool_use` below.
+//! turn. See `clear_pending_tool_use` below. `PreToolUse` for a tool name in
+//! `HUMAN_ANSWER_TOOL_NAMES` (e.g. `AskUserQuestion`) is a third caller that
+//! sets `pending_tool_use_id`/`NeedsYou { kind: Question }` this same way,
+//! reusing the identical clearing rule.
 //!
 //! `PermissionRequest`/`Elicitation` carry no `agent_id` field today, so
 //! `pending_tool_use_id` is only ever set on the *top-level* tracked
@@ -167,6 +170,17 @@ use super::KIND;
 /// OpenCode's own ring — not bare tool names (T02, finding 2).
 const RECENT_ACTIONS_CAP: usize = 5;
 
+/// Claude Code tools that hand the whole turn to a human directly and
+/// cannot finish without a human answer, with no permission gate ever
+/// firing for them — `PreToolUse` is the only signal this adapter ever
+/// gets for them (unlike a permission-gated tool, which also gets a
+/// dedicated `PermissionRequest`). `AskUserQuestion` is the only instance
+/// known as of 2026-09-07 — this list reflects what this project has
+/// directly observed or reasoned through, not an audit of Claude Code's
+/// full tool set; a future tool found to have the same shape belongs
+/// here, not a new `PreToolUse` match arm.
+const HUMAN_ANSWER_TOOL_NAMES: &[&str] = &["AskUserQuestion"];
+
 /// What the adapter remembers about one live Claude session — top-level or
 /// subagent alike. Enough to rebuild a complete [`SessionSnapshot`] on every
 /// event without re-deriving anything from a prior wire value this module
@@ -258,6 +272,7 @@ impl<R: DirResolver> ClaudeState<R> {
             // to Running) but must not touch either field.
             ClaudeEvent::PreToolUse {
                 tool_name,
+                tool_use_id,
                 tool_input,
                 agent_id,
                 ..
@@ -294,7 +309,27 @@ impl<R: DirResolver> ClaudeState<R> {
 
                 let tracked = self.sessions.get_mut(&target).expect("just ensured");
                 clear_pending_tool_use(tracked, &envelope.record.event, receipt);
-                start_running(tracked, receipt);
+                if HUMAN_ANSWER_TOOL_NAMES.contains(&tool_name.as_str()) {
+                    // Mirrors the PermissionRequest/Elicitation pattern: this tool_use_id
+                    // becomes the pending marker, and the existing generic exit path
+                    // (clear_pending_tool_use, called just above) clears it the moment
+                    // any event carrying the same tool_use_id arrives — ordinarily this
+                    // tool's own PostToolUse once the human answers. No new clearing
+                    // logic needed. Unlike PermissionRequest/Elicitation, PreToolUse
+                    // already carries agent_id and is already routed to the correct
+                    // top-level-or-subagent `target` above, so there is no equivalent of
+                    // their "subagent event, top-level-only pending field" workaround to
+                    // repeat here.
+                    tracked.pending_tool_use_id = Some(tool_use_id.clone());
+                    tracked.turn_ended = Some((receipt, NeedsKind::Question));
+                    tracked.idle_since = None;
+                    // Don't let a stale answered permission/question's leftover text
+                    // resurface next to this new badge (same discipline as
+                    // clear_pending_tool_use's own final_assistant_text clearing).
+                    tracked.final_assistant_text = None;
+                } else {
+                    start_running(tracked, receipt);
+                }
                 // Only PreToolUse advances the ring/current-action pair, and
                 // only with the *previous* call's rendered line, never the
                 // bare tool name (finding 2, item 4): pushing the value this

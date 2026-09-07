@@ -1095,6 +1095,138 @@ fn elicitation_then_elicitation_result_clears_to_running() {
     );
 }
 
+// --- AskUserQuestion: PreToolUse for a HUMAN_ANSWER_TOOL_NAMES tool sets
+// NeedsYou{Question} instead of Running, reusing the generic tool_use_id
+// clearing rule (2026-09-07) ---
+
+#[test]
+fn ask_user_question_pre_tool_use_sets_needs_you_question_not_running() {
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    let asking = single_snapshot(state.process(&pre_tool(
+        "sess-1",
+        "/work/proj",
+        "AskUserQuestion",
+        None,
+        R2,
+    )));
+    assert_eq!(
+        asking.attention,
+        AttentionState::NeedsYou {
+            kind: NeedsKind::Question,
+            turn_ended: ts(R2),
+        },
+        "AskUserQuestion hands the whole turn to a human with no permission \
+         gate ever firing for it — PreToolUse must itself raise NeedsYou, \
+         not Running"
+    );
+}
+
+#[test]
+fn ask_user_question_post_tool_use_with_matching_id_clears_to_running() {
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    state.process(&pre_tool(
+        "sess-1",
+        "/work/proj",
+        "AskUserQuestion",
+        None,
+        R2,
+    ));
+
+    // Same tool_use_id ("call-1", per the pre_tool helper) as the pending
+    // AskUserQuestion — the *existing generic* clear_pending_tool_use
+    // mechanism (shared with PermissionRequest/Elicitation) must be what
+    // clears this, not a new special case.
+    let cleared = single_snapshot(state.process(&post_tool(
+        "sess-1",
+        "/work/proj",
+        "AskUserQuestion",
+        "call-1",
+        R3,
+    )));
+    assert_eq!(
+        cleared.attention,
+        AttentionState::Running {
+            turn_started: ts(R1)
+        },
+        "the human's answer (PostToolUse for the same tool_use_id) must \
+         clear the pending question back to Running via the generic \
+         exit-path rule"
+    );
+}
+
+#[test]
+fn pre_tool_use_for_an_ordinary_tool_still_sets_running() {
+    // Regression guard on the branch added for HUMAN_ANSWER_TOOL_NAMES:
+    // an ordinary tool (not in that list) must be unaffected.
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    let running =
+        single_snapshot(state.process(&pre_tool("sess-1", "/work/proj", "Bash", None, R2)));
+    assert_eq!(
+        running.attention,
+        AttentionState::Running {
+            turn_started: ts(R1)
+        }
+    );
+}
+
+#[test]
+fn mismatched_post_tool_use_id_does_not_clear_pending_ask_user_question() {
+    // Mirrors post_tool_use_and_failure_clear_turn_ended_but_preserve_
+    // unrelated_pending_id: PostToolUse's own start_running unconditionally
+    // sets Running as *its own* effect regardless of tool_use_id, so the
+    // observable proof that a mismatched id "did not clear" the pending
+    // AskUserQuestion is that pending_tool_use_id itself survives — not
+    // that attention stays NeedsYou (which PostToolUse always overrides
+    // via its own transition). A later benign event confirms the pending
+    // state was truly untouched, not just overridden: it does not
+    // manufacture NeedsYou again.
+    let mut state = ClaudeState::new(IdentityResolver);
+    state.process(&prompt("sess-1", "/work/proj", "go", R1));
+    state.process(&pre_tool(
+        "sess-1",
+        "/work/proj",
+        "AskUserQuestion",
+        None,
+        R2,
+    ));
+
+    let after_mismatch = single_snapshot(state.process(&post_tool(
+        "sess-1",
+        "/work/proj",
+        "Bash",
+        "call-other",
+        R3,
+    )));
+    assert_eq!(
+        after_mismatch.attention,
+        AttentionState::Running {
+            turn_started: ts(R1)
+        },
+        "unmatched post-tool event must perform its own Running transition"
+    );
+    assert_eq!(
+        state
+            .sessions
+            .get(&SessionId::new(KIND, "sess-1"))
+            .and_then(|tracked| tracked.pending_tool_use_id.as_deref()),
+        Some("call-1"),
+        "a PostToolUse for an unrelated tool_use_id must not clear this \
+         pending AskUserQuestion's tool_use_id"
+    );
+
+    let still_running = single_snapshot(state.process(&notification("sess-1", "/work/proj", R4)));
+    assert_eq!(
+        still_running.attention,
+        AttentionState::Running {
+            turn_started: ts(R1)
+        },
+        "pending correlation must not manufacture NeedsYou"
+    );
+}
+
 // --- Finding 4 (T02): Question tile content correctness, items 10(a)-(e) ---
 
 #[test]

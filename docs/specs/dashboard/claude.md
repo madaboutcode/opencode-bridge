@@ -149,7 +149,14 @@ R17).
   `permission_prompt` to the needs-you permission sub-state, and
   `agent_needs_input` to the needs-you question sub-state (widened
   2026-09-07 from a single question/not-question flag to the three
-  sub-states `visuals.md` R6.7 now names). An absent or unrecognized subtype
+  sub-states `visuals.md` R6.7 now names). A `PreToolUse` for a small,
+  named set of Claude Code tools that hand the whole turn to a human
+  directly with no permission gate ever firing for them (`AskUserQuestion`
+  as of 2026-09-07) is mapped to the same needs-you question sub-state, for
+  the same reason — the adapter's only signal for these tools is the tool
+  call itself, and this mapping is adapter-owned, outside this file's
+  implementation scope, exactly like the other mappings in this paragraph.
+  An absent or unrecognized subtype
   leaves the session's existing attention state unchanged; the mapping remains
   adapter-owned, outside this file's implementation scope (see Scope above).
   Every other
