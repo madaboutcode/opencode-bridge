@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::quota::model::{QuotaWindow, WindowKey, WindowKind};
+use crate::quota::model::{QuotaWindow, QuotaWindowStatus, WindowKey, WindowKind};
 use crate::quota::provider::{ParseError, QuotaSnapshot, RawResponse};
 
 const FIVE_HOUR_SECONDS: u64 = 5 * 60 * 60;
@@ -108,6 +108,7 @@ fn build_window(
         used_percent: percent as f32,
         resets_at: resets_at.and_then(reset_date),
         period_seconds,
+        status: QuotaWindowStatus::Available,
     })
 }
 

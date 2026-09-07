@@ -437,6 +437,7 @@ pub fn quota_band_design_center(now: Timestamp) -> Vec<AccountQuota> {
                 used_percent: session_pct,
                 resets_at: at(session_in_ms),
                 period_seconds: SESSION_PERIOD_SECONDS as u64,
+                status: crate::quota::model::QuotaWindowStatus::Available,
             },
         );
         m.insert(
@@ -445,6 +446,7 @@ pub fn quota_band_design_center(now: Timestamp) -> Vec<AccountQuota> {
                 used_percent: weekly_pct,
                 resets_at: at(weekly_in_ms),
                 period_seconds: WEEKLY_PERIOD_SECONDS as u64,
+                status: crate::quota::model::QuotaWindowStatus::Available,
             },
         );
         m

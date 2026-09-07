@@ -1,5 +1,5 @@
 use super::*;
-use crate::quota::model::{Account, QuotaWindow, RowState, WindowKind};
+use crate::quota::model::{Account, QuotaWindow, QuotaWindowStatus, RowState, WindowKind};
 use crate::shell::nav::Direction;
 use crate::snapshot::{AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot};
 use chrono::TimeZone;
@@ -136,6 +136,7 @@ fn native_quota_watch_snapshot_reaches_the_rendered_band() {
                     .unwrap(),
             ),
             period_seconds: 18_000,
+            status: QuotaWindowStatus::Available,
         },
     );
     windows.insert(
@@ -149,6 +150,7 @@ fn native_quota_watch_snapshot_reaches_the_rendered_band() {
                     .unwrap(),
             ),
             period_seconds: 604_800,
+            status: QuotaWindowStatus::Available,
         },
     );
     let quota = AccountQuota {

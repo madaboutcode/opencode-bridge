@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Map, Value};
 
-use crate::quota::model::{QuotaWindow, WindowKey, WindowKind};
+use crate::quota::model::{QuotaWindow, QuotaWindowStatus, WindowKey, WindowKind};
 use crate::quota::provider::{ParseError, QuotaSnapshot, RawResponse};
 
 const SESSION_PERIOD_SECONDS: u64 = 5 * 60 * 60;
@@ -112,6 +112,7 @@ fn classify_slot(
             used_percent: used_percent as f32,
             resets_at,
             period_seconds,
+            status: QuotaWindowStatus::Available,
         },
     ))
 }

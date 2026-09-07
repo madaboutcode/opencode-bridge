@@ -70,8 +70,8 @@ pub enum WindowKey {
 }
 
 /// One usage window for one account (`used_percent`, `resets_at`,
-/// `period_seconds`) — the same shape regardless of which provider or
-/// which `WindowKind` produced it (R3 amendment: one `QuotaWindow` shape
+/// `period_seconds`, `status`) — the same shape regardless of which provider
+/// or which `WindowKind` produced it (R3 amendment: one `QuotaWindow` shape
 /// serves every provider).
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuotaWindow {
@@ -85,6 +85,17 @@ pub struct QuotaWindow {
     /// negative, so this avoids a cast at every duration-classification
     /// site in a provider's `parse()`.
     pub period_seconds: u64,
+    /// Provider-reported availability. Providers without a status use
+    /// `Available`; the renderer can still derive blocked state from a full
+    /// or ended window.
+    pub status: QuotaWindowStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuotaWindowStatus {
+    #[default]
+    Available,
+    RateLimited,
 }
 
 /// One row's identity: which provider, which account under it, and its

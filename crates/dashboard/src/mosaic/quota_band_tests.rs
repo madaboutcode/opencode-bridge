@@ -1,5 +1,6 @@
 use super::*;
 use crate::quota::model::Account;
+use crate::quota::model::QuotaWindowStatus;
 use crate::quota::provider::UnusableReason;
 use chrono::TimeZone;
 
@@ -25,6 +26,7 @@ fn account(
             used_percent: session_pct,
             resets_at: Some(dt(now_ms + 3_780_000)),
             period_seconds: 0,
+            status: QuotaWindowStatus::Available,
         },
     );
     windows.insert(
@@ -33,6 +35,7 @@ fn account(
             used_percent: weekly_pct,
             resets_at: Some(dt(now_ms + 126_000_000)),
             period_seconds: 0,
+            status: QuotaWindowStatus::Available,
         },
     );
     AccountQuota {
@@ -62,6 +65,7 @@ fn account_with_session_countdown(
             used_percent: 10.0,
             resets_at: Some(dt(resets_at_ms)),
             period_seconds: 0,
+            status: QuotaWindowStatus::Available,
         },
     );
     windows.insert(
@@ -70,6 +74,7 @@ fn account_with_session_countdown(
             used_percent: 10.0,
             resets_at: Some(dt(126_000_000)),
             period_seconds: 0,
+            status: QuotaWindowStatus::Available,
         },
     );
     AccountQuota {
@@ -236,6 +241,7 @@ fn label_and_countdown_use_text_secondary_when_fresh() {
         used_percent: 10.0,
         resets_at: Some(dt(3_780_000)),
         period_seconds: 0,
+        status: QuotaWindowStatus::Available,
     };
     let spans = window_spans("5h", Some(&window), 0, true, false, false, false);
     assert_eq!(
@@ -269,6 +275,7 @@ fn label_and_countdown_stay_dim_when_stale() {
         used_percent: 10.0,
         resets_at: Some(dt(3_780_000)),
         period_seconds: 0,
+        status: QuotaWindowStatus::Available,
     };
     let spans = window_spans("5h", Some(&window), 0, true, true, false, false);
     assert_eq!(
@@ -294,6 +301,7 @@ fn no_data_yet_blanks_percent_and_countdown_but_keeps_their_width() {
         used_percent: 42.0,
         resets_at: Some(dt(3_780_000)),
         period_seconds: 0,
+        status: QuotaWindowStatus::Available,
     };
     let with_data = window_spans("5h", Some(&window), 0, true, false, false, false);
     let without_data = window_spans("5h", Some(&window), 0, true, false, true, false);
@@ -332,6 +340,7 @@ fn window_bar_never_draws_a_cross_glyph_regardless_of_period_or_reset() {
             used_percent: 50.0,
             resets_at,
             period_seconds,
+            status: QuotaWindowStatus::Available,
         };
         let text: String = window_spans("5h", Some(&window), 0, false, false, false, false)
             .iter()
@@ -611,6 +620,7 @@ fn selected_window_without_reset_keeps_percent_and_normal_dash_status() {
         used_percent: 42.0,
         resets_at: None,
         period_seconds: 18_000,
+        status: QuotaWindowStatus::Available,
     };
     let spans = window_spans("5h", Some(&window), 0, true, false, false, false);
     let text: String = spans.iter().map(|span| span.content.as_ref()).collect();

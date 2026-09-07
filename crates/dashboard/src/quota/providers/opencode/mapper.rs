@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::quota::model::{QuotaWindow, WindowKey, WindowKind};
+use crate::quota::model::{QuotaWindow, QuotaWindowStatus, WindowKey, WindowKind};
 use crate::quota::provider::{ParseError, QuotaSnapshot, RawResponse};
 
 const ROLLING_PERIOD_SECONDS: u64 = 5 * 60 * 60;
@@ -66,10 +66,15 @@ fn extract_window(value: Option<&Value>, period_seconds: u64) -> Option<QuotaWin
         .and_then(Value::as_str)
         .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
         .map(|dt| dt.with_timezone(&Utc));
+    let status = match object.get("status").and_then(Value::as_str) {
+        Some("rate-limited") => QuotaWindowStatus::RateLimited,
+        _ => QuotaWindowStatus::Available,
+    };
     Some(QuotaWindow {
         used_percent,
         resets_at,
         period_seconds,
+        status,
     })
 }
 
@@ -109,6 +114,19 @@ mod tests {
         let monthly = &snapshot.windows[&monthly_key];
         assert_eq!(monthly.used_percent, 5.0);
         assert_eq!(monthly.period_seconds, 0);
+    }
+
+    #[test]
+    fn a_rate_limited_window_preserves_provider_status() {
+        let snapshot = parse(&response(
+            r#"{"usage":{"rolling":{"percent":0.0},"weekly":{"status":"rate-limited","percent":100.0,"resetsAt":"2026-09-07T00:00:00Z"}}}"#,
+        ))
+        .unwrap();
+
+        assert_eq!(
+            snapshot.windows[&WindowKind::Weekly].status,
+            QuotaWindowStatus::RateLimited
+        );
     }
 
     /// The T03 contract's explicit divergence from OpenQuota's own
