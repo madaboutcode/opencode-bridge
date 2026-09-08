@@ -27,12 +27,16 @@ const PROVIDER_ID: &str = "claude";
 const DEFAULT_API_BASE: &str = "https://api.anthropic.com";
 const USAGE_PATH: &str = "/api/oauth/usage";
 
-/// Claude Code's usage endpoint headers, ported verbatim from
-/// `~/ws/OpenQuota/.../claude/client.rs`'s `fetch_usage` — the
-/// `anthropic-beta`/`User-Agent` values are what makes the endpoint treat
-/// this as a Claude Code OAuth client rather than a bare API key request.
-const ANTHROPIC_BETA: &str = "oauth-2025-04-20";
-const USER_AGENT: &str = "claude-code/2.1.69";
+/// Claude Code's usage endpoint headers, matched to the installed Claude
+/// Code CLI's own `/api/oauth/usage` request (verified against the 2.1.260
+/// binary): OAuth Bearer auth, `anthropic-version`, a `claude-code/<ver>
+/// (external, cli)` User-Agent, and a JSON `Content-Type`. No
+/// `anthropic-beta` — that beta pairs only with the `/v1/oauth/token`
+/// exchange POST, not this usage GET (sending it here was extraneous).
+/// `USER_AGENT`'s version is a current-ish literal; keep it roughly
+/// tracking the installed CLI (the real client derives it at runtime).
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+const USER_AGENT: &str = "claude-code/2.1.260 (external, cli)";
 
 pub struct ClaudeProvider {
     config_dir: PathBuf,
@@ -41,13 +45,25 @@ pub struct ClaudeProvider {
     http: reqwest::Client,
 }
 
+/// The HTTP client for the usage fetch, with the same connect/read
+/// timeouts the sibling providers use (`codex`/`opencode`) — a bare
+/// `reqwest::Client::new()` had no timeout, so one hung usage request could
+/// stall the account indefinitely with no visible symptom.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .expect("static reqwest client config is always valid")
+}
+
 impl ClaudeProvider {
     pub fn new() -> Self {
         Self {
             config_dir: credentials::claude_config_dir(),
             check_keychain: true,
             api_base: DEFAULT_API_BASE.to_string(),
-            http: reqwest::Client::new(),
+            http: http_client(),
         }
     }
 
@@ -62,7 +78,7 @@ impl ClaudeProvider {
             config_dir,
             check_keychain: false,
             api_base: DEFAULT_API_BASE.to_string(),
-            http: reqwest::Client::new(),
+            http: http_client(),
         }
     }
 
@@ -105,9 +121,9 @@ impl Provider for ClaudeProvider {
             .http
             .get(&url)
             .bearer_auth(credential.token().expose_secret())
-            .header("Accept", "application/json")
-            .header("anthropic-beta", ANTHROPIC_BETA)
+            .header("anthropic-version", ANTHROPIC_VERSION)
             .header("User-Agent", USER_AGENT)
+            .header("Content-Type", "application/json")
             .send()
             .await
             .map_err(|error| FetchError::Failed(FailureCause::Transport(error.to_string())))?;
