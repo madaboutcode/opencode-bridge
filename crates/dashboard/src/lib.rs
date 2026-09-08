@@ -24,6 +24,7 @@ pub mod naming;
 pub mod opencode;
 pub mod project_identity;
 pub mod quota;
+pub mod session_state;
 pub mod shell;
 pub mod snapshot;
 mod text;
