@@ -27,5 +27,8 @@ pub use machine::{
     Diagnostic, Publication, SessionMachine, SessionProjection, Transition, HEARTBEAT_INTERVAL,
     MAX_OPEN_TOOLS_PER_SESSION,
 };
-pub use publication::{PublicationOutput, PublicationShell, PublicationSink, SinkClosed};
+pub use publication::{
+    ApplyReceipt, PublicationOutcome, PublicationOutput, PublicationShell, PublicationSink,
+    SinkClosed, ToolStartedReceipt,
+};
 pub use registry::{AdmissionError, SessionRegistry, MAX_SESSION_MACHINES};

@@ -11,6 +11,15 @@
 //! CONTRACT: OpenCode ingress/reconciliation mapper (design §7.2/§8.2)
 //!
 //! GUARANTEES:
+//!   - Accepts only caller-supplied opaque keys, keeps native route → key and
+//!     key → core identity bindings, and rejects a key already bound to another
+//!     active native route.
+//!   - Retires keys after successful Gone publication and keeps a failed
+//!     publication's output cursor so retry skips every already-accepted event
+//!     or tombstone.
+//!   - A successful fresh-key re-admission atomically replaces the quarantined
+//!     route and retires its previous key; failed alias attempts leave both
+//!     route bindings unchanged.
 //!   - Requires a session-scoped `durable.seq` before accepting an SSE frame;
 //!     missing, duplicate, and decreasing sequences are rejected before any
 //!     fragment or canonical mutation.
@@ -38,6 +47,8 @@
 //! EXPECTS:
 //!   - The caller has admitted a session in T04 and binds its native ID to the
 //!     returned opaque `SessionKey` before canonical events are consumed.
+//!   - The runtime supplies the identified enqueue callback to `publish_output`
+//!     and `heartbeat_tick`; callers do not resolve generic outputs separately.
 //!   - OpenCode's captured split event shape uses `input.started` for the
 //!     tool name and `called`/`progress`/`success` for the actual call ID.
 //!   - REST responses have already crossed the client's transport boundary as
@@ -57,6 +68,12 @@
 //!   - A current successful detail response after a tombstone produces only a
 //!     re-admission decision; the caller must bind a fresh key and explicitly
 //!     complete re-admission before events can flow again.
+//!   - A stale or aliased route key is rejected without mutating the fence.
+//!   - Gone identity materialization, sink enqueue, registry finalization, and
+//!     route removal occur in one serialized handoff; a failed enqueue retains
+//!     both machine and identity for retry.
+//!   - A sink failure returns a typed handoff error and retains the first
+//!     uncommitted output boundary; the same mapper output must be retried.
 //!
 //! DOES NOT:
 //!   - Publish to the dashboard core, perform network I/O, inspect a
@@ -84,11 +101,13 @@ use opencode_client::sse::Event;
 use opencode_client::{Message, SessionInfo};
 use serde_json::Value;
 
+use crate::adapter::SessionEvent;
 use crate::session_state::events::{
     CanonicalEvent, CanonicalEventKind, ContentObservation, DescriptorObservation, EventCause,
     ObservedField, ObservedTurn, SessionKey, ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
 };
-use crate::snapshot::{NeedsKind, Timestamp};
+use crate::session_state::publication::{PublicationOutput, PublicationSink, SinkClosed};
+use crate::snapshot::{NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp};
 use crate::text::{basename, collapse_newlines as collapse_text};
 
 const MAX_ID_BYTES: usize = 512;
@@ -255,6 +274,24 @@ struct ReAdmissionProof {
     last_detail_commit: u64,
     response_watermark: u64,
     sweep_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionIdentity {
+    pub(crate) session_id: SessionId,
+    pub(crate) parent_id: Option<SessionId>,
+    pub(crate) project_id: ProjectId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdentityError {
+    UnknownKey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandoffError {
+    Identity(IdentityError),
+    Sink(SinkClosed),
 }
 
 #[derive(Debug, Clone)]
@@ -428,6 +465,8 @@ pub(crate) struct OpenCodeRefreshFence {
     pending_sweep: Option<SweepToken>,
     last_sweep_commit: u64,
     sessions: HashMap<String, SessionFence>,
+    identities: HashMap<SessionKey, SessionIdentity>,
+    retired_keys: HashSet<SessionKey>,
     fragment_count: usize,
 }
 
@@ -441,7 +480,10 @@ impl OpenCodeRefreshFence {
     }
 
     fn bind(&mut self, native_id: &str, key: SessionKey) -> bool {
-        if self.sessions.contains_key(native_id) {
+        if self.retired_keys.contains(&key)
+            || self.sessions.contains_key(native_id)
+            || self.sessions.values().any(|session| session.key == key)
+        {
             return false;
         }
         let operation_watermark = self.next_operation();
@@ -453,6 +495,17 @@ impl OpenCodeRefreshFence {
     }
 
     fn re_admit(&mut self, native_id: &str, key: SessionKey) -> bool {
+        // Validate the supplied key before reading or mutating the quarantined
+        // route. A key owned by another active route must not alias that route
+        // if this re-admission is rejected.
+        if self.retired_keys.contains(&key)
+            || self
+                .sessions
+                .iter()
+                .any(|(route, session)| route != native_id && session.key == key)
+        {
+            return false;
+        }
         let (
             proof,
             next_generation,
@@ -496,6 +549,8 @@ impl OpenCodeRefreshFence {
             "route transition must follow its REST proof"
         );
         self.fragment_count -= fragment_len;
+        self.retired_keys.insert(previous_key);
+        self.identities.remove(&previous_key);
         let mut fresh = SessionFence::new(
             key,
             next_generation,
@@ -510,7 +565,27 @@ impl OpenCodeRefreshFence {
     fn remove(&mut self, native_id: &str) -> Option<SessionKey> {
         let previous = self.sessions.remove(native_id)?;
         self.fragment_count -= previous.fragments.len();
+        self.identities.remove(&previous.key);
+        self.retired_keys.insert(previous.key);
         Some(previous.key)
+    }
+
+    fn bind_identity(&mut self, key: SessionKey, identity: SessionIdentity) -> bool {
+        if self.retired_keys.contains(&key)
+            || !self.sessions.values().any(|session| session.key == key)
+        {
+            return false;
+        }
+        self.identities.insert(key, identity);
+        true
+    }
+
+    fn key_for_native(&self, native_id: &str) -> Option<SessionKey> {
+        self.sessions.get(native_id).map(|session| session.key)
+    }
+
+    fn identity_for_key(&self, key: SessionKey) -> Option<&SessionIdentity> {
+        self.identities.get(&key)
     }
 
     fn detail(&mut self, native_id: &str) -> Option<DetailRefresh> {
@@ -660,6 +735,14 @@ impl OpenCodeRefreshFence {
 #[derive(Debug, Default)]
 pub(crate) struct OpenCodeIngressMapper {
     fence: OpenCodeRefreshFence,
+    pending_output: Option<PendingOutput>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingOutput {
+    output: MapperOutput,
+    next_event: usize,
+    next_tombstone: usize,
 }
 
 impl OpenCodeIngressMapper {
@@ -678,6 +761,34 @@ impl OpenCodeIngressMapper {
         self.fence.bind(&native_id, key)
     }
 
+    /// Binds core identity after the caller has admitted the supplied key.
+    /// Identity is retained in the reverse key → identity direction while the
+    /// fence retains native route → key.
+    pub(crate) fn bind_identity(
+        &mut self,
+        key: SessionKey,
+        session_id: SessionId,
+        parent_id: Option<SessionId>,
+        project_id: ProjectId,
+    ) -> bool {
+        self.fence.bind_identity(
+            key,
+            SessionIdentity {
+                session_id,
+                parent_id,
+                project_id,
+            },
+        )
+    }
+
+    pub(crate) fn key_for_native(&self, native_id: &str) -> Option<SessionKey> {
+        self.fence.key_for_native(native_id)
+    }
+
+    pub(crate) fn identity_for_key(&self, key: SessionKey) -> Option<&SessionIdentity> {
+        self.fence.identity_for_key(key)
+    }
+
     /// Removes an admitted native route after its private tombstone has been
     /// published.  The next bind receives a fresh key and fresh watermark.
     pub(crate) fn remove_session(&mut self, native_id: &str) -> Option<SessionKey> {
@@ -688,6 +799,131 @@ impl OpenCodeIngressMapper {
     /// T04.  Until this method succeeds, late SSE remains quarantined.
     pub(crate) fn complete_re_admission(&mut self, native_id: &str, fresh_key: SessionKey) -> bool {
         self.fence.re_admit(native_id, fresh_key)
+    }
+
+    /// Applies each canonical event exactly once through the shared
+    /// publication handoff, then publishes fenced absence tombstones before
+    /// removing their native route and identity.
+    pub(crate) fn publish_output<S, F>(
+        &mut self,
+        registry: &mut crate::session_state::SessionRegistry,
+        shell: &mut crate::session_state::PublicationShell<S>,
+        output: MapperOutput,
+        now: std::time::Instant,
+        published_at: Timestamp,
+        enqueue: &mut F,
+    ) -> Result<Vec<crate::session_state::ApplyReceipt>, HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let mut pending = self.pending_output.take().unwrap_or(PendingOutput {
+            output: output.clone(),
+            next_event: 0,
+            next_tombstone: 0,
+        });
+        assert_eq!(
+            pending.output, output,
+            "a failed OpenCode publication must be retried with the same mapper output"
+        );
+
+        let mut receipts = Vec::new();
+        while pending.next_event < pending.output.events.len() {
+            let event = pending.output.events[pending.next_event].clone();
+            let receipt =
+                match self.apply_and_publish(registry, shell, event, now, published_at, enqueue) {
+                    Ok(Some(receipt)) => receipt,
+                    Ok(None) => {
+                        panic!("an emitted OpenCode event targets an admitted route")
+                    }
+                    Err(error) => {
+                        self.pending_output = Some(pending);
+                        return Err(error);
+                    }
+                };
+            receipts.push(receipt);
+            pending.next_event += 1;
+        }
+
+        while pending.next_tombstone < pending.output.tombstones.len() {
+            let tombstone = pending.output.tombstones[pending.next_tombstone].clone();
+            if let Err(error) = self.publish_gone(registry, shell, tombstone, enqueue) {
+                self.pending_output = Some(pending);
+                return Err(error);
+            }
+            pending.next_tombstone += 1;
+        }
+
+        Ok(receipts)
+    }
+
+    fn apply_and_publish<S, F>(
+        &self,
+        registry: &mut crate::session_state::SessionRegistry,
+        shell: &mut crate::session_state::PublicationShell<S>,
+        event: CanonicalEvent,
+        now: std::time::Instant,
+        published_at: Timestamp,
+        enqueue: &mut F,
+    ) -> Result<Option<crate::session_state::ApplyReceipt>, HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let identities = &self.fence.identities;
+        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
+            let event =
+                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
+            enqueue(event).map_err(HandoffError::Sink)
+        };
+        shell.apply_and_publish_with(registry, event, now, published_at, &mut identified_enqueue)
+    }
+
+    pub(crate) fn heartbeat_tick<S, F>(
+        &self,
+        registry: &crate::session_state::SessionRegistry,
+        shell: &mut crate::session_state::PublicationShell<S>,
+        now: std::time::Instant,
+        published_at: Timestamp,
+        enqueue: &mut F,
+    ) -> Result<Vec<SessionKey>, HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let identities = &self.fence.identities;
+        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
+            let event =
+                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
+            enqueue(event).map_err(HandoffError::Sink)
+        };
+        shell.heartbeat_tick_with(registry, now, published_at, &mut identified_enqueue)
+    }
+
+    /// Materializes and publishes one absence tombstone as a single handoff.
+    /// The identity lookup happens before enqueue; the native route and its
+    /// identity are removed only after the shell has accepted the Gone output.
+    fn publish_gone<S, F>(
+        &mut self,
+        registry: &mut crate::session_state::SessionRegistry,
+        shell: &mut crate::session_state::PublicationShell<S>,
+        tombstone: AbsenceTombstone,
+        enqueue: &mut F,
+    ) -> Result<(), HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let identities = &self.fence.identities;
+        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
+            let event =
+                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
+            enqueue(event).map_err(HandoffError::Sink)
+        };
+        shell.publish_gone_with(registry, tombstone.key, &mut identified_enqueue)?;
+        let removed = self.remove_session(&tombstone.native_id);
+        assert_eq!(removed, Some(tombstone.key));
+        Ok(())
     }
 
     /// Begins a detail request.  The returned token invalidates every older
@@ -1139,6 +1375,39 @@ impl OpenCodeIngressMapper {
         self.fence.resolve_sweep(token);
         self.fence.last_sweep_commit = token.operation_seq;
         output
+    }
+}
+
+fn materialize_publication(
+    identities: &HashMap<SessionKey, SessionIdentity>,
+    output: &PublicationOutput,
+) -> Result<SessionEvent, IdentityError> {
+    match output {
+        PublicationOutput::Snapshot {
+            target,
+            projection,
+            published_at,
+        } => {
+            let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
+            Ok(SessionEvent::Snapshot(Box::new(SessionSnapshot {
+                session_id: identity.session_id.clone(),
+                project_id: identity.project_id.clone(),
+                parent_id: identity.parent_id.clone(),
+                attention: projection.attention,
+                current_action: projection.current_action.clone(),
+                wire_title: projection.wire_title.clone(),
+                final_assistant_text: projection.final_assistant_text.clone(),
+                last_user_prompt: projection.last_user_prompt.clone(),
+                files_touched: projection.files_touched.clone(),
+                recent_actions: projection.recent_actions.clone(),
+                created_at: projection.created_at,
+                last_updated: *published_at,
+            })))
+        }
+        PublicationOutput::Gone { target } => {
+            let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
+            Ok(SessionEvent::Gone(identity.session_id.clone()))
+        }
     }
 }
 

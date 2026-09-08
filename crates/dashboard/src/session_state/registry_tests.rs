@@ -80,6 +80,31 @@ fn admission_at_capacity_is_rejected_without_evicting_existing_machines() {
     }
 }
 
+#[test]
+fn caller_allocates_fresh_keys_and_stale_keys_cannot_be_reused() {
+    let mut registry = SessionRegistry::new();
+    let key = registry.allocate_key();
+    registry
+        .admit_with_key(key, descriptor(), ts(0))
+        .expect("caller-allocated key admits");
+    assert_eq!(
+        registry.admit_with_key(key, descriptor(), ts(1)),
+        Err(AdmissionError::KeyAlreadyAdmitted)
+    );
+    registry
+        .apply(ev(key, CanonicalEventKind::SessionEnded, 1), Instant::now())
+        .expect("admitted key accepts Gone");
+    assert!(registry.finalize_gone(key));
+
+    let fresh = registry.allocate_key();
+    assert_ne!(key, fresh, "a later route generation needs a fresh key");
+    registry
+        .admit_with_key(fresh, descriptor(), ts(2))
+        .expect("fresh key re-admits");
+    assert!(!registry.contains(key));
+    assert!(registry.contains(fresh));
+}
+
 /// Scenario: `Gone` frees a slot; the registry actually removes the
 /// machine, and a later admission attempt for the same logical session can
 /// then retry and succeed (no identity was reserved on rejection).
@@ -105,6 +130,9 @@ fn gone_frees_a_slot_and_a_later_admission_retries_successfully() {
         .apply(ev(victim, CanonicalEventKind::SessionEnded, 1), now)
         .expect("victim is admitted");
     assert_eq!(transition.publication, Publication::Gone);
+    assert_eq!(registry.len(), MAX_SESSION_MACHINES);
+    assert!(registry.contains(victim));
+    assert!(registry.finalize_gone(victim));
     assert_eq!(registry.len(), MAX_SESSION_MACHINES - 1);
     assert!(!registry.contains(victim));
 
@@ -138,6 +166,7 @@ fn apply_on_unadmitted_key_returns_none_and_touches_nothing_else() {
         .apply(ev(live, CanonicalEventKind::SessionEnded, 3), now)
         .unwrap();
     assert_eq!(transition.publication, Publication::Gone);
+    assert!(registry.finalize_gone(live));
     let result = registry.apply(ev(live, CanonicalEventKind::TurnStarted, 4), now);
     assert!(result.is_none());
     assert!(registry.is_empty());

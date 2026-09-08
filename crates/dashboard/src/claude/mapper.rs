@@ -11,8 +11,11 @@
 //! GUARANTEES:
 //!   - Emits at most one provider-neutral `CanonicalEvent` for each corrected,
 //!     bounded Claude envelope; unsupported notification subtypes emit none.
-//!   - Admits native top-level/child routes into the supplied registry before
-//!     returning a canonical event, and never invents a native or canonical ID.
+//!   - Binds native top-level/child routes only to caller-supplied, already
+//!     admitted opaque keys; it never allocates registry machines while
+//!     interpreting an envelope.
+//!   - Rejects active-key aliases and permanently retires a key after a
+//!     successfully published Gone; a fresh route must use a fresh key.
 //!   - Creates a native tool binding only after `SessionRegistry::apply`
 //!     accepts and retains the corresponding `ToolStarted`, including a start
 //!     whose human wait is refused with `OverlappingHumanWait`; genuinely
@@ -30,12 +33,16 @@
 //! EXPECTS:
 //!   - The envelope has passed the versioned hook/wire decoder and arrives in
 //!     the adapter's delivery order.
-//!   - The caller applies mapped events through `apply_event` (or the atomic
-//!     `map_and_apply`) so binding lifecycle follows registry acceptance.
+//!   - The runtime applies mapped events through `map_and_publish`; private
+//!     binding lifecycle follows that handoff's successful typed receipt, and
+//!     the handoff itself materializes identified `SessionEvent` values.
 //!
 //! FAILURE BEHAVIOR:
-//!   - Registry admission exhaustion returns the category-only T04 admission
-//!     error and emits no canonical event.
+//!   - An unbound or stale native route returns a typed mapping error and emits
+//!     no canonical event. Registry admission is caller-owned.
+//!   - A sink failure leaves semantic state applied but keeps publication
+//!     bookkeeping and identity cleanup uncommitted; retrying the same event
+//!     does not apply it again.
 //!   - Missing or ambiguous correlation stays uncorrelated; no latest-tool or
 //!     order-based fallback is attempted. Invalid/truncated bounded JSON uses
 //!     the existing generic action/permission renderer fallback.
@@ -53,18 +60,22 @@
 // exercised through its module tests rather than called by production wiring.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use serde_json::Value;
 
+use crate::adapter::SessionEvent;
 use crate::session_state::events::{
     AttentionDetail, CanonicalEvent, CanonicalEventKind, Descriptor, EventCause, SessionKey,
     ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
 };
 use crate::session_state::machine::Transition;
+use crate::session_state::publication::{
+    ApplyReceipt, PublicationOutput, PublicationShell, PublicationSink, SinkClosed,
+};
 use crate::session_state::registry::{AdmissionError, SessionRegistry};
-use crate::snapshot::{NeedsKind, Timestamp};
+use crate::snapshot::{NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp};
 use crate::text::looks_like_question;
 
 use super::action_line;
@@ -73,6 +84,14 @@ use super::hook::{ClaudeEvent, ClaudeIpcEnvelope};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MapperError {
     Admission(AdmissionError),
+    UnboundRoute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandoffError {
+    Mapping(MapperError),
+    Identity(IdentityError),
+    Sink(SinkClosed),
 }
 
 impl From<AdmissionError> for MapperError {
@@ -85,6 +104,18 @@ impl From<AdmissionError> for MapperError {
 struct NativeTarget {
     session_id: String,
     agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionIdentity {
+    pub(crate) session_id: SessionId,
+    pub(crate) parent_id: Option<SessionId>,
+    pub(crate) project_id: ProjectId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdentityError {
+    UnknownKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -106,6 +137,8 @@ struct OpenToolBinding {
 #[derive(Debug, Default)]
 pub(crate) struct ClaudeTargetRouter {
     routes: HashMap<NativeTarget, SessionKey>,
+    identities: HashMap<SessionKey, SessionIdentity>,
+    retired_keys: HashSet<SessionKey>,
     bindings: HashMap<NativeTool, OpenToolBinding>,
     pending_starts: HashMap<(SessionKey, ToolId), OpenToolBinding>,
     pending_terminals: HashMap<(SessionKey, ToolId), NativeTool>,
@@ -117,18 +150,56 @@ impl ClaudeTargetRouter {
         session_id: &str,
         agent_id: Option<&str>,
         registry: &mut SessionRegistry,
-        created_at: Timestamp,
+        _created_at: Timestamp,
     ) -> Result<SessionKey, MapperError> {
         let native = NativeTarget {
             session_id: session_id.to_owned(),
             agent_id: agent_id.map(str::to_owned),
         };
-        if let Some(key) = self.routes.get(&native) {
-            return Ok(*key);
+        let key = self
+            .routes
+            .get(&native)
+            .copied()
+            .ok_or(MapperError::UnboundRoute)?;
+        if !registry.contains(key) {
+            self.routes.remove(&native);
+            self.identities.remove(&key);
+            self.retired_keys.insert(key);
+            return Err(MapperError::UnboundRoute);
         }
-        let key = registry.admit(Descriptor::default(), created_at)?;
-        self.routes.insert(native, key);
         Ok(key)
+    }
+
+    fn bind(&mut self, native: NativeTarget, key: SessionKey) -> bool {
+        if self.retired_keys.contains(&key)
+            || self.routes.contains_key(&native)
+            || self.routes.values().any(|bound| *bound == key)
+        {
+            return false;
+        }
+        self.routes.insert(native, key);
+        true
+    }
+
+    fn bind_identity(&mut self, key: SessionKey, identity: SessionIdentity) -> bool {
+        if self.retired_keys.contains(&key) || !self.routes.values().any(|bound| *bound == key) {
+            return false;
+        }
+        self.identities.insert(key, identity);
+        true
+    }
+
+    fn key_for_native(&self, session_id: &str, agent_id: Option<&str>) -> Option<SessionKey> {
+        self.routes
+            .get(&NativeTarget {
+                session_id: session_id.to_owned(),
+                agent_id: agent_id.map(str::to_owned),
+            })
+            .copied()
+    }
+
+    fn identity_for_key(&self, key: SessionKey) -> Option<&SessionIdentity> {
+        self.identities.get(&key)
     }
 
     fn binding_for_tool(
@@ -185,15 +256,19 @@ impl ClaudeTargetRouter {
         self.pending_terminals.insert((target, tool_id), native);
     }
 
-    fn commit(&mut self, event: &CanonicalEvent, transition: &Transition) {
+    fn commit(&mut self, event: &CanonicalEvent, receipt: &ApplyReceipt) {
+        let transition = &receipt.transition;
         match &event.kind {
             CanonicalEventKind::ToolStarted { id, .. } => {
                 // T03 retains a new tool when semantic state changes, even if
                 // its second human wait is refused with OverlappingHumanWait.
                 // An identical duplicate is retained with no diagnostic;
                 // conflicting and capacity-rejected starts are neither.
-                let retained = transition.semantic_change || transition.diagnostic.is_none();
-                if retained {
+                if receipt
+                    .tool_started
+                    .as_ref()
+                    .is_some_and(|proof| proof.target == event.target && proof.id == *id)
+                {
                     if let Some(binding) = self.pending_starts.remove(&(event.target, id.clone())) {
                         self.bindings.insert(binding.native.clone(), binding);
                     }
@@ -228,14 +303,24 @@ impl ClaudeTargetRouter {
     }
 
     fn remove_session(&mut self, target: SessionKey) {
+        self.retired_keys.insert(target);
         self.routes.retain(|_, key| *key != target);
+        self.identities.remove(&target);
         self.bindings.retain(|_, binding| binding.target != target);
         self.pending_starts.retain(|(key, _), _| *key != target);
         self.pending_terminals.retain(|(key, _), _| *key != target);
     }
 
     fn prune_stale(&mut self, registry: &SessionRegistry) {
+        let stale: Vec<SessionKey> = self
+            .routes
+            .values()
+            .copied()
+            .filter(|key| !registry.contains(*key))
+            .collect();
+        self.retired_keys.extend(stale);
         self.routes.retain(|_, key| registry.contains(*key));
+        self.identities.retain(|key, _| registry.contains(*key));
         self.bindings
             .retain(|_, binding| registry.contains(binding.target));
         self.pending_starts
@@ -245,9 +330,8 @@ impl ClaudeTargetRouter {
     }
 }
 
-/// Claude's standalone ingress mapper. It maps envelopes and admits their
-/// private target routes, while the caller owns the T04 registry's serialized
-/// apply lane.
+/// Claude's standalone ingress mapper. It maps envelopes against routes bound
+/// by the caller and owns only Claude-native correlation state.
 #[derive(Debug, Default)]
 pub(crate) struct ClaudeIngressMapper {
     router: ClaudeTargetRouter,
@@ -258,9 +342,58 @@ impl ClaudeIngressMapper {
         Self::default()
     }
 
-    /// Maps one corrected envelope to zero or one canonical event. The route
-    /// admission happens here, but a tool binding is deliberately only staged;
-    /// [`Self::apply_event`] commits it after the registry accepts the event.
+    /// Binds a native Claude route to a caller-allocated key. The mapper never
+    /// allocates or admits a registry machine while interpreting an envelope.
+    pub(crate) fn bind_session(
+        &mut self,
+        session_id: impl Into<String>,
+        agent_id: Option<String>,
+        key: SessionKey,
+    ) -> bool {
+        self.router.bind(
+            NativeTarget {
+                session_id: session_id.into(),
+                agent_id,
+            },
+            key,
+        )
+    }
+
+    /// Adds the core identity resolved by the adapter-owned project resolver.
+    /// Identity is kept in both directions: route → key and key → identity.
+    pub(crate) fn bind_identity(
+        &mut self,
+        key: SessionKey,
+        session_id: SessionId,
+        parent_id: Option<SessionId>,
+        project_id: ProjectId,
+    ) -> bool {
+        self.router.bind_identity(
+            key,
+            SessionIdentity {
+                session_id,
+                parent_id,
+                project_id,
+            },
+        )
+    }
+
+    pub(crate) fn key_for_native(
+        &self,
+        session_id: &str,
+        agent_id: Option<&str>,
+    ) -> Option<SessionKey> {
+        self.router.key_for_native(session_id, agent_id)
+    }
+
+    pub(crate) fn identity_for_key(&self, key: SessionKey) -> Option<&SessionIdentity> {
+        self.router.identity_for_key(key)
+    }
+
+    /// Maps one corrected envelope to zero or one canonical event. Route
+    /// admission happened through [`Self::bind_session`]; a tool binding is
+    /// deliberately only staged until [`Self::map_and_publish`] returns its
+    /// successful receipt.
     pub(crate) fn map_envelope(
         &mut self,
         registry: &mut SessionRegistry,
@@ -585,8 +718,10 @@ impl ClaudeIngressMapper {
         Ok(mapped)
     }
 
-    /// Applies a mapped event through T04 and then advances/removes private
-    /// bindings according to the registry result.
+    /// Test-only compatibility helper for the pre-T07 standalone mapper
+    /// tests. Runtime callers must use `map_and_publish`, whose receipt also
+    /// proves publication succeeded.
+    #[cfg(test)]
     pub(crate) fn apply_event(
         &mut self,
         registry: &mut SessionRegistry,
@@ -595,7 +730,14 @@ impl ClaudeIngressMapper {
     ) -> Option<Transition> {
         let transition = registry.apply(event.clone(), now);
         match &transition {
-            Some(transition) => self.router.commit(&event, transition),
+            Some(transition) => {
+                let receipt = ApplyReceipt {
+                    tool_started: tool_started_receipt(&event, transition),
+                    publication: publication_outcome(transition),
+                    transition: transition.clone(),
+                };
+                self.router.commit(&event, &receipt)
+            }
             None => self.router.discard_pending(&event),
         }
         if transition.is_none() {
@@ -604,9 +746,105 @@ impl ClaudeIngressMapper {
         transition
     }
 
-    /// Maps and applies one envelope atomically from the mapper caller's
-    /// perspective. Binding creation still occurs strictly after registry
-    /// acceptance inside [`Self::apply_event`].
+    /// Authoritative adapter handoff: the event is dispatched once, its
+    /// resulting projection is enqueued once, and private Claude state is
+    /// committed only from the typed successful receipt.
+    pub(crate) fn map_and_publish<S, F>(
+        &mut self,
+        registry: &mut SessionRegistry,
+        shell: &mut PublicationShell<S>,
+        envelope: &ClaudeIpcEnvelope,
+        now: Instant,
+        published_at: Timestamp,
+        enqueue: &mut F,
+    ) -> Result<Option<ApplyReceipt>, HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let Some(event) = self
+            .map_envelope(registry, envelope)
+            .map_err(HandoffError::Mapping)?
+        else {
+            return Ok(None);
+        };
+        let identities = &self.router.identities;
+        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
+            let event =
+                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
+            enqueue(event).map_err(HandoffError::Sink)
+        };
+        match shell.apply_and_publish_with(
+            registry,
+            event.clone(),
+            now,
+            published_at,
+            &mut identified_enqueue,
+        ) {
+            Ok(Some(receipt)) => {
+                self.router.commit(&event, &receipt);
+                Ok(Some(receipt))
+            }
+            Ok(None) => {
+                self.router.discard_pending(&event);
+                Ok(None)
+            }
+            Err(error) => {
+                self.router.discard_pending(&event);
+                Err(error)
+            }
+        }
+    }
+
+    /// Materializes and publishes an adapter-owned Gone as one handoff. The
+    /// identity lookup occurs before enqueue; route/identity removal follows
+    /// only after the sink and registry both commit the tombstone.
+    pub(crate) fn publish_gone<S, F>(
+        &mut self,
+        registry: &mut SessionRegistry,
+        shell: &mut PublicationShell<S>,
+        target: SessionKey,
+        enqueue: &mut F,
+    ) -> Result<(), HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let identities = &self.router.identities;
+        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
+            let event =
+                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
+            enqueue(event).map_err(HandoffError::Sink)
+        };
+        shell.publish_gone_with(registry, target, &mut identified_enqueue)?;
+        self.router.remove_session(target);
+        Ok(())
+    }
+
+    pub(crate) fn heartbeat_tick<S, F>(
+        &self,
+        registry: &SessionRegistry,
+        shell: &mut PublicationShell<S>,
+        now: Instant,
+        published_at: Timestamp,
+        enqueue: &mut F,
+    ) -> Result<Vec<SessionKey>, HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let identities = &self.router.identities;
+        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
+            let event =
+                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
+            enqueue(event).map_err(HandoffError::Sink)
+        };
+        shell.heartbeat_tick_with(registry, now, published_at, &mut identified_enqueue)
+    }
+
+    /// Test-only compatibility helper for the pre-T07 standalone mapper
+    /// tests. Runtime callers must use `map_and_publish`.
+    #[cfg(test)]
     pub(crate) fn map_and_apply(
         &mut self,
         registry: &mut SessionRegistry,
@@ -622,6 +860,39 @@ impl ClaudeIngressMapper {
     #[cfg(test)]
     fn binding_count(&self) -> usize {
         self.router.bindings.len()
+    }
+}
+
+fn materialize_publication(
+    identities: &HashMap<SessionKey, SessionIdentity>,
+    output: &PublicationOutput,
+) -> Result<SessionEvent, IdentityError> {
+    match output {
+        PublicationOutput::Snapshot {
+            target,
+            projection,
+            published_at,
+        } => {
+            let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
+            Ok(SessionEvent::Snapshot(Box::new(SessionSnapshot {
+                session_id: identity.session_id.clone(),
+                project_id: identity.project_id.clone(),
+                parent_id: identity.parent_id.clone(),
+                attention: projection.attention,
+                current_action: projection.current_action.clone(),
+                wire_title: projection.wire_title.clone(),
+                final_assistant_text: projection.final_assistant_text.clone(),
+                last_user_prompt: projection.last_user_prompt.clone(),
+                files_touched: projection.files_touched.clone(),
+                recent_actions: projection.recent_actions.clone(),
+                created_at: projection.created_at,
+                last_updated: *published_at,
+            })))
+        }
+        PublicationOutput::Gone { target } => {
+            let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
+            Ok(SessionEvent::Gone(identity.session_id.clone()))
+        }
     }
 }
 
@@ -645,6 +916,35 @@ fn canonical(
         observed_at,
         cause: EventCause::ExternalEvent,
         kind,
+    }
+}
+
+fn tool_started_receipt(
+    event: &CanonicalEvent,
+    transition: &Transition,
+) -> Option<crate::session_state::ToolStartedReceipt> {
+    match &event.kind {
+        CanonicalEventKind::ToolStarted { id, .. }
+            if transition.semantic_change || transition.diagnostic.is_none() =>
+        {
+            Some(crate::session_state::ToolStartedReceipt {
+                target: event.target,
+                id: id.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn publication_outcome(transition: &Transition) -> crate::session_state::PublicationOutcome {
+    match transition.publication {
+        crate::session_state::Publication::Silent => {
+            crate::session_state::PublicationOutcome::Silent
+        }
+        crate::session_state::Publication::Snapshot(_) => {
+            crate::session_state::PublicationOutcome::Snapshot
+        }
+        crate::session_state::Publication::Gone => crate::session_state::PublicationOutcome::Gone,
     }
 }
 

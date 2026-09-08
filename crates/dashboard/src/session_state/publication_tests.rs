@@ -91,6 +91,138 @@ fn uncorrelated_wait(target: SessionKey, at: i64) -> CanonicalEvent {
     )
 }
 
+fn question_started(target: SessionKey, id: &str, at: i64) -> CanonicalEvent {
+    ev(
+        target,
+        CanonicalEventKind::ToolStarted {
+            id: ToolId::new(id),
+            behavior: ToolBehavior::RequiresHumanInput(NeedsKind::Question),
+            action: Some(format!("question {id}")),
+            file: None,
+        },
+        at,
+    )
+}
+
+#[test]
+fn apply_and_publish_applies_once_and_returns_retained_tool_receipts() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let now = Instant::now();
+
+    let first = shell
+        .apply_and_publish(&mut registry, question_started(key, "q1", 1), now, ts(1))
+        .unwrap()
+        .unwrap();
+    assert!(first.tool_started.is_some());
+    assert_eq!(first.transition.activity_revision, 1);
+
+    let overlapping = shell
+        .apply_and_publish(&mut registry, question_started(key, "q2", 2), now, ts(2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        overlapping.transition.diagnostic,
+        Some(crate::session_state::Diagnostic::OverlappingHumanWait)
+    );
+    assert!(overlapping.tool_started.is_some());
+    assert_eq!(overlapping.transition.activity_revision, 2);
+
+    let duplicate = shell
+        .apply_and_publish(&mut registry, question_started(key, "q2", 2), now, ts(3))
+        .unwrap()
+        .unwrap();
+    assert!(duplicate.tool_started.is_some());
+    assert_eq!(duplicate.transition.activity_revision, 3);
+
+    let conflicting = shell
+        .apply_and_publish(
+            &mut registry,
+            ev(
+                key,
+                CanonicalEventKind::ToolStarted {
+                    id: ToolId::new("q2"),
+                    behavior: ToolBehavior::RequiresHumanInput(NeedsKind::Question),
+                    action: Some("different facts".to_owned()),
+                    file: None,
+                },
+                4,
+            ),
+            now,
+            ts(4),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        conflicting.transition.diagnostic,
+        Some(crate::session_state::Diagnostic::ConflictingToolStart)
+    );
+    assert!(conflicting.tool_started.is_none());
+    assert_eq!(shell.sink.outputs.len(), 4);
+}
+
+#[test]
+fn failed_event_enqueue_can_retry_without_reapplying_the_canonical_event() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink {
+        outputs: Vec::new(),
+        fail: true,
+    });
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let now = Instant::now();
+    let event = tool_started(key, "retry", 1);
+
+    assert_eq!(
+        shell.apply_and_publish(&mut registry, event.clone(), now, ts(1)),
+        Err(SinkClosed)
+    );
+    assert_eq!(
+        registry.cached_projection(key).unwrap().activity_revision,
+        1
+    );
+
+    shell.sink.fail = false;
+    let receipt = shell
+        .apply_and_publish(&mut registry, event, now, ts(2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.transition.activity_revision, 1);
+    assert_eq!(shell.sink.outputs.len(), 1);
+}
+
+#[test]
+fn capacity_rejected_tool_start_has_no_retained_receipt() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let now = Instant::now();
+    for index in 0..crate::session_state::MAX_OPEN_TOOLS_PER_SESSION {
+        shell
+            .apply_and_publish(
+                &mut registry,
+                tool_started(key, &format!("tool-{index}"), index as i64),
+                now,
+                ts(index as i64),
+            )
+            .unwrap();
+    }
+    let rejected = shell
+        .apply_and_publish(
+            &mut registry,
+            tool_started(key, "tool-rejected", 100),
+            now,
+            ts(100),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rejected.transition.diagnostic,
+        Some(crate::session_state::Diagnostic::OpenToolLimitExceeded)
+    );
+    assert!(rejected.tool_started.is_none());
+}
+
 /// Scenario: heartbeat returns a complete snapshot and no canonical event —
 /// `heartbeat_tick` never calls back into the registry's `apply`, so
 /// `activity_revision` is unchanged by a heartbeat firing.
@@ -227,13 +359,10 @@ fn failed_sink_enqueue_on_publish_event_does_not_roll_back_registry_state() {
     assert!(registry.heartbeat_eligible(key));
 }
 
-/// A failed sink enqueue on a `SessionEnded`-driven `publish_event` call does
-/// not roll back the `Publication::Gone` transition already committed to the
-/// registry: `registry.rs`'s own CONTRACT guarantees the machine removal and
-/// its freed admission slot are never rolled back, even when the same
-/// transition's sink-enqueue attempt fails. The removal happens inside
-/// `registry.apply()`, before `sink.enqueue` ever runs — this test confirms
-/// that ordering holds under a failing sink.
+/// A failed sink enqueue on a `SessionEnded`-driven `publish_event` call keeps
+/// the machine and identity admitted. Removal is committed only after the
+/// `Gone` output is accepted, so a failed runtime cannot fabricate a later
+/// identity or claim successful publication.
 #[test]
 fn failed_sink_enqueue_on_session_ended_does_not_roll_back_registry_removal() {
     let mut registry = SessionRegistry::new();
@@ -245,8 +374,12 @@ fn failed_sink_enqueue_on_session_ended_does_not_roll_back_registry_removal() {
     let err = shell.publish_event(&mut registry, session_ended(key, 1), t0, ts(1));
     assert_eq!(err, Err(SinkClosed));
 
-    // The machine was already removed from the registry even though the
-    // sink rejected the Gone publication.
+    assert!(registry.contains(key));
+
+    shell.sink.fail = false;
+    shell
+        .publish_event(&mut registry, session_ended(key, 1), t0, ts(2))
+        .unwrap();
     assert!(!registry.contains(key));
 }
 

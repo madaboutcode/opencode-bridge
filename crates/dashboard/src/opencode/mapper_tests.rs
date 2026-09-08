@@ -7,10 +7,15 @@ use serde_json::json;
 use crate::session_state::events::{
     CanonicalEventKind, ContentObservation, ObservedField, ObservedTurn, ToolBehavior, ToolOutcome,
 };
-use crate::snapshot::{NeedsKind, Timestamp};
+use crate::session_state::{
+    Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
+};
+use crate::snapshot::{HarnessKind, NeedsKind, ProjectId, SessionId, Timestamp};
+use std::path::PathBuf;
+use std::time::Instant;
 
 use super::{
-    MessageFetch, OpenCodeIngressMapper, RestFailure, RestObservation,
+    HandoffError, MessageFetch, OpenCodeIngressMapper, RestFailure, RestObservation,
     MAX_TOOL_NAME_FRAGMENTS_GLOBAL, MAX_TOOL_NAME_FRAGMENTS_PER_SESSION,
 };
 use crate::session_state::events::SessionKey;
@@ -107,6 +112,292 @@ fn messages(text: &str) -> Vec<Message> {
 
 fn bind(mapper: &mut OpenCodeIngressMapper, native_id: &str, id: u64) {
     assert!(mapper.bind_session(native_id, key(id)));
+}
+
+#[derive(Debug, Default)]
+struct GenericSink;
+
+impl PublicationSink for GenericSink {
+    fn enqueue(&mut self, _output: PublicationOutput) -> Result<(), SinkClosed> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct EventSink {
+    events: Vec<crate::adapter::SessionEvent>,
+    fail_gone_once: bool,
+}
+
+impl EventSink {
+    fn enqueue(&mut self, event: crate::adapter::SessionEvent) -> Result<(), SinkClosed> {
+        if matches!(event, crate::adapter::SessionEvent::Gone(_)) && self.fail_gone_once {
+            self.fail_gone_once = false;
+            return Err(SinkClosed);
+        }
+        self.events.push(event);
+        Ok(())
+    }
+}
+
+#[test]
+fn caller_supplied_routes_are_bidirectional_and_readmission_requires_a_fresh_key() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    let key1 = key(1);
+    bind(&mut mapper, "ses_a", 1);
+    assert_eq!(mapper.key_for_native("ses_a"), Some(key1));
+    assert!(
+        !mapper.bind_session("ses_b", key1),
+        "a key cannot alias a route"
+    );
+    assert!(mapper.bind_identity(
+        key1,
+        SessionId::new(HarnessKind("opencode"), "ses_a"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+    assert_eq!(
+        mapper.identity_for_key(key1).unwrap().session_id.native_id,
+        "ses_a"
+    );
+    let mut registry = SessionRegistry::new();
+    registry
+        .admit_with_key(key1, Descriptor::default(), time(0))
+        .unwrap();
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = EventSink::default();
+    mapper
+        .publish_output(
+            &mut registry,
+            &mut shell,
+            super::MapperOutput {
+                events: vec![super::CanonicalEvent {
+                    target: key1,
+                    observed_at: time(1),
+                    cause: super::EventCause::ExternalEvent,
+                    kind: CanonicalEventKind::TurnStarted,
+                }],
+                ..super::MapperOutput::default()
+            },
+            Instant::now(),
+            time(2),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    let crate::adapter::SessionEvent::Snapshot(snapshot) = event_sink.events[0].clone() else {
+        panic!("expected OpenCode snapshot");
+    };
+    assert_eq!(snapshot.session_id.native_id, "ses_a");
+    assert_eq!(snapshot.project_id.as_path(), PathBuf::from("/project"));
+
+    let mut quarantined = quarantined_with_current_proof();
+    assert!(quarantined.complete_re_admission("ses_a", key(2)));
+    assert_eq!(quarantined.key_for_native("ses_a"), Some(key(2)));
+    assert!(!quarantined.bind_session("ses_b", key(1)));
+    assert!(!quarantined.complete_re_admission("ses_a", key(1)));
+}
+
+#[test]
+fn re_admission_rejects_an_active_key_alias_without_changing_either_route() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    bind(&mut mapper, "ses_b", 2);
+    let sweep = mapper.begin_sweep();
+    let output = mapper.map_rest_observation(RestObservation::Sweep {
+        token: sweep,
+        sessions: Ok(vec![]),
+        messages: HashMap::new(),
+        observed_at: time(1),
+        limit: 1,
+        cursor: Some("done".to_owned()),
+    });
+    assert_eq!(output.tombstones.len(), 2);
+
+    let detail = mapper.begin_detail_refresh("ses_a").unwrap();
+    let proof = mapper.map_rest_observation(RestObservation::Detail {
+        native_id: "ses_a".to_owned(),
+        token: detail.token,
+        info: Ok(info("ses_a", None, None, 10)),
+        messages: MessageFetch::NotRequested,
+        observed_at: time(2),
+    });
+    assert_eq!(proof.re_admissions.len(), 1);
+
+    assert!(!mapper.complete_re_admission("ses_a", key(2)));
+    assert_eq!(mapper.key_for_native("ses_a"), Some(key(1)));
+    assert_eq!(mapper.key_for_native("ses_b"), Some(key(2)));
+}
+
+#[test]
+fn failed_partial_gone_retry_skips_successful_events_and_retains_identity() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    let old = key(1);
+    bind(&mut mapper, "ses_a", 1);
+    let mut registry = SessionRegistry::new();
+    registry
+        .admit_with_key(old, Descriptor::default(), time(0))
+        .unwrap();
+    assert!(mapper.bind_identity(
+        old,
+        SessionId::new(HarnessKind("opencode"), "ses_a"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+    let output = super::MapperOutput {
+        events: vec![super::CanonicalEvent {
+            target: old,
+            observed_at: time(1),
+            cause: super::EventCause::ExternalEvent,
+            kind: CanonicalEventKind::TurnStarted,
+        }],
+        tombstones: vec![super::AbsenceTombstone {
+            native_id: "ses_a".to_owned(),
+            key: old,
+        }],
+        ..super::MapperOutput::default()
+    };
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = EventSink {
+        events: Vec::new(),
+        fail_gone_once: true,
+    };
+    let now = Instant::now();
+    assert_eq!(
+        mapper.publish_output(
+            &mut registry,
+            &mut shell,
+            output.clone(),
+            now,
+            time(1),
+            &mut |event| event_sink.enqueue(event),
+        ),
+        Err(HandoffError::Sink(SinkClosed))
+    );
+    assert_eq!(event_sink.events.len(), 1);
+    assert!(matches!(
+        event_sink.events[0],
+        crate::adapter::SessionEvent::Snapshot(_)
+    ));
+    assert!(registry.contains(old));
+    assert!(mapper.identity_for_key(old).is_some());
+
+    let receipts = mapper
+        .publish_output(
+            &mut registry,
+            &mut shell,
+            output,
+            now,
+            time(2),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    assert!(receipts.is_empty(), "the successful event must not replay");
+    assert_eq!(event_sink.events.len(), 2);
+    assert!(matches!(
+        event_sink.events[1],
+        crate::adapter::SessionEvent::Gone(_)
+    ));
+    assert!(!registry.contains(old));
+    assert_eq!(mapper.key_for_native("ses_a"), None);
+    assert!(mapper.identity_for_key(old).is_none());
+    assert!(!mapper.bind_session("ses_b", old));
+    assert!(mapper.bind_session("ses_b", key(2)));
+}
+
+#[test]
+fn opencode_heartbeat_uses_the_bound_core_identity() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    let key = key(1);
+    bind(&mut mapper, "ses_a", 1);
+    let mut registry = SessionRegistry::new();
+    registry
+        .admit_with_key(key, Descriptor::default(), time(0))
+        .unwrap();
+    assert!(mapper.bind_identity(
+        key,
+        SessionId::new(HarnessKind("opencode"), "ses_a"),
+        Some(SessionId::new(HarnessKind("opencode"), "parent")),
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = EventSink::default();
+    let now = Instant::now();
+    mapper
+        .publish_output(
+            &mut registry,
+            &mut shell,
+            super::MapperOutput {
+                events: vec![super::CanonicalEvent {
+                    target: key,
+                    observed_at: time(1),
+                    cause: super::EventCause::ExternalEvent,
+                    kind: CanonicalEventKind::TurnStarted,
+                }],
+                ..super::MapperOutput::default()
+            },
+            now,
+            time(1),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    mapper
+        .heartbeat_tick(
+            &registry,
+            &mut shell,
+            now + crate::session_state::HEARTBEAT_INTERVAL,
+            time(2),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    let crate::adapter::SessionEvent::Snapshot(snapshot) =
+        event_sink.events.last().unwrap().clone()
+    else {
+        panic!("expected heartbeat snapshot");
+    };
+    assert_eq!(snapshot.session_id.native_id, "ses_a");
+    assert_eq!(snapshot.parent_id.unwrap().native_id, "parent");
+    assert_eq!(snapshot.project_id.as_path(), PathBuf::from("/project"));
+}
+
+#[test]
+fn successful_gone_retires_opencode_key_and_fresh_binding_succeeds() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    let old = key(1);
+    bind(&mut mapper, "ses_a", 1);
+    let mut registry = SessionRegistry::new();
+    registry
+        .admit_with_key(old, Descriptor::default(), time(0))
+        .unwrap();
+    assert!(mapper.bind_identity(
+        old,
+        SessionId::new(HarnessKind("opencode"), "ses_a"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = EventSink::default();
+    mapper
+        .publish_output(
+            &mut registry,
+            &mut shell,
+            super::MapperOutput {
+                tombstones: vec![super::AbsenceTombstone {
+                    native_id: "ses_a".to_owned(),
+                    key: old,
+                }],
+                ..super::MapperOutput::default()
+            },
+            Instant::now(),
+            time(1),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    assert!(matches!(
+        event_sink.events.as_slice(),
+        [crate::adapter::SessionEvent::Gone(_)]
+    ));
+    assert!(!mapper.bind_session("ses_b", old));
+    assert!(mapper.bind_session("ses_b", key(2)));
 }
 
 fn quarantined_with_current_proof() -> OpenCodeIngressMapper {

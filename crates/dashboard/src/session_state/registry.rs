@@ -50,12 +50,11 @@
 //!     no session's state is ever touched concurrently by two calls).
 //!   - Enforces [`MAX_SESSION_MACHINES`] without evicting an existing
 //!     machine.
-//!   - A `Publication::Gone` transition removes its machine and frees
-//!     exactly one admission slot, in the same [`apply`](SessionRegistry::apply)
-//!     call that produced it — this removal is never rolled back, even if a
-//!     later sink-enqueue attempt for that same transition fails (design
-//!     §6.2/§8.6: already-applied semantic state is never rolled back on a
-//!     sink failure).
+//!   - A `Publication::Gone` transition remains pending until the publication
+//!     sink accepts its tombstone. [`finalize_gone`](SessionRegistry::finalize_gone)
+//!     then removes exactly one machine and frees exactly one admission slot.
+//!     This ordering lets the adapter retain the identity binding when a sink
+//!     fails and stop without fabricating a later identity.
 //!   - Forwards only [`Transition`] values already produced by
 //!     `SessionMachine::apply` — never fabricates, merges, or partially
 //!     applies one; `publication: Silent | Snapshot(complete) | Gone`
@@ -117,6 +116,9 @@ pub enum AdmissionError {
     /// `MAX_SESSION_MACHINES` machines are already admitted; no `SessionKey`
     /// was minted or reserved for this attempt.
     AtCapacity,
+    /// The caller supplied a key that is already admitted. Callers must
+    /// allocate a fresh key for every route generation.
+    KeyAlreadyAdmitted,
 }
 
 /// One admitted session's machine plus the most recent projection this
@@ -129,6 +131,7 @@ pub enum AdmissionError {
 struct MachineEntry {
     machine: SessionMachine,
     projection: Option<SessionProjection>,
+    gone_pending: bool,
 }
 
 /// The per-session dispatcher (design §8.4). See the module doc for the full
@@ -161,6 +164,43 @@ impl SessionRegistry {
         self.entries.contains_key(&key)
     }
 
+    /// Allocates a fresh opaque key without admitting a machine. Allocation is
+    /// caller-owned so adapter mappers cannot create inaccessible keys while
+    /// interpreting wire data.
+    pub fn allocate_key(&mut self) -> SessionKey {
+        let key = SessionKey::new(self.next_id);
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .expect("session key sequence exhausted");
+        key
+    }
+
+    /// Admits a caller-allocated key. The key is never inspected; it is only
+    /// compared and hashed by the registry.
+    pub fn admit_with_key(
+        &mut self,
+        key: SessionKey,
+        descriptor: Descriptor,
+        created_at: Timestamp,
+    ) -> Result<(), AdmissionError> {
+        if self.entries.len() >= MAX_SESSION_MACHINES {
+            return Err(AdmissionError::AtCapacity);
+        }
+        if self.entries.contains_key(&key) {
+            return Err(AdmissionError::KeyAlreadyAdmitted);
+        }
+        self.entries.insert(
+            key,
+            MachineEntry {
+                machine: SessionMachine::new(key, descriptor, created_at),
+                projection: None,
+                gone_pending: false,
+            },
+        );
+        Ok(())
+    }
+
     /// Admits a new machine for a newly discovered session, established with
     /// `descriptor`/`created_at` (design §4.2 step 5). Mints a fresh
     /// `SessionKey` — ids are never reused, even across removal, so a stale
@@ -175,29 +215,25 @@ impl SessionRegistry {
         if self.entries.len() >= MAX_SESSION_MACHINES {
             return Err(AdmissionError::AtCapacity);
         }
-        let key = SessionKey::new(self.next_id);
-        self.next_id += 1;
-        self.entries.insert(
-            key,
-            MachineEntry {
-                machine: SessionMachine::new(key, descriptor, created_at),
-                projection: None,
-            },
-        );
+        let key = self.allocate_key();
+        self.admit_with_key(key, descriptor, created_at)?;
         Ok(key)
     }
 
     /// Routes one canonical event to the machine admitted under
     /// `event.target`, by opaque key only. Returns `None` — touching no
     /// machine — when `event.target` has no admitted machine (stale,
-    /// replayed, or never-admitted). On `Publication::Gone`, removes the
-    /// machine and frees its slot before returning; on
+    /// replayed, or never-admitted). On `Publication::Gone`, leaves removal
+    /// pending until [`finalize_gone`](Self::finalize_gone); on
     /// `Publication::Snapshot`, caches the fresh projection for
     /// `publication.rs`'s heartbeat path to reuse.
     pub fn apply(&mut self, event: CanonicalEvent, now: Instant) -> Option<Transition> {
         let key = event.target;
         let transition = {
             let entry = self.entries.get_mut(&key)?;
+            if entry.gone_pending {
+                return None;
+            }
             entry.machine.apply(event, now)
         };
 
@@ -208,12 +244,40 @@ impl SessionRegistry {
                 }
             }
             Publication::Gone => {
-                self.entries.remove(&key);
+                self.entries
+                    .get_mut(&key)
+                    .expect("applied machine remains admitted")
+                    .gone_pending = true;
             }
             Publication::Silent => {}
         }
 
         Some(transition)
+    }
+
+    /// Marks an adapter-owned absence as pending without advancing semantic
+    /// activity. This is used when OpenCode's private tombstone becomes a
+    /// core `Gone` output at the publication boundary.
+    pub fn prepare_gone(&mut self, key: SessionKey) -> bool {
+        let Some(entry) = self.entries.get_mut(&key) else {
+            return false;
+        };
+        entry.gone_pending = true;
+        true
+    }
+
+    /// Commits removal after the matching `Gone` output was accepted by the
+    /// sink. A failed enqueue deliberately leaves the machine and identity
+    /// binding admitted so the runtime can stop without a false removal.
+    pub fn finalize_gone(&mut self, key: SessionKey) -> bool {
+        if !self
+            .entries
+            .get(&key)
+            .is_some_and(|entry| entry.gone_pending)
+        {
+            return false;
+        }
+        self.entries.remove(&key).is_some()
     }
 
     /// The most recently cached projection for `key`, if this session has

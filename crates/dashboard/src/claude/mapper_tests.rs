@@ -4,6 +4,10 @@ use crate::claude::hook::{ClaudeHookRecord, ReceivedAt, ENVELOPE_PROTOCOL_VERSIO
 use crate::session_state::events::{CanonicalEventKind, ToolBehavior};
 use crate::session_state::machine::{Diagnostic, MAX_OPEN_TOOLS_PER_SESSION};
 use crate::session_state::{Publication, SessionRegistry};
+use crate::session_state::{PublicationOutput, PublicationShell, PublicationSink, SinkClosed};
+use crate::snapshot::{HarnessKind, ProjectId, SessionId};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 fn envelope(event: ClaudeEvent, received_at: u64) -> ClaudeIpcEnvelope {
     ClaudeIpcEnvelope {
@@ -90,16 +94,62 @@ fn apply(
     registry: &mut SessionRegistry,
     envelope: &ClaudeIpcEnvelope,
 ) -> Transition {
-    mapper
+    bind_for_envelope(mapper, registry, envelope);
+    let transition = mapper
         .map_and_apply(registry, envelope, Instant::now())
         .expect("mapper admission")
-        .expect("canonical event")
+        .expect("canonical event");
+    if transition.publication == Publication::Gone {
+        assert!(registry.finalize_gone(transition.target));
+    }
+    transition
+}
+
+fn bind_top(mapper: &mut ClaudeIngressMapper, registry: &mut SessionRegistry) {
+    let key = registry.allocate_key();
+    registry
+        .admit_with_key(key, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .unwrap();
+    assert!(mapper.bind_session("top", None, key));
+    assert!(mapper.bind_identity(
+        key,
+        SessionId::new(HarnessKind("claude"), "top"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/work/project")),
+    ));
+}
+
+fn bind_for_envelope(
+    mapper: &mut ClaudeIngressMapper,
+    registry: &mut SessionRegistry,
+    envelope: &ClaudeIpcEnvelope,
+) {
+    let agent_id = match &envelope.record.event {
+        ClaudeEvent::PreToolUse { agent_id, .. }
+        | ClaudeEvent::PostToolUse { agent_id, .. }
+        | ClaudeEvent::PostToolUseFailure { agent_id, .. }
+        | ClaudeEvent::Stop { agent_id, .. } => agent_id.clone(),
+        ClaudeEvent::SubagentStart { agent_id, .. }
+        | ClaudeEvent::SubagentStop { agent_id, .. } => Some(agent_id.clone()),
+        _ => None,
+    };
+    if mapper
+        .key_for_native(&envelope.record.session_id, agent_id.as_deref())
+        .is_none()
+    {
+        let key = registry.allocate_key();
+        registry
+            .admit_with_key(key, Descriptor::default(), Timestamp::from_epoch_millis(0))
+            .unwrap();
+        assert!(mapper.bind_session(envelope.record.session_id.clone(), agent_id, key,));
+    }
 }
 
 #[test]
 fn question_tool_start_is_canonical_and_binding_is_created_only_after_apply() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     let event = mapper
         .map_envelope(
             &mut registry,
@@ -144,6 +194,7 @@ fn question_tool_start_is_canonical_and_binding_is_created_only_after_apply() {
 fn no_id_permission_uses_unique_prompt_and_tool_match() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -171,6 +222,7 @@ fn no_id_permission_uses_unique_prompt_and_tool_match() {
 fn explicit_permission_id_does_not_fall_back_to_prompt_correlation() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -209,6 +261,7 @@ fn explicit_permission_id_does_not_fall_back_to_prompt_correlation() {
 fn ambiguous_prompt_candidates_stay_uncorrelated() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -237,6 +290,7 @@ fn ambiguous_prompt_candidates_stay_uncorrelated() {
 fn prompt_correlation_is_scoped_to_the_native_session() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     let mut other_session = pre("Bash", "tool-b", Some("shared-prompt"), None, "{}", 10);
     other_session.record.session_id = "other".to_owned();
     apply(&mut mapper, &mut registry, &other_session);
@@ -261,6 +315,7 @@ fn prompt_correlation_is_scoped_to_the_native_session() {
 fn notification_uses_unique_prompt_but_marks_text_as_fallback() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -286,6 +341,7 @@ fn notification_uses_unique_prompt_but_marks_text_as_fallback() {
 fn matching_post_without_agent_id_routes_to_bound_child_and_cleans_binding() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -315,6 +371,7 @@ fn matching_post_without_agent_id_routes_to_bound_child_and_cleans_binding() {
 fn terminal_cleanup_uses_native_identity_not_canonical_target() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     let start_a = mapper
         .map_envelope(
             &mut registry,
@@ -390,6 +447,7 @@ fn terminal_cleanup_uses_native_identity_not_canonical_target() {
 fn overlapping_human_tool_keeps_its_binding_but_preserves_the_first_wait() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -458,6 +516,7 @@ fn overlapping_human_tool_keeps_its_binding_but_preserves_the_first_wait() {
 fn successful_question_terminal_closes_wait_tool_and_binding() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -491,6 +550,7 @@ fn successful_question_terminal_closes_wait_tool_and_binding() {
 fn failed_question_terminal_does_not_emit_success_or_clear_wait() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -533,6 +593,7 @@ fn failed_question_terminal_does_not_emit_success_or_clear_wait() {
 fn session_removal_cleans_all_private_bindings() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     apply(
         &mut mapper,
         &mut registry,
@@ -544,23 +605,17 @@ fn session_removal_cleans_all_private_bindings() {
     assert_eq!(mapper.binding_count(), 0);
     assert!(registry.is_empty());
 
-    let event = mapper
-        .map_envelope(&mut registry, &notification(Some("prompt-1"), 30))
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        event.kind,
-        CanonicalEventKind::HumanAttentionRequested {
-            related_tool: None,
-            ..
-        }
-    ));
+    assert_eq!(
+        mapper.map_envelope(&mut registry, &notification(Some("prompt-1"), 30)),
+        Err(MapperError::UnboundRoute)
+    );
 }
 
 #[test]
 fn rejected_open_tool_start_receives_no_binding() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     for index in 0..MAX_OPEN_TOOLS_PER_SESSION {
         let tool_id = format!("tool-{index}");
         let prompt_id = format!("prompt-{index}");
@@ -607,6 +662,7 @@ fn rejected_open_tool_start_receives_no_binding() {
 fn malformed_bounded_tool_input_uses_generic_action_without_raw_json() {
     let mut mapper = ClaudeIngressMapper::new();
     let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
     let event = mapper
         .map_envelope(
             &mut registry,
@@ -626,4 +682,370 @@ fn malformed_bounded_tool_input_uses_generic_action_without_raw_json() {
     };
     assert_eq!(action.as_deref(), Some("running: Bash"));
     assert_eq!(file, None);
+}
+
+#[derive(Debug, Clone, Default)]
+struct GenericSink;
+
+impl PublicationSink for GenericSink {
+    fn enqueue(&mut self, _output: PublicationOutput) -> Result<(), SinkClosed> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HandoffSink {
+    events: Arc<Mutex<Vec<SessionEvent>>>,
+    fail: bool,
+}
+
+impl HandoffSink {
+    fn enqueue(&mut self, event: SessionEvent) -> Result<(), SinkClosed> {
+        if self.fail {
+            return Err(SinkClosed);
+        }
+        self.events.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+#[test]
+fn claude_binding_is_committed_only_from_a_successful_handoff_receipt() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    let key = registry.allocate_key();
+    registry
+        .admit_with_key(key, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .unwrap();
+    assert!(mapper.bind_session("top", None, key));
+    assert!(mapper.bind_identity(
+        key,
+        SessionId::new(HarnessKind("claude"), "top"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/work/project")),
+    ));
+
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = HandoffSink {
+        events: Arc::new(Mutex::new(Vec::new())),
+        fail: true,
+    };
+    let start = pre("Bash", "tool-1", Some("prompt-1"), None, "{}", 10);
+    assert!(matches!(
+        mapper.map_and_publish(
+            &mut registry,
+            &mut shell,
+            &start,
+            Instant::now(),
+            Timestamp::from_epoch_millis(10),
+            &mut |event| event_sink.enqueue(event),
+        ),
+        Err(super::HandoffError::Sink(SinkClosed))
+    ));
+    assert_eq!(mapper.binding_count(), 0);
+
+    event_sink.fail = false;
+    let receipt = mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &start,
+            Instant::now(),
+            Timestamp::from_epoch_millis(11),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(receipt.tool_started.is_some());
+    assert_eq!(mapper.binding_count(), 1);
+}
+
+#[test]
+fn claude_identity_binding_resolves_child_snapshot_and_heartbeat_targets() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    let key = registry.allocate_key();
+    registry
+        .admit_with_key(key, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .unwrap();
+    assert!(mapper.bind_session("top", Some("worker".to_owned()), key));
+    assert!(mapper.bind_identity(
+        key,
+        SessionId::new(HarnessKind("claude"), "child-native"),
+        Some(SessionId::new(HarnessKind("claude"), "parent-native")),
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+    assert_eq!(mapper.key_for_native("top", Some("worker")), Some(key));
+    assert_eq!(
+        mapper.identity_for_key(key).unwrap().session_id.native_id,
+        "child-native"
+    );
+
+    let mut shell = PublicationShell::new(GenericSink);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut event_sink = HandoffSink {
+        events: events.clone(),
+        fail: false,
+    };
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &pre("Bash", "child-tool", None, Some("worker"), "{}", 1),
+            Instant::now(),
+            Timestamp::from_epoch_millis(2),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    let SessionEvent::Snapshot(snapshot) = events.lock().unwrap().first().cloned().unwrap() else {
+        panic!("expected child snapshot");
+    };
+    assert_eq!(snapshot.session_id.native_id, "child-native");
+    assert_eq!(snapshot.parent_id.unwrap().native_id, "parent-native");
+    assert_eq!(snapshot.project_id.as_path(), PathBuf::from("/project"));
+
+    mapper
+        .heartbeat_tick(
+            &registry,
+            &mut shell,
+            Instant::now() + crate::session_state::HEARTBEAT_INTERVAL,
+            Timestamp::from_epoch_millis(3),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    let SessionEvent::Snapshot(heartbeat) = events.lock().unwrap().last().cloned().unwrap() else {
+        panic!("expected heartbeat snapshot");
+    };
+    assert_eq!(heartbeat.session_id.native_id, "child-native");
+    assert_eq!(heartbeat.parent_id.unwrap().native_id, "parent-native");
+}
+
+#[test]
+fn map_and_publish_receipts_distinguish_overlapping_and_capacity_rejected_starts() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = HandoffSink {
+        events: Arc::new(Mutex::new(Vec::new())),
+        fail: false,
+    };
+    let now = Instant::now();
+
+    let first = mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &pre("AskUserQuestion", "question-1", Some("p1"), None, "{}", 1),
+            now,
+            Timestamp::from_epoch_millis(1),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(first.tool_started.is_some());
+
+    let overlapping = mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &pre("AskUserQuestion", "question-2", Some("p2"), None, "{}", 2),
+            now,
+            Timestamp::from_epoch_millis(2),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        overlapping.transition.diagnostic,
+        Some(Diagnostic::OverlappingHumanWait)
+    );
+    assert!(overlapping.tool_started.is_some());
+
+    for index in 0..MAX_OPEN_TOOLS_PER_SESSION - 2 {
+        mapper
+            .map_and_publish(
+                &mut registry,
+                &mut shell,
+                &pre(
+                    "Bash",
+                    &format!("tool-{index}"),
+                    Some(&format!("p-{index}")),
+                    None,
+                    "{}",
+                    10 + index as u64,
+                ),
+                now,
+                Timestamp::from_epoch_millis(10 + index as i64),
+                &mut |event| event_sink.enqueue(event),
+            )
+            .unwrap();
+    }
+    let rejected = mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &pre("Bash", "rejected", Some("rejected-prompt"), None, "{}", 100),
+            now,
+            Timestamp::from_epoch_millis(100),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rejected.transition.diagnostic,
+        Some(Diagnostic::OpenToolLimitExceeded)
+    );
+    assert!(rejected.tool_started.is_none());
+    assert_eq!(mapper.binding_count(), MAX_OPEN_TOOLS_PER_SESSION);
+}
+
+#[test]
+fn child_no_id_attention_and_gone_use_the_child_identity_lifecycle() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    let top = registry.allocate_key();
+    registry
+        .admit_with_key(top, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .unwrap();
+    let child = registry.allocate_key();
+    registry
+        .admit_with_key(
+            child,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(0),
+        )
+        .unwrap();
+    assert!(mapper.bind_session("top", None, top));
+    assert!(mapper.bind_session("top", Some("worker".to_owned()), child));
+    assert!(mapper.bind_identity(
+        child,
+        SessionId::new(HarnessKind("claude"), "child"),
+        Some(SessionId::new(HarnessKind("claude"), "parent")),
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = HandoffSink {
+        events: Arc::new(Mutex::new(Vec::new())),
+        fail: false,
+    };
+    let now = Instant::now();
+    let started = mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &pre(
+                "Bash",
+                "child-tool",
+                Some("child-prompt"),
+                Some("worker"),
+                "{}",
+                1,
+            ),
+            now,
+            Timestamp::from_epoch_millis(1),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(started.transition.target, child);
+    let attention = mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &permission(Some("child-prompt"), "Bash", 2),
+            now,
+            Timestamp::from_epoch_millis(2),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(attention.transition.target, child);
+
+    let gone = envelope(
+        ClaudeEvent::SubagentStop {
+            agent_id: "worker".to_owned(),
+            agent_type: None,
+            last_assistant_message: "done".to_owned(),
+            stop_reason: None,
+        },
+        3,
+    );
+    event_sink.fail = true;
+    assert!(matches!(
+        mapper.map_and_publish(
+            &mut registry,
+            &mut shell,
+            &gone,
+            now,
+            Timestamp::from_epoch_millis(3),
+            &mut |event| event_sink.enqueue(event),
+        ),
+        Err(HandoffError::Sink(SinkClosed))
+    ));
+    assert!(registry.contains(child));
+    assert!(mapper.identity_for_key(child).is_some());
+    event_sink.fail = false;
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &gone,
+            now,
+            Timestamp::from_epoch_millis(4),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    assert!(!registry.contains(child));
+    assert!(mapper.identity_for_key(child).is_none());
+    assert!(matches!(
+        event_sink.events.lock().unwrap().last(),
+        Some(SessionEvent::Gone(_))
+    ));
+}
+
+#[test]
+fn successful_gone_retires_claude_key_and_requires_a_fresh_admission_key() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    let old = registry.allocate_key();
+    registry
+        .admit_with_key(old, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .unwrap();
+    assert!(mapper.bind_session("top", None, old));
+    assert!(mapper.bind_identity(
+        old,
+        SessionId::new(HarnessKind("claude"), "top"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = HandoffSink {
+        events: Arc::new(Mutex::new(Vec::new())),
+        fail: false,
+    };
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &envelope(ClaudeEvent::SessionEnd { reason: None }, 1),
+            Instant::now(),
+            Timestamp::from_epoch_millis(1),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    assert!(!registry.contains(old));
+    assert_eq!(mapper.key_for_native("top", None), None);
+    assert!(!mapper.bind_session("later", None, old));
+
+    let fresh = registry.allocate_key();
+    registry
+        .admit_with_key(
+            fresh,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(2),
+        )
+        .unwrap();
+    assert!(mapper.bind_session("later", None, fresh));
 }

@@ -3,7 +3,8 @@
 //!
 //! [`PublicationShell`] is the only path from a [`Transition`] to the
 //! existing core sink (design §1). It has two entry points: publishing the
-//! result of a real canonical event ([`publish_event`](PublicationShell::publish_event))
+//! result of a real canonical event
+//! ([`apply_and_publish`](PublicationShell::apply_and_publish))
 //! and firing due synthetic heartbeats
 //! ([`heartbeat_tick`](PublicationShell::heartbeat_tick)). Both funnel
 //! through the same enqueue-then-commit rule (design §6.2): a
@@ -14,13 +15,16 @@
 //! expected to stop itself on that error, since an unbounded sink only ever
 //! fails when its receiver is gone and nothing published after that point
 //! could ever reach core anyway.
+//! The `*_with` variants let an adapter mapper materialize an identified event
+//! and enqueue it through the same ordering boundary without exposing a
+//! generic output to its caller.
 //!
 //! This module never constructs `adapter.rs::SessionEvent` or
 //! `snapshot::SessionSnapshot` — [`PublicationOutput`] is the generic,
 //! wire/layout-free shape design §8.6 calls for; converting it into the
 //! existing core boundary (resolving `SessionKey` to `SessionId`, stamping
-//! `last_updated`, boxing into `SessionEvent`) is the adapter-private
-//! publication shell's job, a later task.
+//! `last_updated`, boxing into `SessionEvent`) remains adapter-private and is
+//! supplied to the `*_with` variants by the mapper handoff.
 //!
 //! # Why `next_due` lives here, not in `machine.rs`
 //!
@@ -52,7 +56,8 @@
 //!     a catch-up burst for deadlines missed between calls.
 //!   - A terminal that removes a session's final eligibility (a normal
 //!     publication observing the session no longer eligible) or removes the
-//!     session outright (`Gone`) cancels `next_due`.
+//!     session outright (`Gone`) cancels `next_due` only after its sink enqueue
+//!     succeeds.
 //!   - Returns only a complete [`SessionProjection`] (wrapped in
 //!     [`PublicationOutput::Snapshot`]) or removal advice
 //!     ([`PublicationOutput::Gone`]) — no layout, dismissal, or wire/display
@@ -78,7 +83,8 @@
 //!     failed, and without attempting further due sessions in the same
 //!     `heartbeat_tick` call. Already-applied semantic state (the
 //!     `Transition` a `publish_event` call already committed to the
-//!     registry) is never rolled back on that same sink failure.
+//!     registry) is never rolled back on that same sink failure. Retrying the
+//!     same failed event retries its pending output without applying it again.
 //!
 //! DOES NOT:
 //!   - Know wire data, layout, dismissal, or completion/display semantics.
@@ -95,6 +101,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use super::events::{CanonicalEvent, SessionKey};
+use super::events::{CanonicalEventKind, ToolId};
 use super::machine::{Publication, SessionProjection, Transition, HEARTBEAT_INTERVAL};
 use super::registry::SessionRegistry;
 use crate::snapshot::Timestamp;
@@ -138,6 +145,50 @@ pub enum PublicationOutput {
 /// told to fail on command.
 pub trait PublicationSink {
     fn enqueue(&mut self, output: PublicationOutput) -> Result<(), SinkClosed>;
+}
+
+/// The publication half of one successfully handed-off canonical event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicationOutcome {
+    Silent,
+    Snapshot,
+    Gone,
+}
+
+/// Typed proof that a `ToolStarted` was accepted and retained by the reducer.
+/// It is deliberately issued only by the canonical handoff path; adapter
+/// callers must not infer acceptance from a diagnostic or a mapped event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolStartedReceipt {
+    pub target: SessionKey,
+    pub id: ToolId,
+}
+
+/// Result returned after one event was applied once and, when applicable,
+/// successfully enqueued. A sink failure returns `Err(SinkClosed)` instead of
+/// this result, so no adapter can commit a binding from an unsuccessful send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyReceipt {
+    pub transition: Transition,
+    pub publication: PublicationOutcome,
+    pub tool_started: Option<ToolStartedReceipt>,
+}
+
+fn tool_started_receipt(
+    event: &CanonicalEvent,
+    transition: &Transition,
+) -> Option<ToolStartedReceipt> {
+    match &event.kind {
+        CanonicalEventKind::ToolStarted { id, .. }
+            if transition.semantic_change || transition.diagnostic.is_none() =>
+        {
+            Some(ToolStartedReceipt {
+                target: transition.target,
+                id: id.clone(),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Tracks each currently-eligible session's next heartbeat deadline (design
@@ -191,6 +242,15 @@ impl HeartbeatScheduler {
 pub struct PublicationShell<S: PublicationSink> {
     sink: S,
     heartbeats: HeartbeatScheduler,
+    pending: Option<PendingPublication>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingPublication {
+    event: CanonicalEvent,
+    transition: Transition,
+    output: PublicationOutput,
+    publication: PublicationOutcome,
 }
 
 impl<S: PublicationSink> PublicationShell<S> {
@@ -198,6 +258,7 @@ impl<S: PublicationSink> PublicationShell<S> {
         Self {
             sink,
             heartbeats: HeartbeatScheduler::new(),
+            pending: None,
         }
     }
 
@@ -215,6 +276,54 @@ impl<S: PublicationSink> PublicationShell<S> {
     /// left uncommitted — when the sink can no longer accept output; the
     /// event's semantic effect on `registry` already happened and is not
     /// rolled back (design §8.6 FAILURE BEHAVIOR).
+    pub fn apply_and_publish(
+        &mut self,
+        registry: &mut SessionRegistry,
+        event: CanonicalEvent,
+        now: Instant,
+        published_at: Timestamp,
+    ) -> Result<Option<ApplyReceipt>, SinkClosed> {
+        let sink = &mut self.sink;
+        apply_and_publish_inner(
+            &mut self.heartbeats,
+            &mut self.pending,
+            registry,
+            event,
+            now,
+            published_at,
+            &mut |output| sink.enqueue(output),
+        )
+    }
+
+    /// The identified adapter handoff. The caller supplies the final
+    /// materializer/enqueuer, so no generic `PublicationOutput` escapes this
+    /// path. The shell still owns canonical application, pending retry state,
+    /// heartbeat bookkeeping, and post-enqueue registry finalization.
+    pub fn apply_and_publish_with<E, F>(
+        &mut self,
+        registry: &mut SessionRegistry,
+        event: CanonicalEvent,
+        now: Instant,
+        published_at: Timestamp,
+        enqueue: &mut F,
+    ) -> Result<Option<ApplyReceipt>, E>
+    where
+        F: FnMut(PublicationOutput) -> Result<(), E>,
+    {
+        apply_and_publish_inner(
+            &mut self.heartbeats,
+            &mut self.pending,
+            registry,
+            event,
+            now,
+            published_at,
+            enqueue,
+        )
+    }
+
+    /// Compatibility-shaped view for callers that only need the reducer
+    /// transition. New adapter runtimes must use [`Self::apply_and_publish`]
+    /// and commit private state from its typed receipt.
     pub fn publish_event(
         &mut self,
         registry: &mut SessionRegistry,
@@ -222,29 +331,36 @@ impl<S: PublicationSink> PublicationShell<S> {
         now: Instant,
         published_at: Timestamp,
     ) -> Result<Option<Transition>, SinkClosed> {
-        let target = event.target;
-        let Some(transition) = registry.apply(event, now) else {
-            return Ok(None);
-        };
+        Ok(self
+            .apply_and_publish(registry, event, now, published_at)?
+            .map(|receipt| receipt.transition))
+    }
 
-        match &transition.publication {
-            Publication::Silent => {}
-            Publication::Snapshot(projection) => {
-                self.sink.enqueue(PublicationOutput::Snapshot {
-                    target,
-                    projection: projection.clone(),
-                    published_at,
-                })?;
-                let eligible = registry.heartbeat_eligible(target);
-                self.heartbeats.record_publication(target, now, eligible);
-            }
-            Publication::Gone => {
-                self.sink.enqueue(PublicationOutput::Gone { target })?;
-                self.heartbeats.forget(target);
-            }
-        }
+    /// Publishes an adapter-owned absence tombstone after the mapper has
+    /// fenced it as current. Registry and adapter route removal happen only
+    /// after enqueue succeeds, preserving identity for the failure path.
+    pub fn publish_gone(
+        &mut self,
+        registry: &mut SessionRegistry,
+        target: SessionKey,
+    ) -> Result<(), SinkClosed> {
+        let sink = &mut self.sink;
+        publish_gone_inner(&mut self.heartbeats, registry, target, &mut |output| {
+            sink.enqueue(output)
+        })
+    }
 
-        Ok(Some(transition))
+    /// Identified adapter variant of [`Self::publish_gone`].
+    pub fn publish_gone_with<E, F>(
+        &mut self,
+        registry: &mut SessionRegistry,
+        target: SessionKey,
+        enqueue: &mut F,
+    ) -> Result<(), E>
+    where
+        F: FnMut(PublicationOutput) -> Result<(), E>,
+    {
+        publish_gone_inner(&mut self.heartbeats, registry, target, enqueue)
     }
 
     /// One scheduler pass (design §6.2): emits at most one synthetic
@@ -252,49 +368,202 @@ impl<S: PublicationSink> PublicationShell<S> {
     /// each session's cached projection from `registry` (see `registry.rs`'s
     /// judgment-call note — never re-derived here). Returns the keys that
     /// actually published this pass.
-    ///
-    /// Stops at the first sink failure, returning `Err(SinkClosed)` without
-    /// committing `next_due` for the session that failed or attempting any
-    /// remaining due session in this same call (design §8.6: sink closure
-    /// stops the runtime rather than partially publishing).
     pub fn heartbeat_tick(
         &mut self,
         registry: &SessionRegistry,
         now: Instant,
         published_at: Timestamp,
     ) -> Result<Vec<SessionKey>, SinkClosed> {
-        let mut fired = Vec::new();
-        for key in self.heartbeats.due_sessions(now) {
-            if !registry.heartbeat_eligible(key) {
-                // Eligibility can only end via a canonical event, and every
-                // such event already goes through `publish_event`, which
-                // keeps `next_due` in sync. Reaching this branch means a
-                // due entry outlived its session's eligibility some other
-                // way (e.g. this session's key was never re-published
-                // through this shell) — treat it as stale and drop it
-                // rather than fabricate a heartbeat for an ineligible
-                // session.
-                self.heartbeats.forget(key);
-                continue;
-            }
-            let projection = registry
-                .cached_projection(key)
-                .expect(
-                    "a heartbeat-eligible session always has a cached projection \
-                     (registry.rs/publication.rs invariant — see registry.rs's \
-                     judgment-call note)",
-                )
-                .clone();
-            self.sink.enqueue(PublicationOutput::Snapshot {
-                target: key,
+        let sink = &mut self.sink;
+        heartbeat_tick_inner(
+            &mut self.heartbeats,
+            registry,
+            now,
+            published_at,
+            &mut |output| sink.enqueue(output),
+        )
+    }
+
+    /// Identified adapter variant of [`Self::heartbeat_tick`].
+    pub fn heartbeat_tick_with<E, F>(
+        &mut self,
+        registry: &SessionRegistry,
+        now: Instant,
+        published_at: Timestamp,
+        enqueue: &mut F,
+    ) -> Result<Vec<SessionKey>, E>
+    where
+        F: FnMut(PublicationOutput) -> Result<(), E>,
+    {
+        heartbeat_tick_inner(&mut self.heartbeats, registry, now, published_at, enqueue)
+    }
+}
+
+fn apply_and_publish_inner<E, F>(
+    heartbeats: &mut HeartbeatScheduler,
+    pending_slot: &mut Option<PendingPublication>,
+    registry: &mut SessionRegistry,
+    event: CanonicalEvent,
+    now: Instant,
+    published_at: Timestamp,
+    enqueue: &mut F,
+) -> Result<Option<ApplyReceipt>, E>
+where
+    F: FnMut(PublicationOutput) -> Result<(), E>,
+{
+    if let Some(pending) = pending_slot.clone() {
+        assert_eq!(
+            pending.event, event,
+            "a pending publication must be retried with the same canonical event"
+        );
+        let output = match pending.output {
+            PublicationOutput::Snapshot {
+                target, projection, ..
+            } => PublicationOutput::Snapshot {
+                target,
                 projection,
                 published_at,
-            })?;
-            self.heartbeats.record_publication(key, now, true);
-            fired.push(key);
+            },
+            PublicationOutput::Gone { target } => PublicationOutput::Gone { target },
+        };
+        if let Err(error) = enqueue(output.clone()) {
+            *pending_slot = Some(PendingPublication { output, ..pending });
+            return Err(error);
         }
-        Ok(fired)
+        *pending_slot = None;
+        commit_publication_inner(
+            heartbeats,
+            registry,
+            pending.transition.target,
+            pending.publication,
+            now,
+        );
+        return Ok(Some(ApplyReceipt {
+            tool_started: tool_started_receipt(&event, &pending.transition),
+            transition: pending.transition,
+            publication: pending.publication,
+        }));
     }
+
+    let target = event.target;
+    let Some(transition) = registry.apply(event.clone(), now) else {
+        return Ok(None);
+    };
+
+    let (output, publication) = match &transition.publication {
+        Publication::Silent => (None, PublicationOutcome::Silent),
+        Publication::Snapshot(projection) => {
+            let output = PublicationOutput::Snapshot {
+                target,
+                projection: projection.clone(),
+                published_at,
+            };
+            (Some(output), PublicationOutcome::Snapshot)
+        }
+        Publication::Gone => (
+            Some(PublicationOutput::Gone { target }),
+            PublicationOutcome::Gone,
+        ),
+    };
+
+    if let Some(output) = output {
+        if let Err(error) = enqueue(output.clone()) {
+            *pending_slot = Some(PendingPublication {
+                event,
+                transition,
+                output,
+                publication,
+            });
+            return Err(error);
+        }
+        commit_publication_inner(heartbeats, registry, target, publication, now);
+    }
+
+    Ok(Some(ApplyReceipt {
+        tool_started: tool_started_receipt(&event, &transition),
+        transition,
+        publication,
+    }))
+}
+
+fn commit_publication_inner(
+    heartbeats: &mut HeartbeatScheduler,
+    registry: &mut SessionRegistry,
+    target: SessionKey,
+    publication: PublicationOutcome,
+    now: Instant,
+) {
+    match publication {
+        PublicationOutcome::Silent => {}
+        PublicationOutcome::Snapshot => {
+            let eligible = registry.heartbeat_eligible(target);
+            heartbeats.record_publication(target, now, eligible);
+        }
+        PublicationOutcome::Gone => {
+            heartbeats.forget(target);
+            assert!(
+                registry.finalize_gone(target),
+                "Gone publication must finalize its admitted registry machine"
+            );
+        }
+    }
+}
+
+fn publish_gone_inner<E, F>(
+    heartbeats: &mut HeartbeatScheduler,
+    registry: &mut SessionRegistry,
+    target: SessionKey,
+    enqueue: &mut F,
+) -> Result<(), E>
+where
+    F: FnMut(PublicationOutput) -> Result<(), E>,
+{
+    assert!(
+        registry.prepare_gone(target),
+        "Gone publication must target an admitted registry machine"
+    );
+    enqueue(PublicationOutput::Gone { target })?;
+    heartbeats.forget(target);
+    assert!(
+        registry.finalize_gone(target),
+        "Gone publication must finalize its admitted registry machine"
+    );
+    Ok(())
+}
+
+fn heartbeat_tick_inner<E, F>(
+    heartbeats: &mut HeartbeatScheduler,
+    registry: &SessionRegistry,
+    now: Instant,
+    published_at: Timestamp,
+    enqueue: &mut F,
+) -> Result<Vec<SessionKey>, E>
+where
+    F: FnMut(PublicationOutput) -> Result<(), E>,
+{
+    let mut fired = Vec::new();
+    for key in heartbeats.due_sessions(now) {
+        if !registry.heartbeat_eligible(key) {
+            heartbeats.forget(key);
+            continue;
+        }
+        let projection = registry
+            .cached_projection(key)
+            .expect(
+                "a heartbeat-eligible session always has a cached projection \
+                 (registry.rs/publication.rs invariant — see registry.rs's \
+                 judgment-call note)",
+            )
+            .clone();
+        enqueue(PublicationOutput::Snapshot {
+            target: key,
+            projection,
+            published_at,
+        })?;
+        heartbeats.record_publication(key, now, true);
+        fired.push(key);
+    }
+    Ok(fired)
 }
 
 #[cfg(test)]
