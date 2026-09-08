@@ -78,16 +78,20 @@ jobs:
           target="$(rustc -vV | sed -n 's/^host: //p')"
           echo "target=$target" >> "$GITHUB_OUTPUT"
 
-      - name: Name release binary
+      - name: Name release binaries
         env:
           TAG: ${{ github.ref_name }}
-        run: cp target/release/opencode-bridge "opencode-bridge-${TAG}-${{ steps.target.outputs.target }}"
+        run: |
+          cp target/release/opencode-bridge "opencode-bridge-${TAG}-${{ steps.target.outputs.target }}"
+          cp target/release/agentgrid      "agentgrid-${TAG}-${{ steps.target.outputs.target }}"
 
-      - name: Upload release binary
+      - name: Upload release binaries
         uses: actions/upload-artifact@v4
         with:
-          name: opencode-bridge-${{ steps.target.outputs.target }}
-          path: opencode-bridge-${{ github.ref_name }}-${{ steps.target.outputs.target }}
+          name: binaries-${{ steps.target.outputs.target }}
+          path: |
+            opencode-bridge-${{ github.ref_name }}-${{ steps.target.outputs.target }}
+            agentgrid-${{ github.ref_name }}-${{ steps.target.outputs.target }}
           if-no-files-found: error
 
   release:
