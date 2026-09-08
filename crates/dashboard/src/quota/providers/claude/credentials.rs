@@ -29,6 +29,7 @@ const ACCOUNT_KEY: &str = "default";
 /// (never-taken-in-this-port) staging/local-oauth `suffix` dropped —
 /// `auth.rs`'s `resolved_oauth_settings` (lines 420-438) is outside the
 /// T02 contract's cited port range (`:333-411` only).
+#[allow(dead_code)]
 const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 
 #[derive(Debug, Default, Deserialize)]

@@ -207,12 +207,8 @@ pub fn draw(
         );
     }
 
-    let mut y = rect.y + 1; // row 0 is the blank gutter row.
     let last_row_y = rect.y + rect.height;
-    for pair in accounts.chunks(2) {
-        if y >= last_row_y {
-            break;
-        }
+    for (y, pair) in (rect.y + 1..last_row_y).zip(accounts.chunks(2)) {
         let left_name = display_name(&pair[0], &total_counts, name_width);
         let left_line = provider_cell(
             &pair[0],
@@ -231,7 +227,6 @@ pub fn draw(
             f.buffer_mut()
                 .set_line(right_x, y, &right_line, right_width);
         }
-        y += 1;
     }
 }
 
