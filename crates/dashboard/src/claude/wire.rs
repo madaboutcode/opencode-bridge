@@ -33,6 +33,12 @@
 //!     newline, a `received_at` outside the shared `Timestamp` range) are
 //!     rejected with a category-only [`DecodeError`] that never carries the
 //!     rejected value or raw JSON.
+//!   - `PermissionRequest.tool_use_id` is optional (`claude.md` R14): a
+//!     captured real payload omits it entirely
+//!     (`tasks/spikes/2026-09-08-question-tool-events.md`). Absent means no
+//!     related tool is known downstream — `None`, never a synthesized id —
+//!     and an absent value is not itself a bound violation; present, it is
+//!     still validated against `MAX_LABEL_LEN` like every other label.
 //!   - The transient `serde_json::Value` never escapes this module and never
 //!     appears in state or logs.
 //!
@@ -217,8 +223,13 @@ fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, De
             tool_name,
             tool_use_id,
             ..
+        } => {
+            valid_label(tool_name)
+                && tool_use_id
+                    .as_ref()
+                    .map_or(true, |value| valid_label(value))
         }
-        | ClaudeEvent::PermissionDenied {
+        ClaudeEvent::PermissionDenied {
             tool_name,
             tool_use_id,
             ..

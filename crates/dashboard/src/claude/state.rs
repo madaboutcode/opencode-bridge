@@ -69,6 +69,29 @@
 //! assumption breaks if a future Claude Code version adds `agent_id` to
 //! `PermissionRequest`/`Elicitation`.
 //!
+//! `PermissionRequest.tool_use_id` is optional (`claude.md` R14): a real
+//! captured payload for e.g. `AskUserQuestion` carries none
+//! (`tasks/spikes/2026-09-08-question-tool-events.md`). This arm writes
+//! whatever the event carries — `Some(id)` or `None` — straight into
+//! `pending_tool_use_id`, never inventing a synthesized id. **Known
+//! limitation:** when this uncorrelated event follows a *different*,
+//! already-correlated pending wait on the same top-level session (e.g. an
+//! `AskUserQuestion` `PreToolUse` that has already set `pending_tool_use_id`
+//! via `HUMAN_ANSWER_TOOL_NAMES`), this unconditional write clears that
+//! correlation to `None` even though the two are unrelated waits. Observed
+//! sequences resolve correctly regardless, because every event that
+//! transitions attention back to `Running` without going through
+//! `clear_pending_tool_use`'s match (`PreToolUse`, `PostToolUse`,
+//! `PostToolUseFailure` all call `start_running` unconditionally) still
+//! lands on the right end state; the gap is narrower — a *denial* event
+//! (`PermissionDenied`, which still requires `tool_use_id` and relies solely
+//! on `clear_pending_tool_use`'s match to leave `NeedsYou`) arriving after
+//! this overwrite would no longer match and would leave the session stuck
+//! showing `NeedsYou`. Not observed in the captured session
+//! (`AskUserQuestion` cancellation/failure was not captured); flagged here,
+//! not fixed, since fixing it is a state-machine design change beyond this
+//! decoder-correction task's scope.
+//!
 //! **`Notification` attention mapping.** `notification_type` (`Option<
 //! String>`) drives attention for the three sub-types Claude documents as
 //! attention-worthy (R13, widened 2026-09-07 — see `snapshot::NeedsKind`):
@@ -93,10 +116,15 @@
 //! a gap to fix here. **Known limitation** (see `DESIGN.md`'s "Assumptions
 //! And Fallbacks"): if the only event ever observed for a pending
 //! permission prompt is `Notification`, and the user then rejects or aborts
-//! it and no further event of any kind arrives for that session, its
-//! permission badge persists indefinitely — nothing left ever clears it.
-//! This is the adapter-side staleness/expiry domain `claude.md` R17 already
-//! defers, not a bug in this mapping. `wire_title` and `files_touched` have
+//! it and no further event of any kind arrives for that session, that
+//! pending state stays in adapter memory indefinitely — nothing left ever
+//! clears it. That persistence is adapter-internal and invisible: it can
+//! never keep the session's tile on screen, because screen presence is
+//! core-owned and `W`-bounded (`overview.md` R3.4) — a long-quiet session
+//! demotes to idle context regardless of what this adapter still holds.
+//! Closing the underlying retention is the adapter-side staleness/expiry
+//! domain `claude.md` R17 defers, not a bug in this mapping. `wire_title`
+//! and `files_touched` have
 //! no evidence-backed source field (R14) and stay `None`/empty for every
 //! event.
 //!
@@ -171,10 +199,10 @@ use super::KIND;
 const RECENT_ACTIONS_CAP: usize = 5;
 
 /// Claude Code tools that hand the whole turn to a human directly and
-/// cannot finish without a human answer, with no permission gate ever
-/// firing for them — `PreToolUse` is the only signal this adapter ever
-/// gets for them (unlike a permission-gated tool, which also gets a
-/// dedicated `PermissionRequest`). `AskUserQuestion` is the only instance
+/// cannot finish without a human answer. The captured `AskUserQuestion` flow
+/// also emits a no-ID `PermissionRequest` and generic notification; its
+/// `PreToolUse`/`PostToolUse` pair remains the exact ID-correlated lifecycle.
+/// `AskUserQuestion` is the only instance
 /// known as of 2026-09-07 — this list reflects what this project has
 /// directly observed or reasoned through, not an audit of Claude Code's
 /// full tool set; a future tool found to have the same shape belongs
@@ -379,7 +407,12 @@ impl<R: DirResolver> ClaudeState<R> {
                 self.ensure_tracked(&top_id, cwd, receipt, None);
                 let tracked = self.sessions.get_mut(&top_id).expect("just ensured");
                 clear_pending_tool_use(tracked, &envelope.record.event, receipt);
-                tracked.pending_tool_use_id = Some(tool_use_id.clone());
+                // tool_use_id is optional (`claude.md` R14): a real
+                // PermissionRequest for e.g. AskUserQuestion carries none
+                // (`tasks/spikes/2026-09-08-question-tool-events.md`). No
+                // synthesized id — an absent id is stored as None, same as
+                // the event itself carries.
+                tracked.pending_tool_use_id = tool_use_id.clone();
                 tracked.turn_ended = Some((receipt, NeedsKind::Permission));
                 tracked.idle_since = None;
                 // Finding 4, item 7: the Permission tile shows what is

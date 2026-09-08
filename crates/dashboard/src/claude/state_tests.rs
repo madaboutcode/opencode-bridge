@@ -169,7 +169,7 @@ fn permission_request(
     envelope(
         ClaudeEvent::PermissionRequest {
             tool_name: "Bash".to_string(),
-            tool_use_id: tool_use_id.to_string(),
+            tool_use_id: Some(tool_use_id.to_string()),
             tool_input: "{}".to_string(),
         },
         session,
@@ -192,7 +192,7 @@ fn permission_request_with_input(
     envelope(
         ClaudeEvent::PermissionRequest {
             tool_name: tool_name.to_string(),
-            tool_use_id: tool_use_id.to_string(),
+            tool_use_id: Some(tool_use_id.to_string()),
             tool_input: tool_input.to_string(),
         },
         session,

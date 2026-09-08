@@ -263,6 +263,41 @@ fn post_tool_use_round_trips_response() {
     assert!(wire.contains("all tests passed"));
 }
 
+/// Spec R14: "`tool_response` (bounded JSON value: object or string)" — a
+/// real `AskUserQuestion` completion carries an object, e.g.
+/// `{"answers": {...}}` (`tasks/spikes/2026-09-08-question-tool-events.md`).
+/// This must be accepted as a serialized JSON string, mirroring how
+/// `tool_input` handles an object, not dropped as malformed.
+#[test]
+fn post_tool_use_accepts_an_object_tool_response() {
+    let record = accepted(parse_hook_input(
+        &payload(
+            "PostToolUse",
+            &[
+                ("tool_name", Value::from("AskUserQuestion")),
+                ("tool_use_id", Value::from("call_ask")),
+                ("tool_input", serde_json::json!({"questions": []})),
+                (
+                    "tool_response",
+                    serde_json::json!({"answers": {"Pick one": "Delta"}}),
+                ),
+            ],
+        ),
+        RECEIVED,
+    ));
+    assert_eq!(
+        record.event,
+        ClaudeEvent::PostToolUse {
+            tool_name: "AskUserQuestion".to_string(),
+            tool_use_id: "call_ask".to_string(),
+            tool_input: "{\"questions\":[]}".to_string(),
+            tool_response: "{\"answers\":{\"Pick one\":\"Delta\"}}".to_string(),
+            agent_id: None,
+            agent_type: None,
+        }
+    );
+}
+
 #[test]
 fn post_tool_use_requires_tool_response() {
     assert_eq!(
@@ -324,24 +359,54 @@ fn permission_request_round_trips_tool_name_use_id_and_input() {
         record.event,
         ClaudeEvent::PermissionRequest {
             tool_name: "Bash".to_string(),
-            tool_use_id: "call_9".to_string(),
+            tool_use_id: Some("call_9".to_string()),
             tool_input: "{\"command\":\"rm -rf /\"}".to_string(),
         }
     );
     assert_eq!(record.event.tool_use_id(), Some("call_9"));
 }
 
+/// Spec R14: "optional `tool_use_id` (label when present)" — a real
+/// `PermissionRequest` for e.g. `AskUserQuestion` carries no `tool_use_id`
+/// at all (`tasks/spikes/2026-09-08-question-tool-events.md`). This must be
+/// accepted, not dropped as malformed.
 #[test]
-fn permission_request_requires_tool_use_id() {
+fn permission_request_accepts_absent_tool_use_id() {
+    let record = accepted(parse_hook_input(
+        &payload(
+            "PermissionRequest",
+            &[
+                ("tool_name", Value::from("Bash")),
+                ("tool_input", serde_json::json!({"command": "rm -rf /"})),
+            ],
+        ),
+        RECEIVED,
+    ));
+    assert_eq!(
+        record.event,
+        ClaudeEvent::PermissionRequest {
+            tool_name: "Bash".to_string(),
+            tool_use_id: None,
+            tool_input: "{\"command\":\"rm -rf /\"}".to_string(),
+        }
+    );
+    assert_eq!(record.event.tool_use_id(), None);
+    let wire = serialize_envelope(&record).unwrap();
+    assert!(!wire.contains("tool_use_id"));
+}
+
+#[test]
+fn permission_request_rejects_an_oversized_tool_use_id() {
     assert_eq!(
         drop_reason(&payload(
             "PermissionRequest",
             &[
                 ("tool_name", Value::from("Bash")),
+                ("tool_use_id", Value::from("c".repeat(MAX_LABEL_LEN + 1))),
                 ("tool_input", serde_json::json!({})),
             ]
         )),
-        DropReason::MalformedInput
+        DropReason::InvalidLabel
     );
 }
 
@@ -488,6 +553,9 @@ fn elicitation_result_round_trips_all_fields() {
     assert_eq!(record.event.tool_use_id(), Some("call_10"));
 }
 
+// The real Claude payload names the text field `message`, not
+// `notification_message` (`tasks/spikes/2026-09-08-question-tool-events.md`)
+// — `notification_message` is this crate's own `ClaudeEvent` field name.
 #[test]
 fn notification_round_trips_type_and_message() {
     let record = accepted(parse_hook_input(
@@ -495,7 +563,7 @@ fn notification_round_trips_type_and_message() {
             "Notification",
             &[
                 ("notification_type", Value::from("permission")),
-                ("notification_message", Value::from("waiting for approval")),
+                ("message", Value::from("waiting for approval")),
             ],
         ),
         RECEIVED,
@@ -512,10 +580,7 @@ fn notification_round_trips_type_and_message() {
 #[test]
 fn notification_requires_message_but_not_type() {
     let record = accepted(parse_hook_input(
-        &payload(
-            "Notification",
-            &[("notification_message", Value::from("idle"))],
-        ),
+        &payload("Notification", &[("message", Value::from("idle"))]),
         RECEIVED,
     ));
     assert_eq!(
@@ -527,6 +592,15 @@ fn notification_requires_message_but_not_type() {
     );
     assert_eq!(
         drop_reason(&payload("Notification", &[])),
+        DropReason::MalformedInput
+    );
+    // The old (wrong) raw key name is no longer read at all — a payload
+    // carrying only it is treated as missing the required field.
+    assert_eq!(
+        drop_reason(&payload(
+            "Notification",
+            &[("notification_message", Value::from("idle"))]
+        )),
         DropReason::MalformedInput
     );
 }
@@ -1193,7 +1267,7 @@ fn transcript_paths_never_survive_any_event_kind() {
                 ("user_response", Value::from("yes")),
             ],
             "UserPromptSubmit" => &[("prompt", Value::from("hi"))],
-            "Notification" => &[("notification_message", Value::from("hi"))],
+            "Notification" => &[("message", Value::from("hi"))],
             "Stop" => &[("last_assistant_message", Value::from("done"))],
             "SubagentStart" => &[
                 ("agent_id", Value::from("a")),

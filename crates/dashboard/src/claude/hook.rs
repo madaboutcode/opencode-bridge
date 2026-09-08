@@ -44,10 +44,18 @@
 //!     `last_assistant_message`, `denial_reason`, `elicitation_request`,
 //!     `user_response`) is truncated at a valid UTF-8 boundary at
 //!     `MAX_FIELD_BYTES` with a trailing truncation marker when it is
-//!     longer — truncated, never dropped whole (R14/R15). `tool_input` is
-//!     always the tool's argument object serialized to compact JSON text
-//!     before that same bound applies; it is never parsed back into
-//!     structured data anywhere downstream.
+//!     longer — truncated, never dropped whole (R14/R15). `tool_input` and
+//!     a non-string `tool_response` (R14: "bounded JSON value: object or
+//!     string") are serialized to compact JSON text before the same bound
+//!     applies; a string `tool_response` is bounded directly. Neither is
+//!     parsed back into structured data anywhere downstream.
+//!   - `PermissionRequest.tool_use_id` is optional (R14: "optional
+//!     `tool_use_id` (label when present)"). Absent in real captured
+//!     payloads (`tasks/spikes/2026-09-08-question-tool-events.md`); stored
+//!     as `None`, never a synthesized id.
+//!   - `Notification`'s text field is read from the raw payload key
+//!     `message` (the real Claude hook field name), stored as
+//!     `notification_message` in the typed record.
 //!   - A short opaque label (`tool_name`, `tool_use_id`, `agent_id`,
 //!     `agent_type`, `notification_type`, `error_type`, `stop_reason`,
 //!     `server_name`, `model`) longer than `MAX_LABEL_LEN`, or missing when
@@ -297,7 +305,8 @@ pub enum ClaudeEvent {
     },
     PermissionRequest {
         tool_name: String,
-        tool_use_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
         tool_input: String,
     },
     PermissionDenied {
@@ -319,6 +328,7 @@ pub enum ClaudeEvent {
     Notification {
         #[serde(skip_serializing_if = "Option::is_none")]
         notification_type: Option<String>,
+        #[serde(alias = "message")]
         notification_message: String,
     },
     Stop {
@@ -405,10 +415,13 @@ impl ClaudeEvent {
             Self::PreToolUse { tool_use_id, .. }
             | Self::PostToolUse { tool_use_id, .. }
             | Self::PostToolUseFailure { tool_use_id, .. }
-            | Self::PermissionRequest { tool_use_id, .. }
             | Self::PermissionDenied { tool_use_id, .. }
             | Self::Elicitation { tool_use_id, .. }
             | Self::ElicitationResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
+            // Captured real payloads carry no `tool_use_id` for this event
+            // (`tasks/spikes/2026-09-08-question-tool-events.md`), unlike
+            // every other tool_use_id-bearing event above (`claude.md` R14).
+            Self::PermissionRequest { tool_use_id, .. } => tool_use_id.as_deref(),
             _ => None,
         }
     }
@@ -648,6 +661,24 @@ fn read_tool_input(raw: &Value) -> Result<String, DropReason> {
     }
 }
 
+/// Reads the required `tool_response` field: a JSON string is bounded
+/// directly; a JSON object (a real captured `PostToolUse` completion, e.g.
+/// `AskUserQuestion`'s structured answer — `tasks/spikes/2026-09-08-
+/// question-tool-events.md`) is serialized to compact JSON text first, then
+/// bounded the same way `read_tool_input` handles an object (`claude.md`
+/// R14: "bounded JSON value: object or string"). Never parsed back into
+/// structured data anywhere downstream.
+fn read_tool_response(raw: &Value) -> Result<String, DropReason> {
+    match raw.get("tool_response") {
+        Some(Value::String(value)) => Ok(bounded_text(value)),
+        Some(value @ Value::Object(_)) => {
+            let serialized = serde_json::to_string(value).expect("a JSON object always serializes");
+            Ok(bounded_text(&serialized))
+        }
+        _ => Err(DropReason::MalformedInput),
+    }
+}
+
 /// A short opaque label is valid purely by length — these fields are
 /// documented with "e.g." (open-ended), not a closed value set
 /// (`claude.md` R14).
@@ -714,7 +745,7 @@ fn parse_post_tool_use(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     let tool_name = read_required_label(raw, "tool_name")?;
     let tool_use_id = read_required_label(raw, "tool_use_id")?;
     let tool_input = read_tool_input(raw)?;
-    let tool_response = read_required_text(raw, "tool_response")?;
+    let tool_response = read_tool_response(raw)?;
     let agent_id = read_optional_label(raw, "agent_id")?;
     let agent_type = read_optional_label(raw, "agent_type")?;
     Ok(ClaudeEvent::PostToolUse {
@@ -748,7 +779,10 @@ fn parse_post_tool_use_failure(raw: &Value) -> Result<ClaudeEvent, DropReason> {
 
 fn parse_permission_request(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     let tool_name = read_required_label(raw, "tool_name")?;
-    let tool_use_id = read_required_label(raw, "tool_use_id")?;
+    // Spec R14: "optional tool_use_id (label when present)" — captured real
+    // payloads omit it entirely (`tasks/spikes/2026-09-08-question-tool-
+    // events.md`), unlike every other tool_use_id-bearing event.
+    let tool_use_id = read_optional_label(raw, "tool_use_id")?;
     let tool_input = read_tool_input(raw)?;
     Ok(ClaudeEvent::PermissionRequest {
         tool_name,
@@ -792,7 +826,10 @@ fn parse_elicitation_result(raw: &Value) -> Result<ClaudeEvent, DropReason> {
 
 fn parse_notification(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     let notification_type = read_optional_label(raw, "notification_type")?;
-    let notification_message = read_required_text(raw, "notification_message")?;
+    // The real Claude payload names this field `message`, not
+    // `notification_message` (`tasks/spikes/2026-09-08-question-tool-
+    // events.md`); `notification_message` is this record's own wire name.
+    let notification_message = read_required_text(raw, "message")?;
     Ok(ClaudeEvent::Notification {
         notification_type,
         notification_message,

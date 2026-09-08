@@ -116,7 +116,7 @@ fn every_allowlisted_event_round_trips_with_its_r14_fields() {
             r#"{"hook_event_name":"PermissionRequest","session_id":"s","cwd":"/w","tool_name":"Bash","tool_use_id":"c9","tool_input":{"cmd":"rm"}}"#,
             ClaudeEvent::PermissionRequest {
                 tool_name: "Bash".to_string(),
-                tool_use_id: "c9".to_string(),
+                tool_use_id: Some("c9".to_string()),
                 tool_input: "{\"cmd\":\"rm\"}".to_string(),
             },
         ),
@@ -153,7 +153,7 @@ fn every_allowlisted_event_round_trips_with_its_r14_fields() {
             },
         ),
         (
-            r#"{"hook_event_name":"Notification","session_id":"s","cwd":"/w","notification_type":"permission","notification_message":"waiting"}"#,
+            r#"{"hook_event_name":"Notification","session_id":"s","cwd":"/w","notification_type":"permission","message":"waiting"}"#,
             ClaudeEvent::Notification {
                 notification_type: Some("permission".to_string()),
                 notification_message: "waiting".to_string(),
@@ -381,7 +381,7 @@ fn every_optional_combination_round_trips_and_omits_none() {
         ));
         cases.push((
             format!(
-                "{{\"hook_event_name\":\"Notification\",\"session_id\":\"s\",\"cwd\":\"/w\"{},\"notification_message\":\"waiting\"}}",
+                "{{\"hook_event_name\":\"Notification\",\"session_id\":\"s\",\"cwd\":\"/w\"{},\"message\":\"waiting\"}}",
                 optional("notification_type", "permission", present)
             ),
             ClaudeEvent::Notification {
@@ -707,6 +707,85 @@ fn duplicate_typed_fields_keep_the_last_value() {
         panic!("expected pre_tool_use");
     };
     assert_eq!(tool_name, "last");
+}
+
+/// Fixtures for the three payload shapes real captured Claude sessions carry
+/// but were previously dropped (`tasks/spikes/2026-09-08-question-tool-
+/// events.md`; `claude.md` R14).
+mod real_payload_shape_fixtures {
+    use super::*;
+
+    /// A real `PermissionRequest` for e.g. `AskUserQuestion` carries no
+    /// `tool_use_id` at all. The wire decoder must accept an envelope with
+    /// the field absent, not reject it as malformed.
+    #[test]
+    fn permission_request_without_tool_use_id_decodes() {
+        let line = "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"permission_request\",\"tool_name\":\"Bash\",\"tool_input\":\"{}\"},\"received_at\":1}}";
+        let decoded = decode_envelope(line).expect("absent tool_use_id must decode");
+        assert_eq!(
+            decoded.record.event,
+            ClaudeEvent::PermissionRequest {
+                tool_name: "Bash".to_string(),
+                tool_use_id: None,
+                tool_input: "{}".to_string(),
+            }
+        );
+    }
+
+    /// Regression: a `PermissionRequest` envelope that does carry
+    /// `tool_use_id` must keep decoding exactly as before.
+    #[test]
+    fn permission_request_with_tool_use_id_still_decodes() {
+        let line = "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"permission_request\",\"tool_name\":\"Bash\",\"tool_use_id\":\"c1\",\"tool_input\":\"{}\"},\"received_at\":1}}";
+        let decoded = decode_envelope(line).expect("present tool_use_id must decode");
+        assert_eq!(
+            decoded.record.event,
+            ClaudeEvent::PermissionRequest {
+                tool_name: "Bash".to_string(),
+                tool_use_id: Some("c1".to_string()),
+                tool_input: "{}".to_string(),
+            }
+        );
+    }
+
+    /// A real `Notification` payload names its text field `message`, not
+    /// `notification_message`. The wire decoder's `ClaudeEvent` alias must
+    /// accept an envelope carrying that raw name directly.
+    #[test]
+    fn notification_using_the_message_field_name_decodes() {
+        let line = "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"notification\",\"message\":\"waiting for approval\"},\"received_at\":1}}";
+        let decoded = decode_envelope(line).expect("the message alias must decode");
+        assert_eq!(
+            decoded.record.event,
+            ClaudeEvent::Notification {
+                notification_type: None,
+                notification_message: "waiting for approval".to_string(),
+            }
+        );
+    }
+
+    /// A real `PostToolUse` completion (e.g. `AskUserQuestion`) carries an
+    /// object `tool_response`. `hook::parse_hook_input` serializes it to
+    /// compact JSON text before it ever reaches the wire, so the full
+    /// hook -> envelope -> wire round trip must decode that text intact.
+    #[test]
+    fn post_tool_use_object_tool_response_round_trips_as_serialized_text() {
+        let raw = r#"{"hook_event_name":"PostToolUse","session_id":"s","cwd":"/w","tool_name":"AskUserQuestion","tool_use_id":"call_ask","tool_input":{"questions":[]},"tool_response":{"answers":{"Pick one":"Delta"}}}"#;
+        let record = accepted(raw);
+        let line = serialize_envelope(&record).expect("ordinary envelope must fit");
+        let decoded = decode_envelope(&line).expect("object tool_response must decode");
+        assert_eq!(
+            decoded.record.event,
+            ClaudeEvent::PostToolUse {
+                tool_name: "AskUserQuestion".to_string(),
+                tool_use_id: "call_ask".to_string(),
+                tool_input: "{\"questions\":[]}".to_string(),
+                tool_response: "{\"answers\":{\"Pick one\":\"Delta\"}}".to_string(),
+                agent_id: None,
+                agent_type: None,
+            }
+        );
+    }
 }
 
 #[test]
