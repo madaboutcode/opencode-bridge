@@ -1,0 +1,245 @@
+//! The per-session dispatcher — `tasks/2026-09-08-session-state-machine.
+//! design.md` §5.5/§8.4.
+//!
+//! [`SessionRegistry`] is the only place a [`CanonicalEvent`] ever reaches a
+//! [`SessionMachine`] (design §1's "the only path by which a canonical event
+//! reaches a machine"). It owns one machine per admitted [`SessionKey`],
+//! routes every incoming event by that opaque key alone, and enforces the
+//! fixed [`MAX_SESSION_MACHINES`] admission bound. It knows nothing about
+//! wire formats, transport ordering, or which harness a session came from —
+//! that interpretation already happened in the mapper that produced the
+//! `CanonicalEvent`/requested admission (design §4.2).
+//!
+//! # A judgment call this implementation makes
+//!
+//! `SessionMachine::project()`/`attention()` are private (T03, already
+//! gated) and this task must not widen `machine.rs`'s public surface without
+//! a genuine gap. There is no such gap: `SessionMachine::apply()` already
+//! guarantees that every `Publication::Snapshot(projection)` it returns is
+//! fresh as of that call, and every `ExternalEvent` always produces one
+//! (even on a semantic no-op or refusal) while an `ExternalObservation`
+//! produces one exactly when it changes state. So this registry caches the
+//! most recent `SessionProjection` from each session's last
+//! `Publication::Snapshot` alongside that session's machine
+//! ([`cached_projection`](SessionRegistry::cached_projection)), and
+//! `publication.rs`'s heartbeat path reuses that cache directly instead of
+//! asking `machine.rs` for a fresh one. The cache is guaranteed non-stale by
+//! the time any session is heartbeat-due because every reducer path that
+//! flips `heartbeat_eligible()` from false to true also sets
+//! `semantic_change: true` — `on_turn_started` (always `ReduceOutcome::
+//! changed()`), `on_tool_started`'s successful-insert path (always
+//! `semantic_change: true`), and `apply_observed_turn`'s `OpenNow` arm when
+//! no turn was open (returns `true`, which `on_session_observed` folds into
+//! `ReduceOutcome::changed()`) are the only places eligibility can begin.
+//! And `semantic_change: true` always yields `Publication::Snapshot`
+//! regardless of `EventCause`: an `ExternalEvent` snapshots unconditionally,
+//! and an `ExternalObservation` snapshots exactly when `semantic_change` is
+//! true (`machine.rs::apply`). So the same `apply` call that makes a session
+//! newly eligible always also refreshes this cache — there is no window
+//! where a session is eligible but its cached projection predates that
+//! eligibility.
+//!
+//! CONTRACT: session_state::registry (design §8.4)
+//!
+//! GUARANTEES:
+//!   - Maintains one [`SessionMachine`] per admitted `SessionKey`, routes
+//!     incoming canonical events by opaque key only (`SessionKey`'s
+//!     internals are never inspected — it is only ever hashed/compared), and
+//!     serializes event application, heartbeat checks, and removal per
+//!     session (each is one `&mut self` call against one session's entry;
+//!     no session's state is ever touched concurrently by two calls).
+//!   - Enforces [`MAX_SESSION_MACHINES`] without evicting an existing
+//!     machine.
+//!   - A `Publication::Gone` transition removes its machine and frees
+//!     exactly one admission slot, in the same [`apply`](SessionRegistry::apply)
+//!     call that produced it — this removal is never rolled back, even if a
+//!     later sink-enqueue attempt for that same transition fails (design
+//!     §6.2/§8.6: already-applied semantic state is never rolled back on a
+//!     sink failure).
+//!   - Forwards only [`Transition`] values already produced by
+//!     `SessionMachine::apply` — never fabricates, merges, or partially
+//!     applies one; `publication: Silent | Snapshot(complete) | Gone`
+//!     reaches the caller unchanged.
+//!
+//! EXPECTS:
+//!   - A mapper has already produced a validated `CanonicalEvent` (or an
+//!     admission request) targeting this crate's opaque `SessionKey` space;
+//!     this module performs no wire, transport, or staleness filtering of
+//!     its own (`machine.rs`'s `EXPECTS` already covers what a canonical
+//!     event itself must contain).
+//!
+//! FAILURE BEHAVIOR:
+//!   - A new-session admission at capacity is rejected with
+//!     [`AdmissionError::AtCapacity`] — a category-only bounded diagnostic,
+//!     matching `machine.rs`'s `Diagnostic` pattern — without evicting any
+//!     existing machine and without minting or reserving a `SessionKey`; a
+//!     later admission attempt (by the caller, once it observes a slot free
+//!     via a `Gone`) can retry and succeed.
+//!   - [`apply`](SessionRegistry::apply) against a `SessionKey` this
+//!     registry never admitted (or already removed via `Gone`) returns
+//!     `None`: no machine is created, touched, or mutated, and no
+//!     `activity_revision` advances anywhere. This is the registry's whole
+//!     contribution to design §6.1's "adapter-only fragments, stale/replayed
+//!     inputs, unsupported wire kinds, and failed admission never reach a
+//!     machine" — everything upstream of "does this key have an admitted
+//!     machine" is the mapper's responsibility, not this module's.
+//!
+//! DOES NOT:
+//!   - Become a core event bus, inspect wire data, apply transport/
+//!     staleness policy, evict machines, or route by any field other than
+//!     the opaque key.
+//!   - Publish anything — the heartbeat scheduler and sink handoff are
+//!     `publication.rs`'s job; this module only exposes what that shell
+//!     needs (`cached_projection`, `heartbeat_eligible`).
+//!
+//! KNOWN LIMITATIONS:
+//!   - In-memory and replay-less; a process restart clears every machine.
+//!   - If `MAX_SESSION_MACHINES` machines are retained because removal
+//!     evidence (`SessionEnded`) never arrives for any of them, new sessions
+//!     stay unadmitted until a `Gone` frees a slot or the process restarts —
+//!     matching design §5.5's accepted no-eviction, no-TTL posture.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use super::events::{CanonicalEvent, Descriptor, SessionKey};
+use super::machine::{Publication, SessionMachine, SessionProjection, Transition};
+use crate::snapshot::Timestamp;
+
+/// §5.5: the registry never evicts an existing machine to admit a new one.
+pub const MAX_SESSION_MACHINES: usize = 1024;
+
+/// A category-only bounded diagnostic for a rejected admission (design
+/// §5.5/§8.4). Carries no dynamic content, mirroring `machine::Diagnostic`'s
+/// closed-category shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionError {
+    /// `MAX_SESSION_MACHINES` machines are already admitted; no `SessionKey`
+    /// was minted or reserved for this attempt.
+    AtCapacity,
+}
+
+/// One admitted session's machine plus the most recent projection this
+/// registry has cached from it (see the module doc's judgment-call note).
+/// `projection` starts `None` and is set on this session's first
+/// `Publication::Snapshot` — before that, the session cannot yet be
+/// heartbeat-eligible (see the module doc), so nothing ever needs it while
+/// still `None`.
+#[derive(Debug)]
+struct MachineEntry {
+    machine: SessionMachine,
+    projection: Option<SessionProjection>,
+}
+
+/// The per-session dispatcher (design §8.4). See the module doc for the full
+/// contract.
+#[derive(Debug, Default)]
+pub struct SessionRegistry {
+    entries: HashMap<SessionKey, MachineEntry>,
+    next_id: u64,
+}
+
+impl SessionRegistry {
+    pub fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            next_id: 0,
+        }
+    }
+
+    /// The number of currently admitted machines.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Whether `key` currently has an admitted machine.
+    pub fn contains(&self, key: SessionKey) -> bool {
+        self.entries.contains_key(&key)
+    }
+
+    /// Admits a new machine for a newly discovered session, established with
+    /// `descriptor`/`created_at` (design §4.2 step 5). Mints a fresh
+    /// `SessionKey` — ids are never reused, even across removal, so a stale
+    /// reference to a removed session's key can never alias a later,
+    /// unrelated session. Rejected without minting a key when
+    /// [`MAX_SESSION_MACHINES`] machines are already admitted (§5.5).
+    pub fn admit(
+        &mut self,
+        descriptor: Descriptor,
+        created_at: Timestamp,
+    ) -> Result<SessionKey, AdmissionError> {
+        if self.entries.len() >= MAX_SESSION_MACHINES {
+            return Err(AdmissionError::AtCapacity);
+        }
+        let key = SessionKey::new(self.next_id);
+        self.next_id += 1;
+        self.entries.insert(
+            key,
+            MachineEntry {
+                machine: SessionMachine::new(key, descriptor, created_at),
+                projection: None,
+            },
+        );
+        Ok(key)
+    }
+
+    /// Routes one canonical event to the machine admitted under
+    /// `event.target`, by opaque key only. Returns `None` — touching no
+    /// machine — when `event.target` has no admitted machine (stale,
+    /// replayed, or never-admitted). On `Publication::Gone`, removes the
+    /// machine and frees its slot before returning; on
+    /// `Publication::Snapshot`, caches the fresh projection for
+    /// `publication.rs`'s heartbeat path to reuse.
+    pub fn apply(&mut self, event: CanonicalEvent, now: Instant) -> Option<Transition> {
+        let key = event.target;
+        let transition = {
+            let entry = self.entries.get_mut(&key)?;
+            entry.machine.apply(event, now)
+        };
+
+        match &transition.publication {
+            Publication::Snapshot(projection) => {
+                if let Some(entry) = self.entries.get_mut(&key) {
+                    entry.projection = Some(projection.clone());
+                }
+            }
+            Publication::Gone => {
+                self.entries.remove(&key);
+            }
+            Publication::Silent => {}
+        }
+
+        Some(transition)
+    }
+
+    /// The most recently cached projection for `key`, if this session has
+    /// ever published a `Snapshot`. `publication.rs`'s heartbeat path is the
+    /// intended reader — see the module doc's judgment-call note for why
+    /// this is always fresh enough whenever the session is heartbeat-
+    /// eligible.
+    pub fn cached_projection(&self, key: SessionKey) -> Option<&SessionProjection> {
+        self.entries.get(&key).and_then(|e| e.projection.as_ref())
+    }
+
+    /// Whether `key`'s machine currently has an open turn or open tool
+    /// (design §6.2's heartbeat eligibility). `false` for an unadmitted or
+    /// removed key. Only the `Some`/`None`-ness of the machine's own
+    /// `next_heartbeat_due` is read here — `publication.rs` owns the actual
+    /// schedule (the concrete deadline, its re-basing on every publication),
+    /// since the machine's own field only moves on an eligibility
+    /// transition, never on an ordinary republish while still eligible (see
+    /// `publication.rs`'s module doc).
+    pub fn heartbeat_eligible(&self, key: SessionKey) -> bool {
+        self.entries
+            .get(&key)
+            .is_some_and(|e| e.machine.next_heartbeat_due().is_some())
+    }
+}
+
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod tests;

@@ -1,0 +1,229 @@
+//! Registry tests — design §11.2's registry-scope scenarios: the 1025th
+//! admission is rejected without evicting existing machines, `Gone` frees a
+//! slot, stale/unadmitted routing never touches a machine, and the cached
+//! projection this module hands `publication.rs` stays correct. Reducer-
+//! internal rules are T03's `machine_tests.rs` — not re-tested here.
+
+use std::time::Instant;
+
+use super::*;
+use crate::session_state::events::{
+    CanonicalEventKind, ContentObservation, DescriptorObservation, EventCause, ObservedField,
+    ObservedTurn, ToolBehavior, ToolId,
+};
+
+fn descriptor() -> Descriptor {
+    Descriptor::default()
+}
+
+fn ts(ms: i64) -> Timestamp {
+    Timestamp::from_epoch_millis(ms)
+}
+
+fn ev(target: SessionKey, kind: CanonicalEventKind, at: i64) -> CanonicalEvent {
+    CanonicalEvent {
+        target,
+        observed_at: ts(at),
+        cause: EventCause::ExternalEvent,
+        kind,
+    }
+}
+
+fn unchanged_observation(target: SessionKey) -> CanonicalEvent {
+    CanonicalEvent {
+        target,
+        observed_at: ts(0),
+        cause: EventCause::ExternalObservation,
+        kind: CanonicalEventKind::SessionObserved {
+            descriptor: DescriptorObservation {
+                wire_title: ObservedField::Keep,
+            },
+            turn: ObservedTurn::NoTurnFact,
+            content: ContentObservation {
+                last_user_prompt: ObservedField::Keep,
+                final_assistant_text: ObservedField::Keep,
+            },
+        },
+    }
+}
+
+fn expect_snapshot(publication: &Publication) -> &SessionProjection {
+    match publication {
+        Publication::Snapshot(projection) => projection,
+        other => panic!("expected Publication::Snapshot, got {other:?}"),
+    }
+}
+
+/// Scenario: the 1025th machine admission is rejected without evicting
+/// existing machines.
+#[test]
+fn admission_at_capacity_is_rejected_without_evicting_existing_machines() {
+    let mut registry = SessionRegistry::new();
+    let mut keys = Vec::with_capacity(MAX_SESSION_MACHINES);
+    for _ in 0..MAX_SESSION_MACHINES {
+        keys.push(
+            registry
+                .admit(descriptor(), ts(0))
+                .expect("admits within capacity"),
+        );
+    }
+    assert_eq!(registry.len(), MAX_SESSION_MACHINES);
+
+    let rejected = registry.admit(descriptor(), ts(0));
+    assert_eq!(rejected, Err(AdmissionError::AtCapacity));
+    assert_eq!(registry.len(), MAX_SESSION_MACHINES);
+    for key in keys {
+        assert!(
+            registry.contains(key),
+            "existing machine must not be evicted"
+        );
+    }
+}
+
+/// Scenario: `Gone` frees a slot; the registry actually removes the
+/// machine, and a later admission attempt for the same logical session can
+/// then retry and succeed (no identity was reserved on rejection).
+#[test]
+fn gone_frees_a_slot_and_a_later_admission_retries_successfully() {
+    let mut registry = SessionRegistry::new();
+    let mut keys = Vec::with_capacity(MAX_SESSION_MACHINES);
+    for _ in 0..MAX_SESSION_MACHINES {
+        keys.push(
+            registry
+                .admit(descriptor(), ts(0))
+                .expect("admits within capacity"),
+        );
+    }
+    assert_eq!(
+        registry.admit(descriptor(), ts(0)),
+        Err(AdmissionError::AtCapacity)
+    );
+
+    let now = Instant::now();
+    let victim = keys[0];
+    let transition = registry
+        .apply(ev(victim, CanonicalEventKind::SessionEnded, 1), now)
+        .expect("victim is admitted");
+    assert_eq!(transition.publication, Publication::Gone);
+    assert_eq!(registry.len(), MAX_SESSION_MACHINES - 1);
+    assert!(!registry.contains(victim));
+
+    let retried = registry.admit(descriptor(), ts(2));
+    assert!(
+        retried.is_ok(),
+        "a slot freed by Gone must be usable by a later admission"
+    );
+    assert_eq!(registry.len(), MAX_SESSION_MACHINES);
+}
+
+/// Routing an event at an unadmitted (never-admitted, or already-removed)
+/// key touches no machine: `apply` returns `None`, and every other
+/// session's state is untouched.
+#[test]
+fn apply_on_unadmitted_key_returns_none_and_touches_nothing_else() {
+    let mut registry = SessionRegistry::new();
+    let now = Instant::now();
+    let live = registry.admit(descriptor(), ts(0)).unwrap();
+    registry.apply(ev(live, CanonicalEventKind::TurnStarted, 1), now);
+    let before = registry.cached_projection(live).cloned();
+
+    let never_admitted = SessionKey::new(999_999);
+    let result = registry.apply(ev(never_admitted, CanonicalEventKind::TurnStarted, 2), now);
+    assert!(result.is_none());
+    assert_eq!(registry.len(), 1);
+    assert_eq!(registry.cached_projection(live).cloned(), before);
+
+    // A key that *was* admitted but is now gone behaves the same way.
+    let transition = registry
+        .apply(ev(live, CanonicalEventKind::SessionEnded, 3), now)
+        .unwrap();
+    assert_eq!(transition.publication, Publication::Gone);
+    let result = registry.apply(ev(live, CanonicalEventKind::TurnStarted, 4), now);
+    assert!(result.is_none());
+    assert!(registry.is_empty());
+}
+
+/// The registry caches the latest `Snapshot` projection and leaves the
+/// cache untouched on a `Silent` publication (an unchanged
+/// `ExternalObservation`) — `publication.rs`'s heartbeat path depends on
+/// this staying the last real snapshot, never a stale/cleared value.
+#[test]
+fn apply_caches_the_latest_snapshot_and_a_silent_publication_leaves_it_unchanged() {
+    let mut registry = SessionRegistry::new();
+    let now = Instant::now();
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    assert_eq!(registry.cached_projection(key), None);
+
+    let transition = registry
+        .apply(ev(key, CanonicalEventKind::TurnStarted, 1), now)
+        .unwrap();
+    let expected = expect_snapshot(&transition.publication).clone();
+    assert_eq!(registry.cached_projection(key), Some(&expected));
+
+    let silent = registry.apply(unchanged_observation(key), now).unwrap();
+    assert_eq!(silent.publication, Publication::Silent);
+    assert_eq!(registry.cached_projection(key), Some(&expected));
+}
+
+/// `heartbeat_eligible` reflects an open turn or open tool, and only that —
+/// exactly the signal `publication.rs` needs, without exposing the
+/// machine's own (transition-only) `next_heartbeat_due` instant.
+#[test]
+fn heartbeat_eligible_tracks_open_turn_and_open_tool() {
+    let mut registry = SessionRegistry::new();
+    let now = Instant::now();
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    assert!(!registry.heartbeat_eligible(key));
+
+    registry.apply(ev(key, CanonicalEventKind::TurnStarted, 1), now);
+    assert!(registry.heartbeat_eligible(key));
+
+    registry.apply(
+        ev(
+            key,
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: None,
+                text: None,
+            },
+            2,
+        ),
+        now,
+    );
+    assert!(!registry.heartbeat_eligible(key));
+
+    registry.apply(
+        ev(
+            key,
+            CanonicalEventKind::ToolStarted {
+                id: ToolId::new("t1"),
+                behavior: ToolBehavior::Ordinary,
+                action: None,
+                file: None,
+            },
+            3,
+        ),
+        now,
+    );
+    assert!(registry.heartbeat_eligible(key));
+
+    registry.apply(
+        ev(
+            key,
+            CanonicalEventKind::ToolFinished {
+                id: ToolId::new("t1"),
+                outcome: crate::session_state::events::ToolOutcome::Succeeded,
+            },
+            4,
+        ),
+        now,
+    );
+    assert!(!registry.heartbeat_eligible(key));
+}
+
+/// A key that was never admitted is never heartbeat-eligible.
+#[test]
+fn heartbeat_eligible_is_false_for_an_unadmitted_key() {
+    let registry = SessionRegistry::new();
+    assert!(!registry.heartbeat_eligible(SessionKey::new(42)));
+}

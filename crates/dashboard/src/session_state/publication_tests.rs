@@ -1,0 +1,346 @@
+//! Publication/heartbeat tests — design §11.2's publication-scope
+//! scenarios: a heartbeat is a complete snapshot with no canonical event,
+//! one scheduler pass fires at most once per due session, a failed sink
+//! enqueue commits neither freshness nor `next_due` (a successful one
+//! commits both), a wait alone never creates eligibility, and a terminal
+//! that removes final eligibility (including `Gone`) cancels `next_due`.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::session_state::events::{
+    AttentionDetail, CanonicalEventKind, Descriptor, EventCause, ToolBehavior, ToolId, ToolOutcome,
+};
+use crate::snapshot::{AttentionState, NeedsKind};
+
+#[derive(Debug, Default)]
+struct MockSink {
+    outputs: Vec<PublicationOutput>,
+    fail: bool,
+}
+
+impl PublicationSink for MockSink {
+    fn enqueue(&mut self, output: PublicationOutput) -> Result<(), SinkClosed> {
+        if self.fail {
+            return Err(SinkClosed);
+        }
+        self.outputs.push(output);
+        Ok(())
+    }
+}
+
+fn descriptor() -> Descriptor {
+    Descriptor::default()
+}
+
+fn ts(ms: i64) -> Timestamp {
+    Timestamp::from_epoch_millis(ms)
+}
+
+fn ev(target: SessionKey, kind: CanonicalEventKind, at: i64) -> CanonicalEvent {
+    CanonicalEvent {
+        target,
+        observed_at: ts(at),
+        cause: EventCause::ExternalEvent,
+        kind,
+    }
+}
+
+fn turn_started(target: SessionKey, at: i64) -> CanonicalEvent {
+    ev(target, CanonicalEventKind::TurnStarted, at)
+}
+
+fn tool_started(target: SessionKey, id: &str, at: i64) -> CanonicalEvent {
+    ev(
+        target,
+        CanonicalEventKind::ToolStarted {
+            id: ToolId::new(id),
+            behavior: ToolBehavior::Ordinary,
+            action: None,
+            file: None,
+        },
+        at,
+    )
+}
+
+fn tool_finished(target: SessionKey, id: &str, at: i64) -> CanonicalEvent {
+    ev(
+        target,
+        CanonicalEventKind::ToolFinished {
+            id: ToolId::new(id),
+            outcome: ToolOutcome::Succeeded,
+        },
+        at,
+    )
+}
+
+fn session_ended(target: SessionKey, at: i64) -> CanonicalEvent {
+    ev(target, CanonicalEventKind::SessionEnded, at)
+}
+
+fn uncorrelated_wait(target: SessionKey, at: i64) -> CanonicalEvent {
+    ev(
+        target,
+        CanonicalEventKind::HumanAttentionRequested {
+            kind: NeedsKind::Nudge,
+            related_tool: None,
+            text: None,
+            detail: AttentionDetail::Primary,
+        },
+        at,
+    )
+}
+
+/// Scenario: heartbeat returns a complete snapshot and no canonical event —
+/// `heartbeat_tick` never calls back into the registry's `apply`, so
+/// `activity_revision` is unchanged by a heartbeat firing.
+#[test]
+fn heartbeat_returns_complete_snapshot_with_no_canonical_event() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell
+        .publish_event(&mut registry, turn_started(key, 1), t0, ts(1))
+        .unwrap();
+    let before_revision = registry.cached_projection(key).unwrap().activity_revision;
+
+    let due_at = t0 + HEARTBEAT_INTERVAL;
+    let fired = shell.heartbeat_tick(&registry, due_at, ts(2)).unwrap();
+    assert_eq!(fired, vec![key]);
+
+    let after_revision = registry.cached_projection(key).unwrap().activity_revision;
+    assert_eq!(
+        before_revision, after_revision,
+        "heartbeat must not advance activity_revision"
+    );
+
+    assert_eq!(shell.sink.outputs.len(), 2); // the TurnStarted publish + the heartbeat
+    match &shell.sink.outputs[1] {
+        PublicationOutput::Snapshot {
+            target,
+            projection,
+            published_at,
+        } => {
+            assert_eq!(*target, key);
+            assert_eq!(projection, registry.cached_projection(key).unwrap());
+            assert_eq!(*published_at, ts(2));
+        }
+        other => panic!("expected a heartbeat Snapshot, got {other:?}"),
+    }
+}
+
+/// Scenario: one scheduler pass emits at most one heartbeat per due
+/// session, even when a deadline was missed by far more than one interval
+/// (no catch-up burst), and a session already re-based this pass does not
+/// fire again on an immediate second pass.
+#[test]
+fn one_scheduler_pass_emits_at_most_one_heartbeat_per_due_session() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let t0 = Instant::now();
+    let a = registry.admit(descriptor(), ts(0)).unwrap();
+    let b = registry.admit(descriptor(), ts(0)).unwrap();
+    shell
+        .publish_event(&mut registry, turn_started(a, 1), t0, ts(1))
+        .unwrap();
+    shell
+        .publish_event(&mut registry, turn_started(b, 1), t0, ts(1))
+        .unwrap();
+
+    // Long overdue: ten intervals past the original deadline.
+    let long_overdue = t0 + HEARTBEAT_INTERVAL * 10;
+    let mut fired = shell
+        .heartbeat_tick(&registry, long_overdue, ts(2))
+        .unwrap();
+    fired.sort_by_key(|k| format!("{k:?}"));
+    let mut expected = vec![a, b];
+    expected.sort_by_key(|k| format!("{k:?}"));
+    assert_eq!(
+        fired, expected,
+        "each due session fires exactly once, not a catch-up burst"
+    );
+    assert_eq!(shell.sink.outputs.len(), 4); // two TurnStarted publishes + two heartbeats
+
+    // Immediately again at the same instant: nothing is due, since
+    // next_due was re-based from `long_overdue`, not from the missed
+    // original deadline.
+    let fired_again = shell
+        .heartbeat_tick(&registry, long_overdue, ts(3))
+        .unwrap();
+    assert!(fired_again.is_empty());
+    assert_eq!(shell.sink.outputs.len(), 4);
+}
+
+/// Scenario: a failed sink enqueue does not advance publication freshness
+/// or `next_due`, and is surfaced to the caller (who is expected to stop
+/// the adapter runtime); a subsequent successful enqueue at the same
+/// deadline commits both.
+#[test]
+fn failed_sink_enqueue_commits_nothing_successful_enqueue_commits_both() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+    shell
+        .publish_event(&mut registry, turn_started(key, 1), t0, ts(1))
+        .unwrap();
+
+    let due_at = t0 + HEARTBEAT_INTERVAL;
+    shell.sink.fail = true;
+    let err = shell.heartbeat_tick(&registry, due_at, ts(2));
+    assert_eq!(err, Err(SinkClosed));
+    assert_eq!(
+        shell.sink.outputs.len(),
+        1,
+        "the failed heartbeat must not be recorded as output"
+    );
+
+    // next_due was not committed on failure: the same deadline is still
+    // due immediately afterward.
+    shell.sink.fail = false;
+    let fired = shell.heartbeat_tick(&registry, due_at, ts(3)).unwrap();
+    assert_eq!(fired, vec![key]);
+    assert_eq!(shell.sink.outputs.len(), 2);
+
+    // Now that it committed, the very next instant is not due again.
+    let fired_again = shell.heartbeat_tick(&registry, due_at, ts(4)).unwrap();
+    assert!(fired_again.is_empty());
+}
+
+/// A failed sink enqueue on `publish_event` does not roll back the
+/// semantic state already committed to the registry.
+#[test]
+fn failed_sink_enqueue_on_publish_event_does_not_roll_back_registry_state() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell.sink.fail = true;
+    let err = shell.publish_event(&mut registry, turn_started(key, 1), t0, ts(1));
+    assert_eq!(err, Err(SinkClosed));
+
+    // The turn-start was already applied to the registry's machine even
+    // though the sink rejected the resulting publication.
+    assert!(registry.heartbeat_eligible(key));
+}
+
+/// A failed sink enqueue on a `SessionEnded`-driven `publish_event` call does
+/// not roll back the `Publication::Gone` transition already committed to the
+/// registry: `registry.rs`'s own CONTRACT guarantees the machine removal and
+/// its freed admission slot are never rolled back, even when the same
+/// transition's sink-enqueue attempt fails. The removal happens inside
+/// `registry.apply()`, before `sink.enqueue` ever runs — this test confirms
+/// that ordering holds under a failing sink.
+#[test]
+fn failed_sink_enqueue_on_session_ended_does_not_roll_back_registry_removal() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell.sink.fail = true;
+    let err = shell.publish_event(&mut registry, session_ended(key, 1), t0, ts(1));
+    assert_eq!(err, Err(SinkClosed));
+
+    // The machine was already removed from the registry even though the
+    // sink rejected the Gone publication.
+    assert!(!registry.contains(key));
+}
+
+/// A human wait alone (no open turn, no open tool) never creates heartbeat
+/// eligibility; a separate open tool on the same session still heartbeats
+/// the complete projection, including that wait.
+#[test]
+fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell
+        .publish_event(&mut registry, uncorrelated_wait(key, 1), t0, ts(1))
+        .unwrap();
+    assert!(!registry.heartbeat_eligible(key));
+    let far_future = t0 + HEARTBEAT_INTERVAL * 100;
+    assert!(shell
+        .heartbeat_tick(&registry, far_future, ts(2))
+        .unwrap()
+        .is_empty());
+
+    shell
+        .publish_event(&mut registry, tool_started(key, "t1", 3), t0, ts(3))
+        .unwrap();
+    assert!(registry.heartbeat_eligible(key));
+    let due = t0 + HEARTBEAT_INTERVAL;
+    let fired = shell.heartbeat_tick(&registry, due, ts(4)).unwrap();
+    assert_eq!(fired, vec![key]);
+    match &shell.sink.outputs.last().unwrap() {
+        PublicationOutput::Snapshot { projection, .. } => {
+            assert!(
+                matches!(projection.attention, AttentionState::NeedsYou { .. }),
+                "the heartbeat republishes the whole projection, including the still-active wait"
+            );
+        }
+        other => panic!("expected a heartbeat Snapshot, got {other:?}"),
+    }
+}
+
+/// A terminal that removes a session's final eligibility (its only open
+/// tool closes, with no turn open) cancels `next_due`: the old deadline
+/// never fires.
+#[test]
+fn terminal_removing_final_eligibility_cancels_next_due() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell
+        .publish_event(&mut registry, tool_started(key, "t1", 1), t0, ts(1))
+        .unwrap();
+    assert!(registry.heartbeat_eligible(key));
+    let original_due = t0 + HEARTBEAT_INTERVAL;
+
+    shell
+        .publish_event(&mut registry, tool_finished(key, "t1", 2), t0, ts(2))
+        .unwrap();
+    assert!(!registry.heartbeat_eligible(key));
+
+    let fired = shell
+        .heartbeat_tick(&registry, original_due, ts(3))
+        .unwrap();
+    assert!(
+        fired.is_empty(),
+        "eligibility ended before the deadline, so it must not fire"
+    );
+}
+
+/// Session end returns `Gone`; the publication shell forgets the session's
+/// `next_due` so a stale pre-`Gone` deadline never fires afterward.
+#[test]
+fn session_end_forgets_the_session_and_never_heartbeats_again() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell
+        .publish_event(&mut registry, turn_started(key, 1), t0, ts(1))
+        .unwrap();
+    let original_due = t0 + HEARTBEAT_INTERVAL;
+
+    let transition = shell
+        .publish_event(&mut registry, session_ended(key, 2), t0, ts(2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(transition.publication, Publication::Gone);
+    assert!(!registry.contains(key));
+
+    let fired = shell
+        .heartbeat_tick(&registry, original_due + Duration::from_secs(60), ts(3))
+        .unwrap();
+    assert!(fired.is_empty());
+}

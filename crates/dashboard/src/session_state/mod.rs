@@ -8,12 +8,15 @@
 //! harness wire format").
 //!
 //! `session_state::registry` (per-session dispatch, `MAX_SESSION_MACHINES`
-//! admission) and `session_state::publication` (the heartbeat scheduler and
-//! publication handoff) are a later task's files — this module does not
-//! define or wire either.
+//! admission) dispatches canonical events to machines; `session_state::
+//! publication` (T04) is the heartbeat scheduler and publication handoff
+//! that turns registry/machine output into complete snapshot or removal
+//! advice. Neither is wired into either adapter yet (T05/T06, later tasks).
 
 pub mod events;
 pub mod machine;
+pub mod publication;
+pub mod registry;
 
 pub use events::{
     AttentionDetail, CanonicalEvent, CanonicalEventKind, ContentObservation, Descriptor,
@@ -24,3 +27,5 @@ pub use machine::{
     Diagnostic, Publication, SessionMachine, SessionProjection, Transition, HEARTBEAT_INTERVAL,
     MAX_OPEN_TOOLS_PER_SESSION,
 };
+pub use publication::{PublicationOutput, PublicationShell, PublicationSink, SinkClosed};
+pub use registry::{AdmissionError, SessionRegistry, MAX_SESSION_MACHINES};
