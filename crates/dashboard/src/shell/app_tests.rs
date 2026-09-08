@@ -244,6 +244,121 @@ fn subagent_reaches_render_with_a_claimed_nickname_not_the_raw_id() {
     );
 }
 
+// --- Close / reclaim a session (`interactions.md` R7.2).
+
+fn two_tiles_selected_first() -> (App, RTerminal<TestBackend>, TileId) {
+    let mut app = App::new();
+    app.apply_events(
+        vec![
+            SessionEvent::Snapshot(Box::new(snap("s1", "/tmp/proj"))),
+            SessionEvent::Snapshot(Box::new(snap("s2", "/tmp/proj"))),
+        ],
+        Timestamp::from_epoch_millis(0),
+    );
+    let mut term = RTerminal::new(TestBackend::new(150, 42)).unwrap();
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    assert_eq!(app.last_order.len(), 2, "both running sessions must tile");
+    app.handle_action(Action::Nav(Direction::Next));
+    let selected = app.selected.clone().expect("a tile is selected");
+    (app, term, selected)
+}
+
+#[test]
+fn closing_the_selected_session_removes_its_tile_and_reclaims_the_space() {
+    let (mut app, mut term, closed) = two_tiles_selected_first();
+    app.handle_action(Action::CloseSelected);
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    assert!(
+        !app.last_order.contains(&closed),
+        "the closed tile must be gone from the render"
+    );
+    assert_eq!(
+        app.last_order.len(),
+        1,
+        "the dismissed tile's space is reclaimed for the remaining one"
+    );
+}
+
+#[test]
+fn a_dismissed_session_reappears_on_its_next_snapshot_change() {
+    let (mut app, mut term, closed) = two_tiles_selected_first();
+    app.handle_action(Action::CloseSelected);
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    assert!(!app.last_order.contains(&closed), "dismissed right after x");
+
+    // Any snapshot change un-dismisses (the user's chosen rule). Send a
+    // real content change for both sessions; only the dismissed one was
+    // held out, and it must come back.
+    let mut a = snap("s1", "/tmp/proj");
+    a.current_action = Some("editing: a.rs".into());
+    let mut b = snap("s2", "/tmp/proj");
+    b.current_action = Some("editing: b.rs".into());
+    app.apply_events(
+        vec![
+            SessionEvent::Snapshot(Box::new(a)),
+            SessionEvent::Snapshot(Box::new(b)),
+        ],
+        Timestamp::from_epoch_millis(1_000),
+    );
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(1_000)))
+        .unwrap();
+    assert!(
+        app.last_order.contains(&closed),
+        "a snapshot change must bring the dismissed tile back"
+    );
+    assert_eq!(app.last_order.len(), 2);
+}
+
+#[test]
+fn the_left_stripe_reaches_the_box_bottom_interior_row() {
+    // Regression for the H1 bottom-gap: the thick left stripe `▌` used to
+    // stop one row above the box's last interior row, which then showed the
+    // dim box side `│` instead. After the fix the stripe reaches the row
+    // just above the bottom corner `╰`, and never overwrites the corner.
+    let mut app = App::new();
+    app.apply_events(
+        vec![SessionEvent::Snapshot(Box::new(snap("s1", "/tmp/proj")))],
+        Timestamp::from_epoch_millis(0),
+    );
+    let (w, h) = (50u16, 16u16);
+    let mut term = RTerminal::new(TestBackend::new(w, h)).unwrap();
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    let buf = term.backend().buffer();
+    // Find the box's bottom-left rounded corner `╰` (U+2570).
+    let mut corner = None;
+    for y in 0..h {
+        for x in 0..w {
+            if buf[(x, y)].symbol() == "\u{2570}" {
+                corner = Some((x, y));
+            }
+        }
+    }
+    let (bc, by) = corner.expect("box bottom-left corner not found");
+    assert!(by >= 1, "corner can't be on the first row");
+    assert_eq!(
+        buf[(bc, by - 1)].symbol(),
+        "\u{258c}",
+        "the last interior row (just above the `╰` corner) must be the stripe, not a bare box side"
+    );
+    assert_eq!(
+        buf[(bc, by)].symbol(),
+        "\u{2570}",
+        "the stripe must not overwrite the box's bottom corner"
+    );
+}
+
+#[test]
+fn close_with_no_selection_is_a_harmless_noop() {
+    let mut app = App::new();
+    // Nothing selected yet: pressing x must not panic or dismiss anything.
+    app.handle_action(Action::CloseSelected);
+    assert!(app.dismissed.is_empty());
+}
+
 // --- Activity sparkline (`tasks/2026-09-06-dashboard-activity-sparkline
 // .design.md` §2, §3, §5).
 

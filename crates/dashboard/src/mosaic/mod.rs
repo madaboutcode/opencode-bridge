@@ -198,6 +198,10 @@ pub fn draw(
     let header = compute_header_counts(&projects);
     let hidden = hidden_projects(&projects);
     let tick = (now.epoch_millis().max(0) / 250) as usize;
+    // Fine wall-clock for the waiting-stripe scan animation — unlike `tick`
+    // (quantized to 250ms for the running spinner), this advances every
+    // frame so the stripe bounce is smooth when the loop redraws fast.
+    let scan_ms = now.epoch_millis().max(0) as u64;
 
     // R9: zero sessions active within the current window.
     let any_active = projects
@@ -228,7 +232,9 @@ pub fn draw(
 
     let mut region_reports = Vec::with_capacity(body_layout.regions.len());
     for rc in &body_layout.regions {
-        region_reports.push(frame::draw_region(f, &projects, rc, tick, selected));
+        region_reports.push(frame::draw_region(
+            f, &projects, rc, tick, scan_ms, selected,
+        ));
     }
 
     let aggregate_report = body_layout.aggregate.as_ref().map(|agg| {
@@ -339,10 +345,11 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts) {
     }
 }
 
-const FOOTER_KEYS: [(&str, &str); 5] = [
+const FOOTER_KEYS: [(&str, &str); 6] = [
     ("j/k", "move"),
     ("]", "window"),
     ("a", "all"),
+    ("x", "close"),
     ("?", "help"),
     ("q", "quit"),
 ];

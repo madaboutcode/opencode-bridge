@@ -84,32 +84,78 @@ fn bucket_color(bucket: Bucket) -> ratatui::style::Color {
     }
 }
 
-/// The left-edge state stripe's color (design doc's "Tile" section: "One-
-/// column stripe at the left edge in state color", built 2026-09-06 on top
-/// of "Chosen direction"). Selection owns the stripe — a selected tile's
-/// stripe turns `ACCENT` regardless of its state, and that accent is the
-/// *only* orange left in the tile (title and tree connectors both stay
-/// their normal, non-accent colors once selection moves here).
-fn stripe_color(bucket: Bucket, selected: bool) -> ratatui::style::Color {
-    if selected {
-        palette::ACCENT
-    } else {
-        bucket_color(bucket)
-    }
-}
-
 /// Draws the state stripe glyph (`▌`) in column `x`, one per row from
 /// `y` through `y + h - 1`. `x` is always `origin_x - 1` — the plate's own
 /// left inset column (`layout.md` R5.3: `wi = outer − 2`, one inset column
 /// on each side) — never a column inside `[origin_x, origin_x + wi)`, so
 /// this never shifts or overwrites the tree-connector/content columns
 /// `render` draws separately.
-fn draw_stripe(f: &mut Frame, x: u16, y: u16, h: u16, color: ratatui::style::Color) {
-    let style = Style::new().fg(color);
+///
+/// `scan`, when `Some`, animates the stripe as a Knight-Rider bounce (a
+/// bright head sweeping down and back up with a comet tail) instead of a
+/// flat fill — only the Waiting bucket passes it; Running/Permission pass
+/// `None` for a flat `color`. Selection no longer affects the stripe (it
+/// moved onto the title bar), so a selected waiting tile still scans.
+fn draw_stripe(
+    f: &mut Frame,
+    x: u16,
+    y: u16,
+    h: u16,
+    color: ratatui::style::Color,
+    scan: Option<u64>,
+) {
     for row in 0..h {
+        let style = match scan {
+            Some(ms) => Style::new().fg(palette::waiting_stripe_color(scan_intensity(row, h, ms))),
+            None => Style::new().fg(color),
+        };
         f.buffer_mut().set_string(x, y + row, "\u{258c}", style);
     }
 }
+
+/// Knight-Rider bounce intensity for stripe `row` of `h` at animation clock
+/// `ms` (wall-clock milliseconds). A single bright head sweeps from the top
+/// row to the bottom and back on an [`SCAN_PERIOD_MS`] cycle, with a comet
+/// tail fading behind it over [`SCAN_TAIL`] rows and a short glow ahead;
+/// every row keeps a [`SCAN_FLOOR`] minimum so the whole stripe stays a
+/// visible full-height border. Returned in `0.0..=1.0` for
+/// [`palette::waiting_stripe_color`].
+fn scan_intensity(row: u16, h: u16, ms: u64) -> f64 {
+    if h <= 1 {
+        return 1.0;
+    }
+    let span = (h - 1) as f64;
+    // Triangle wave over the period: 0 -> 1 (head descends) -> 0 (ascends).
+    let cycle = (ms % SCAN_PERIOD_MS) as f64 / SCAN_PERIOD_MS as f64;
+    let (head, descending) = if cycle < 0.5 {
+        (cycle * 2.0, true)
+    } else {
+        ((1.0 - cycle) * 2.0, false)
+    };
+    let head_row = head * span;
+    let dir = if descending { 1.0 } else { -1.0 };
+    // `along` > 0 is ahead of the head's travel, <= 0 is the trailing tail.
+    let along = (row as f64 - head_row) * dir;
+    let v = if along <= 0.0 {
+        1.0 - (-along) / SCAN_TAIL
+    } else {
+        1.0 - along / SCAN_LEAD
+    };
+    v.max(SCAN_FLOOR)
+}
+
+/// One full down-and-back sweep of the waiting-stripe scan head, in
+/// milliseconds. Slow enough to read as a deliberate scan rather than a
+/// flicker at the loop's animated redraw rate (`shell::app`'s fast poll
+/// while a waiting tile is on screen).
+const SCAN_PERIOD_MS: u64 = 1800;
+/// Rows the comet tail fades over behind the head.
+const SCAN_TAIL: f64 = 6.0;
+/// Rows the faint glow reaches ahead of the head.
+const SCAN_LEAD: f64 = 1.3;
+/// Minimum intensity anywhere on the stripe — keeps it a continuous,
+/// full-height amber border even where the head isn't.
+const SCAN_FLOOR: f64 = 0.14;
 
 fn bucket_word(bucket: Bucket) -> &'static str {
     match bucket {
@@ -354,8 +400,10 @@ pub(super) fn render(
     origin_y: u16,
     wi: u16,
     h: u16,
+    stripe_h: u16,
     tick: usize,
     selected: bool,
+    scan_ms: u64,
 ) -> BlockReport {
     if wi == 0 || h == 0 {
         return BlockReport {
@@ -370,16 +418,27 @@ pub(super) fn render(
 
     // State stripe: every regime below draws its own content starting at
     // `origin_x`; this draws into the inset column immediately to its
-    // left (`origin_x - 1`), full tile height, before any regime branch
-    // below runs. Omitted below `wiu < 3` — layout.md R5.3's "colour only"
-    // regime at that width already paints the whole cell, so there is no
-    // content column left of which to place a distinct stripe. Omitted
-    // when `origin_x == 0` too — that would mean there's no inset column
-    // reserved to its left at all, a degenerate caller rather than the
-    // real `frame::draw_tile` (which always passes `plate.x + 1`).
+    // left (`origin_x - 1`), before any regime branch below runs. Drawn to
+    // `stripe_h` rows, not the content height `h`: the stripe lives in the
+    // inset column, left of all text, so it can safely reach the tile
+    // plate's last row (the box's last interior row) even though `h` is one
+    // shorter to keep text off the region's bottom-border row. `frame::
+    // draw_tile` passes `plate.height` here so the stripe reaches the box
+    // bottom on every region (H1 fix, 2026-09-08). Omitted below `wiu < 3`
+    // — layout.md R5.3's "colour only" regime at that width already paints
+    // the whole cell, so there is no content column left of which to place
+    // a distinct stripe. Omitted when `origin_x == 0` too — no inset column
+    // reserved to its left, a degenerate caller rather than the real
+    // `frame::draw_tile` (which always passes `plate.x + 1`).
     if wiu >= 3 {
         if let Some(stripe_x) = origin_x.checked_sub(1) {
-            draw_stripe(f, stripe_x, origin_y, h, stripe_color(bucket, selected));
+            // The stripe always shows state: a Waiting tile scans
+            // (Knight-Rider bounce), Running/Permission stay flat. Selection
+            // no longer touches the stripe — it moved onto the title bar
+            // (see the title-row background below), so a selected waiting
+            // tile keeps scanning.
+            let scan = (bucket == Bucket::Waiting).then_some(scan_ms);
+            draw_stripe(f, stripe_x, origin_y, stripe_h, bucket_color(bucket), scan);
         }
     }
 
@@ -403,6 +462,9 @@ pub(super) fn render(
             blocks_rendered.push("handle");
         }
         draw_lines(f, origin_x, origin_y, wi, h, &lines);
+        if selected {
+            highlight_title_bg(f, origin_x, origin_y, wi);
+        }
         return BlockReport {
             blocks_rendered,
             blank_rows_left: (h as usize).saturating_sub(lines.len()),
@@ -516,6 +578,9 @@ pub(super) fn render(
             blocks_rendered.push("handle");
         }
         draw_lines(f, origin_x, origin_y, wi, h, &lines);
+        if selected {
+            highlight_title_bg(f, origin_x, origin_y, wi);
+        }
         return BlockReport {
             blocks_rendered,
             blank_rows_left: (h as usize).saturating_sub(lines.len()),
@@ -662,6 +727,9 @@ pub(super) fn render(
     }
 
     draw_lines(f, origin_x, origin_y, wi, h, &lines);
+    if selected {
+        highlight_title_bg(f, origin_x, origin_y, wi);
+    }
     BlockReport {
         blocks_rendered,
         blank_rows_left: (h as usize).saturating_sub(lines.len()),
@@ -735,6 +803,23 @@ fn prefixed_line(line: Line<'static>, continuation: bool, is_last: bool) -> Line
     let mut spans = vec![Span::styled(prefix, Style::new().fg(palette::TEXT_DIM))];
     spans.extend(line.spans);
     Line::from(spans)
+}
+
+/// Fills the selected tile's title row (row `y`, `wi` columns from `x`)
+/// with [`palette::SELECTION_BG`] — the focus indicator now lives on the
+/// title bar, not the left stripe. Patches only the background, so the
+/// title text's own (readable) colors, already written by [`draw_lines`],
+/// stay put; the stripe column at `x - 1` is left of this rect and keeps
+/// its state color / scan.
+fn highlight_title_bg(f: &mut Frame, x: u16, y: u16, wi: u16) {
+    let area = ratatui::layout::Rect {
+        x,
+        y,
+        width: wi,
+        height: 1,
+    };
+    f.buffer_mut()
+        .set_style(area, Style::new().bg(palette::SELECTION_BG));
 }
 
 fn draw_lines(f: &mut Frame, x: u16, y: u16, wi: u16, h: u16, lines: &[Line<'static>]) {

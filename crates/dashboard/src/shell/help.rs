@@ -26,6 +26,7 @@ const BINDINGS: &[(&str, &str)] = &[
     ("0", "reset window to 15m"),
     ("w", "toggle quota band: 5h / weekly"),
     ("a", "show all sessions regardless of age"),
+    ("x", "close selected tile (reappears on new activity)"),
     ("r", "manually refresh quota accounts and data"),
 ];
 
@@ -110,6 +111,7 @@ mod tests {
             "0",
             "w",
             "a",
+            "close selected",
             "Enter",
             "not available",
         ] {

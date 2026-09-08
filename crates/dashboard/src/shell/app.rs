@@ -13,7 +13,7 @@
 //! an async `select!` for no benefit this task needs; see this task's
 //! report.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ use crate::adapter::SessionEvent;
 use crate::mosaic;
 use crate::mosaic::QuotaWindowMode;
 use crate::quota::model::AccountQuota;
-use crate::snapshot::{SessionId, SessionSnapshot, Timestamp};
+use crate::snapshot::{AttentionState, NeedsKind, SessionId, SessionSnapshot, Timestamp};
 
 use super::activity::{ActivityLog, BUCKETS};
 use super::help;
@@ -41,6 +41,13 @@ use super::window::WindowState;
 /// iteration blocks in `event::poll` for at most this long, then always
 /// redraws (elapsed-time strings need to advance even with no keypress).
 const TICK: Duration = Duration::from_millis(250);
+
+/// The faster poll used only while a waiting tile is on screen (see
+/// [`App::fast_frames`]) so its Knight-Rider stripe scan animates smoothly
+/// (~20fps) instead of stepping at [`TICK`]'s 4fps. The running spinner is
+/// unaffected — it advances off the 250ms-quantized `tick`, not the redraw
+/// count, so it keeps its cadence at either poll rate.
+const FAST_TICK: Duration = Duration::from_millis(50);
 
 pub struct App {
     live: LiveState,
@@ -68,6 +75,23 @@ pub struct App {
     /// not per-row. Defaults to `Session` (design §1: "a live 5h-session
     /// bar by default, toggleable to a weekly bar").
     quota_mode: QuotaWindowMode,
+    /// Set by [`render`] each frame: `true` when at least one waiting
+    /// (`NeedsYou`, non-`Permission`) session is live, so its animated
+    /// stripe needs [`FAST_TICK`] redraws. Read by [`poll_interval`] right
+    /// after the draw that set it.
+    fast_frames: bool,
+    /// Sessions the user dismissed with `x` (`interactions.md` R7.2), held
+    /// out of the render to reclaim their space. A session leaves this set
+    /// — reappearing — on its next snapshot change (`apply_events`).
+    /// In-memory only; nothing is written to disk and nothing survives a
+    /// restart.
+    dismissed: HashSet<SessionId>,
+    /// Last frame's map from a navigable tile's identity ([`TileId`]:
+    /// project index + per-project nickname) to the [`SessionId`] it drew,
+    /// rebuilt every [`render`] from the `DrawReport`. Turns the selection
+    /// into the stable id [`Action::CloseSelected`] needs to dismiss, since
+    /// a nickname alone is unique only within a project.
+    tile_sessions: HashMap<TileId, SessionId>,
 }
 
 impl Default for App {
@@ -90,6 +114,21 @@ impl App {
             quota_rx: None,
             quota_refresh_tx: None,
             quota_mode: QuotaWindowMode::default(),
+            fast_frames: false,
+            dismissed: HashSet::new(),
+            tile_sessions: HashMap::new(),
+        }
+    }
+
+    /// The poll timeout for the loop's next wait: [`FAST_TICK`] while a
+    /// waiting tile's stripe is animating, else [`TICK`]. Read once per
+    /// iteration, right after the [`render`] that recomputed
+    /// [`fast_frames`].
+    pub fn poll_interval(&self) -> Duration {
+        if self.fast_frames {
+            FAST_TICK
+        } else {
+            TICK
         }
     }
 
@@ -120,14 +159,24 @@ impl App {
         for event in &events {
             match event {
                 SessionEvent::Snapshot(new) => match self.live.get(&new.session_id) {
-                    None => self.activity.record(&new.session_id, now),
+                    None => {
+                        self.activity.record(&new.session_id, now);
+                        // A brand-new session is activity: un-dismiss it
+                        // (R7.2 — a dismissed tile reappears on its next
+                        // snapshot change).
+                        self.dismissed.remove(&new.session_id);
+                    }
                     Some(old) => {
                         if differs_ignoring_last_updated(old, new) {
                             self.activity.record(&new.session_id, now);
+                            self.dismissed.remove(&new.session_id);
                         }
                     }
                 },
-                SessionEvent::Gone(id) => self.activity.forget(id),
+                SessionEvent::Gone(id) => {
+                    self.activity.forget(id);
+                    self.dismissed.remove(id);
+                }
             }
         }
         if !events.is_empty() {
@@ -161,6 +210,25 @@ impl App {
                     let _ = tx.send(());
                 }
             }
+            Action::CloseSelected => {
+                // R7.2: dismiss the selected tile's session so its space is
+                // reclaimed. Resolve the selection (project-index +
+                // per-project nickname) to the one stable `SessionId` it
+                // stood for last frame, then step selection onward so the
+                // cursor doesn't sit on the tile that's about to vanish.
+                // Un-dismissal happens in `apply_events` on the session's
+                // next snapshot change — dismissal is not a delete.
+                if let Some(sel) = &self.selected {
+                    if let Some(sid) = self.tile_sessions.get(sel).cloned() {
+                        self.dismissed.insert(sid);
+                        self.selected = nav::step(
+                            &self.last_order,
+                            self.selected.as_ref(),
+                            nav::Direction::Next,
+                        );
+                    }
+                }
+            }
             Action::Noop => {}
         }
     }
@@ -173,13 +241,43 @@ impl App {
         if self.help_open {
             // R7.1: "footer hidden while the overlay is open... the
             // overlay replaces it" — replace the whole screen rather than
-            // draw on top of the mosaic.
+            // draw on top of the mosaic. The static overlay never
+            // animates, so drop back to the slow poll.
+            self.fast_frames = false;
             help::draw(f, area);
             return;
         }
 
         let window = self.window.as_window();
-        let live_sessions = reclassify(self.live.snapshots(), now, window);
+        let mut live_sessions = reclassify(self.live.snapshots(), now, window);
+        // R7.2: hold dismissed sessions out of the render to reclaim their
+        // space. A dismissed session's own subagent rows would otherwise be
+        // orphaned into top-level tiles, so drop a session whose parent is
+        // dismissed too (one level — a running parent with live subagents
+        // is churning activity and un-dismisses itself within a frame
+        // anyway, so deeper nesting isn't worth tracking here).
+        if !self.dismissed.is_empty() {
+            live_sessions.retain(|s| {
+                !self.dismissed.contains(&s.session_id)
+                    && !s
+                        .parent_id
+                        .as_ref()
+                        .is_some_and(|p| self.dismissed.contains(p))
+            });
+        }
+        // Drive the loop's poll rate: a live waiting session (NeedsYou,
+        // non-Permission) means an animated Knight-Rider stripe is on
+        // screen and wants FAST_TICK redraws. Permission/Running/Idle
+        // stripes are static, so they don't.
+        self.fast_frames = live_sessions.iter().any(|s| {
+            matches!(
+                s.attention,
+                AttentionState::NeedsYou {
+                    kind: NeedsKind::Nudge | NeedsKind::Question,
+                    ..
+                }
+            )
+        });
         let activity = fold_activity(&live_sessions, &self.activity, now);
 
         // `mosaic::draw` draws its own selection highlight and its own
@@ -219,6 +317,25 @@ impl App {
         );
 
         self.last_order = nav::reading_order(&report);
+        // Rebuild the tile -> session map from the same report, so a later
+        // `CloseSelected` resolves the selection to the exact session it
+        // drew this frame (R7.2). Only non-dropped tiles are navigable, so
+        // only they can be selected and dismissed.
+        self.tile_sessions = report
+            .regions
+            .iter()
+            .flat_map(|region| {
+                region.tiles.iter().filter(|t| !t.dropped).map(move |t| {
+                    (
+                        TileId {
+                            project_idx: region.project_idx,
+                            nick: t.session_nick.clone(),
+                        },
+                        t.session_id.clone(),
+                    )
+                })
+            })
+            .collect();
     }
 }
 
@@ -311,7 +428,7 @@ pub fn run(
             return Ok(());
         }
 
-        if event::poll(TICK)? {
+        if event::poll(app.poll_interval())? {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
                     let action = keys::map_key(key, app.help_open);

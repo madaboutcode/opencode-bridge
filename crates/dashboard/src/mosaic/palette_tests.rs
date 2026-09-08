@@ -120,3 +120,17 @@ fn permission_glyph_falls_back_to_bang_in_plain_mode() {
     assert_eq!(permission_glyph_for(IconMode::Plain), "!");
     assert_eq!(permission_glyph_for(IconMode::Nerd), "\u{f023}");
 }
+
+/// The waiting-stripe scan ramp pins its endpoints and clamps out-of-range
+/// intensities to them, so the animated stripe stays on the amber hue —
+/// cold floor at 0.0, base needs-you amber at the segment boundary, pale
+/// hot at 1.0 — and never wraps to an unrelated color.
+#[test]
+fn waiting_stripe_color_ramps_between_its_endpoints() {
+    assert_eq!(waiting_stripe_color(0.0), WAITING_STRIPE_COLD);
+    assert_eq!(waiting_stripe_color(0.65), STATUS_NEEDS_YOU);
+    assert_eq!(waiting_stripe_color(1.0), WAITING_STRIPE_HOT);
+    // Clamped, not wrapped.
+    assert_eq!(waiting_stripe_color(-5.0), WAITING_STRIPE_COLD);
+    assert_eq!(waiting_stripe_color(5.0), WAITING_STRIPE_HOT);
+}

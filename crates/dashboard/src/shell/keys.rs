@@ -25,6 +25,10 @@ pub enum Action {
     /// accounts, mid-session, instead of waiting for the next per-account
     /// timer.
     RefreshQuota,
+    /// `x` (`docs/specs/dashboard/interactions.md` R7.2): dismiss the
+    /// currently selected session's tile to reclaim its space. The session
+    /// reappears on its next snapshot change — dismissal is not a delete.
+    CloseSelected,
     Noop,
 }
 
@@ -70,6 +74,7 @@ pub fn map_key(key: KeyEvent, help_open: bool) -> Action {
         KeyCode::Char('w') => Action::ToggleQuotaMode,
         KeyCode::Char('a') => Action::Window(WindowKey::ShowAll),
         KeyCode::Char('r') => Action::RefreshQuota,
+        KeyCode::Char('x') => Action::CloseSelected,
         _ => Action::Noop,
     }
 }
@@ -204,6 +209,19 @@ mod tests {
         );
         assert_eq!(
             map_key(key(KeyCode::Char('r'), KeyModifiers::NONE), true),
+            Action::Noop
+        );
+    }
+
+    #[test]
+    fn x_closes_the_selected_tile_only_when_the_overlay_is_closed() {
+        assert_eq!(
+            map_key(key(KeyCode::Char('x'), KeyModifiers::NONE), false),
+            Action::CloseSelected
+        );
+        // The help overlay swallows it like every other non-close key.
+        assert_eq!(
+            map_key(key(KeyCode::Char('x'), KeyModifiers::NONE), true),
             Action::Noop
         );
     }

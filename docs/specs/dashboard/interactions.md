@@ -12,7 +12,7 @@ flagged when that feature shipped without an interactions.md edit.
 
 ## Contents
 
-- [At-a-glance view and navigation](#at-a-glance-view-and-navigation) — R7-R7.1
+- [At-a-glance view and navigation](#at-a-glance-view-and-navigation) — R7-R7.2
 - [Window controls](#window-controls) — R8-R8.1
 - [Quota band controls](#quota-band-controls) — R8.2
 
@@ -22,8 +22,9 @@ for the full five-file map.
 ## Scope
 
 Covered: the at-a-glance main screen and its keyboard controls — navigate,
-zoom, back/quit, help, and the footer (R7-R7.1) — and the six active-window
-keys plus the fixed-defaults/no-rebinding rule (R8-R8.1).
+zoom, back/quit, help, close (dismiss) a session, and the footer (R7-R7.2)
+— and the six active-window keys plus the fixed-defaults/no-rebinding rule
+(R8-R8.1).
 
 Not covered: there is no mouse support in V1 (`overview.md` R10) — every
 screen and control in this file is reachable and fully operable from the
@@ -141,6 +142,34 @@ everything else.
     when the footer renders, then it reads `window: 10m (3 live / 5 idle)`
     plus a key-hint reminder; given the user then presses `a`, when the
     footer re-renders, then it reads `window: all (8 live / 0 idle)`.
+
+- **R7.2** — **Close (dismiss) a session.** `x` dismisses the currently
+  selected session's tile from the main screen, reclaiming its space so the
+  remaining tiles reflow to fill it on the next frame — a way to clear
+  sessions the user is done with without waiting for them to age into idle.
+  Dismissal is display-only: it hides the tile and nothing more — it never
+  ends, deletes, cancels, or otherwise affects the session itself or any of
+  its data.
+
+  A dismissed session reappears on its own, the moment its shown state next
+  changes — a new action, a new status, or new output. A background
+  keep-alive that changes nothing the user would see does not count and
+  keeps the session dismissed; a session dismissed while it is still working
+  returns as soon as it next does anything. Dismissal is per session and
+  does not survive an agentgrid restart: a fresh launch shows every session
+  with no memory of past dismissals, and dismissing one session never hides
+  another.
+
+  When no tile is selected, `x` does nothing. After a tile is dismissed the
+  selection advances to the next tile in the current reading order (R7.1),
+  so several sessions can be dismissed in succession without re-navigating;
+  when the dismissed tile was the only one left, no tile remains to select.
+
+  Scenario: Given tile T3 (session "Vivaldi-8") is selected on the main
+  screen, when the user presses `x`, then T3 disappears and the remaining
+  tiles reflow to use its space on the next frame; when Vivaldi-8's shown
+  state next changes (it starts a new action), then its tile reappears in
+  the layout.
 
 ## Window controls
 

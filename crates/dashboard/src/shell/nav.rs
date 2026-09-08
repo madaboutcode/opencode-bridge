@@ -16,7 +16,7 @@ use crate::mosaic::DrawReport;
 /// recognize "the same tile" from one frame to the next — `TileReport`
 /// (T11's render report) carries a display nickname, not a `SessionId`, so
 /// this is what's actually available to key off; see this task's report.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TileId {
     pub project_idx: usize,
     pub nick: String,

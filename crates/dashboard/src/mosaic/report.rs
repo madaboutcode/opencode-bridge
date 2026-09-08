@@ -12,8 +12,14 @@
 use ratatui::layout::Rect;
 
 use crate::mosaic::layout::RegionKind;
+use crate::snapshot::SessionId;
 
 pub struct TileReport {
+    /// The tiled session's stable identity — lets the shell map a selected
+    /// tile (a `nav::TileId` of project-index + nickname, which is only
+    /// unique per project) back to the one session it stands for, e.g. to
+    /// dismiss it (`interactions.md` R7.2).
+    pub session_id: SessionId,
     pub session_nick: String,
     pub raw: Rect,
     pub weight: f64,

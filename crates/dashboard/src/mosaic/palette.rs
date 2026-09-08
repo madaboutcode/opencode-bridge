@@ -55,6 +55,17 @@ pub const STATUS_NEEDS_YOU: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 /// `palette_tests.rs`'s collision test, not just avoided by hand.
 pub const STATUS_PERMISSION: Color = Color::Rgb(0xf7, 0x76, 0x8e);
 
+/// The two endpoints of the animated waiting-stripe scan ramp
+/// ([`waiting_stripe_color`]). The scan interpolates
+/// `WAITING_STRIPE_COLD` -> [`STATUS_NEEDS_YOU`] -> `WAITING_STRIPE_HOT`:
+/// cold is a dim amber floor (never the plate background) so the stripe
+/// reads as a continuous full-height border even far from the scan head;
+/// hot is a pale amber the head brightens to. Both stay on the amber
+/// (needs-you) hue — the scan is the *waiting* state made kinetic, not a
+/// new color meaning.
+pub const WAITING_STRIPE_COLD: Color = Color::Rgb(0x3a, 0x2c, 0x18);
+pub const WAITING_STRIPE_HOT: Color = Color::Rgb(0xff, 0xf2, 0xd8);
+
 // ---------------------------------------------------------------------
 // `tasks/2026-09-06-dashboard-ux-redesign.design.md`'s "Chosen direction
 // (2026-09-06, after two prototype rounds)".
@@ -66,6 +77,16 @@ pub const STATUS_PERMISSION: Color = Color::Rgb(0xf7, 0x76, 0x8e);
 /// "the thing you have selected," a fourth meaning distinct from project
 /// identity or session state.
 pub const ACCENT: Color = Color::Rgb(0xff, 0x9e, 0x64);
+
+/// The selected tile's title-row background fill. Selection moved off the
+/// left stripe onto the title bar (2026-09-08) so the stripe is free to
+/// keep its state color / waiting scan even while selected: the selected
+/// tile's whole title row gets this lighter surface behind its existing
+/// (readable) title text. Tokyo Night's visual-selection surface — clearly
+/// lighter than [`PLATE`], and every title-text color in play
+/// ([`TEXT_PRIMARY`], [`STATUS_NEEDS_YOU`], [`STATUS_PERMISSION`],
+/// [`TEXT_SECONDARY`]) still reads against it.
+pub const SELECTION_BG: Color = Color::Rgb(0x3b, 0x42, 0x61);
 
 /// Project-identity dot hues, cycled by a project's first-appearance
 /// index. Never used for state — the redesign deliberately dropped
@@ -103,6 +124,48 @@ pub fn identity_color(first_appearance_idx: usize) -> Color {
 pub fn running_glyph(tick: usize) -> &'static str {
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     FRAMES[tick % FRAMES.len()]
+}
+
+/// Maps a scan `intensity` in `0.0..=1.0` to the animated waiting-stripe
+/// color (`block::draw_stripe`'s Knight-Rider bounce). Two linear
+/// segments so the bright head stands out: the lower 0.65 ramps
+/// [`WAITING_STRIPE_COLD`] -> [`STATUS_NEEDS_YOU`] (the whole faintly-lit
+/// stripe up to the base amber), the upper 0.35 ramps amber ->
+/// [`WAITING_STRIPE_HOT`] (only the scan head goes pale-hot). `intensity`
+/// is clamped, so an out-of-range value degrades to an endpoint rather
+/// than a wrapped color.
+pub fn waiting_stripe_color(intensity: f64) -> Color {
+    fn rgb(c: Color) -> (u8, u8, u8) {
+        match c {
+            Color::Rgb(r, g, b) => (r, g, b),
+            // FALLBACK-OK: every color threaded in here is a `Color::Rgb`
+            // const above; a non-Rgb would be a construction error, not a
+            // runtime input — mid-amber keeps the stripe readable if one
+            // ever slips through instead of panicking mid-frame.
+            _ => (0xe0, 0xaf, 0x68),
+        }
+    }
+    fn lerp(a: u8, b: u8, t: f64) -> u8 {
+        (a as f64 + (b as f64 - a as f64) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    }
+    let t = intensity.clamp(0.0, 1.0);
+    let (cold, mid, hot) = (
+        rgb(WAITING_STRIPE_COLD),
+        rgb(STATUS_NEEDS_YOU),
+        rgb(WAITING_STRIPE_HOT),
+    );
+    let (a, b, seg) = if t < 0.65 {
+        (cold, mid, t / 0.65)
+    } else {
+        (mid, hot, (t - 0.65) / 0.35)
+    };
+    Color::Rgb(
+        lerp(a.0, b.0, seg),
+        lerp(a.1, b.1, seg),
+        lerp(a.2, b.2, seg),
+    )
 }
 
 /// The static (non-animated) running mark used everywhere except a

@@ -65,6 +65,7 @@ pub(super) fn draw_region(
     projects: &[ProjectView],
     rc: &RegionContent,
     tick: usize,
+    scan_ms: u64,
     selected: Option<&SelectedTile>,
 ) -> RegionReport {
     let project = &projects[rc.region.project_idx];
@@ -107,7 +108,17 @@ pub(super) fn draw_region(
     let tiles: Vec<TileReport> = rc
         .tiles
         .iter()
-        .map(|t| draw_tile(f, project, t, tick, selected, rc.region.project_idx))
+        .map(|t| {
+            draw_tile(
+                f,
+                project,
+                t,
+                tick,
+                scan_ms,
+                selected,
+                rc.region.project_idx,
+            )
+        })
         .collect();
 
     base(tiles)
@@ -118,6 +129,7 @@ fn draw_tile(
     project: &ProjectView,
     t: &TileLayout,
     tick: usize,
+    scan_ms: u64,
     selected: Option<&SelectedTile>,
     project_idx: usize,
 ) -> TileReport {
@@ -127,6 +139,7 @@ fn draw_tile(
     // session counts; report it as dropped rather than assert.
     if plate.width == 0 || plate.height == 0 {
         return TileReport {
+            session_id: session.session_id.clone(),
             session_nick: session.nick.clone(),
             raw: t.raw,
             weight: t.weight,
@@ -157,8 +170,25 @@ fn draw_tile(
     let is_selected = selected
         .map(|sel| sel.project_idx == project_idx && sel.nick == session.nick)
         .unwrap_or(false);
-    let report = block::render(f, session, text_x, plate.y, wi, h, tick, is_selected);
+    let report = block::render(
+        f,
+        session,
+        text_x,
+        plate.y,
+        wi,
+        h,
+        // Stripe height: the tile's full plate height, not the
+        // one-row-shorter content height `h`. The stripe sits in the inset
+        // column left of text, so it reaches the box's last interior row
+        // (H1 fix, 2026-09-08) while text still stops one row short of the
+        // region's bottom border.
+        plate.height,
+        tick,
+        is_selected,
+        scan_ms,
+    );
     TileReport {
+        session_id: session.session_id.clone(),
         session_nick: session.nick.clone(),
         raw: t.raw,
         weight: t.weight,

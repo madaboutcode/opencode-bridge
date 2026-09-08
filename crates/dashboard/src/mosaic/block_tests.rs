@@ -98,7 +98,7 @@ fn state_block_right_alignment_holds_at_three_widths() {
         let s = sample_view(State::Running, Some("editing: main.rs"));
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, 6)).unwrap();
         term.draw(|f| {
-            render(f, &s, 0, 0, wi, 6, 0, false);
+            render(f, &s, 0, 0, wi, 6, 6, 0, false, 0);
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -125,7 +125,7 @@ fn harness_tag_joins_the_glyph_at_forty_columns_and_up() {
     let (wi, h) = (40u16, 6u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 0, 0, wi, h, 0, false);
+        render(f, &s, 0, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -145,7 +145,7 @@ fn harness_tag_drops_the_label_but_keeps_the_glyph_between_thirty_and_forty() {
     let (wi, h) = (35u16, 6u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 0, 0, wi, h, 0, false);
+        render(f, &s, 0, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -163,7 +163,7 @@ fn harness_tag_and_glyph_both_drop_below_thirty_columns() {
     let (wi, h) = (25u16, 6u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 0, 0, wi, h, 0, false);
+        render(f, &s, 0, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -183,7 +183,7 @@ fn width_below_twelve_shows_glyph_age_then_nickname_on_two_lines() {
     let s = sample_view(State::NeedsYou, None);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(8, 4)).unwrap();
     term.draw(|f| {
-        render(f, &s, 0, 0, 8, 4, 0, false);
+        render(f, &s, 0, 0, 8, 4, 4, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -202,7 +202,7 @@ fn height_three_or_less_shows_only_title_and_handle_rows() {
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(50, 3)).unwrap();
     let report = term
         .draw(|f| {
-            render(f, &s, 0, 0, 50, 3, 0, false);
+            render(f, &s, 0, 0, 50, 3, 3, 0, false, 0);
         })
         .unwrap()
         .buffer
@@ -268,7 +268,7 @@ fn a_spacer_row_separates_action_rows_from_subagent_rows() {
     let (w, h) = (40u16, 8u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 0, 0, w, h, 0, false);
+        render(f, &s, 0, 0, w, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -311,7 +311,7 @@ fn running_subagent_row_carries_the_animated_spinner_on_the_title_row_s_tick() {
     for (i, tick) in [0usize, 1usize].into_iter().enumerate() {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         term.draw(|f| {
-            render(f, &s, 0, 0, w, h, tick, false);
+            render(f, &s, 0, 0, w, h, h, tick, false, 0);
         })
         .unwrap();
         let row = row_with(term.backend().buffer(), w, h, "Frigg");
@@ -350,13 +350,25 @@ fn fg_at_needle(
     panic!("no row contained {needle:?}");
 }
 
+fn rgb_of(c: ratatui::style::Color) -> (u8, u8, u8) {
+    match c {
+        ratatui::style::Color::Rgb(r, g, b) => (r, g, b),
+        other => panic!("expected an Rgb stripe color, got {other:?}"),
+    }
+}
+
 #[test]
-fn waiting_tile_stripe_is_needs_you_color_in_every_row() {
+fn waiting_tile_stripe_scans_full_height_with_a_bright_head() {
+    // The waiting stripe is a Knight-Rider bounce, not a flat fill: every
+    // row still carries the glyph (full height), but the scan head brightens
+    // one end while the tail fades, so the column is not one uniform color.
+    // At `scan_ms = 0` the head sits on the top row, so row 0 is the
+    // brightest.
     let s = sample_view(State::NeedsYou, None);
     let (wi, h) = (30u16, 6u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 1, 0, wi, h, 0, false);
+        render(f, &s, 1, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -364,13 +376,42 @@ fn waiting_tile_stripe_is_needs_you_color_in_every_row() {
         assert_eq!(
             buf[(0, y)].symbol(),
             "\u{258c}",
-            "row {y} must carry the stripe glyph in the left inset column"
+            "row {y} must carry the stripe glyph full height"
         );
-        assert_eq!(
-            buf[(0, y)].fg,
-            palette::STATUS_NEEDS_YOU,
-            "row {y} stripe must be the waiting color"
-        );
+    }
+    let colors: Vec<(u8, u8, u8)> = (0..h).map(|y| rgb_of(buf[(0, y)].fg)).collect();
+    assert!(
+        colors.iter().any(|&c| c != colors[0]),
+        "an animated stripe must not be one uniform color: {colors:?}"
+    );
+    let brightness = |c: (u8, u8, u8)| c.0 as u32 + c.1 as u32 + c.2 as u32;
+    assert!(
+        brightness(colors[0]) > brightness(colors[(h - 1) as usize]),
+        "at scan_ms=0 the head is on the top row, so it must be brighter \
+         than the bottom row: {colors:?}"
+    );
+}
+
+#[test]
+fn scan_intensity_bounces_and_never_falls_below_the_floor() {
+    let h = 12u16;
+    // At t=0 the head is on the top row (full intensity there).
+    assert!((scan_intensity(0, h, 0) - 1.0).abs() < 1e-9);
+    // Half a period later the head has reached the bottom row.
+    let bottom = scan_intensity(h - 1, h, SCAN_PERIOD_MS / 2);
+    assert!(
+        bottom > 0.9,
+        "head should sit on the bottom row at half a period: {bottom}"
+    );
+    // Every row, at every phase sampled, stays at or above the floor so the
+    // stripe never disappears.
+    for ms in (0..SCAN_PERIOD_MS).step_by(37) {
+        for row in 0..h {
+            assert!(
+                scan_intensity(row, h, ms) >= SCAN_FLOOR - 1e-9,
+                "row {row} at {ms}ms dropped below the floor"
+            );
+        }
     }
 }
 
@@ -380,7 +421,7 @@ fn running_tile_stripe_is_running_color_in_every_row() {
     let (wi, h) = (30u16, 6u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 1, 0, wi, h, 0, false);
+        render(f, &s, 1, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -399,7 +440,7 @@ fn stripe_is_omitted_below_three_inner_columns() {
     let (wi, h) = (2u16, 4u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 1, 0, wi, h, 0, false);
+        render(f, &s, 1, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -413,26 +454,44 @@ fn stripe_is_omitted_below_three_inner_columns() {
 }
 
 #[test]
-fn selected_tile_stripe_is_accent_and_tree_connectors_stay_dim() {
+fn selected_tile_highlights_the_title_bar_and_leaves_the_stripe_on_state() {
     let mut s = sample_view(State::Running, Some("editing: main.rs"));
     s.recent = vec!["reading: b.rs".into()];
     let (wi, h) = (30u16, 6u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 1, 0, wi, h, 0, true);
+        render(f, &s, 1, 0, wi, h, h, 0, true, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
+    // 2026-09-08: selection moved off the stripe onto the title bar. The
+    // stripe now stays on its state color even when selected (a running
+    // tile's stripe is STATUS_RUNNING, never ACCENT), so its state reads
+    // regardless of focus.
     assert_eq!(buf[(0, 0)].symbol(), "\u{258c}");
     assert_eq!(
         buf[(0, 0)].fg,
-        palette::ACCENT,
-        "a selected tile's stripe must be accent, full height"
+        palette::STATUS_RUNNING,
+        "a selected tile's stripe must keep its state color, not turn accent"
     );
-    // Column 1 (== origin_x) is where `prefixed_line` draws its `├`/`└`
-    // connector on every hanging row; it must stay `TEXT_DIM` even though
-    // the tile is selected — 2026-09-06: selection moved onto the stripe
-    // (and the `▸` before the harness icon) only.
+    // The whole title row (row 0, columns origin_x..origin_x+wi) carries the
+    // selection background — that is the focus indicator now.
+    for x in 1..=wi {
+        assert_eq!(
+            buf[(x, 0)].bg,
+            palette::SELECTION_BG,
+            "title-bar column {x} must carry the selection background"
+        );
+    }
+    // A non-title row must not be highlighted — the fill is the title bar
+    // only, not the whole tile.
+    assert_ne!(
+        buf[(1, h - 1)].bg,
+        palette::SELECTION_BG,
+        "only the title row is highlighted, not the tile body"
+    );
+    // Tree connectors stay TEXT_DIM even when selected (selection never
+    // recolored them; that is unchanged by the title-bar move).
     let mut saw_connector = false;
     for y in 0..h {
         let glyph = buf[(1, y)].symbol();
@@ -462,7 +521,7 @@ fn two_paragraph_waiting_body_dims_the_earlier_paragraph_and_keeps_the_last_one_
     let (wi, h) = (40u16, 10u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 0, 0, wi, h, 0, false);
+        render(f, &s, 0, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -485,7 +544,7 @@ fn single_paragraph_waiting_body_is_all_primary() {
     let (wi, h) = (40u16, 10u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 0, 0, wi, h, 0, false);
+        render(f, &s, 0, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -508,7 +567,7 @@ fn waiting_subagent_row_stays_the_static_dot_across_ticks() {
     for tick in [0usize, 1usize] {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         term.draw(|f| {
-            render(f, &s, 0, 0, w, h, tick, false);
+            render(f, &s, 0, 0, w, h, h, tick, false, 0);
         })
         .unwrap();
         let row = row_with(term.backend().buffer(), w, h, "Frigg");
@@ -543,7 +602,7 @@ fn permission_tile_renders_the_permission_word_and_a_distinct_stripe_color() {
     let (wi, h) = (30u16, 6u16);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
     term.draw(|f| {
-        render(f, &s, 1, 0, wi, h, 0, false);
+        render(f, &s, 1, 0, wi, h, h, 0, false, 0);
     })
     .unwrap();
     let buf = term.backend().buffer();
