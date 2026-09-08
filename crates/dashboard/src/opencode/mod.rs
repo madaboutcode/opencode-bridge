@@ -20,6 +20,7 @@
 //! — used by both the sweep and the SSE fast path.
 
 mod action_line;
+mod mapper;
 mod reconcile;
 mod session_state;
 
