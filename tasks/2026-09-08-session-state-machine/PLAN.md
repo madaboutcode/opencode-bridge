@@ -1,6 +1,6 @@
 # Session State Machine — Conductor Plan
 
-Status: **DECOMPOSITION M2** — M1 signed off (`gates/M1-report.md`); T01 `c62721c`, T02 `ae17e18`
+Status: **DECOMPOSITION M3** — M2 signed off (`gates/M2-report.md`); T03 `7895e50`, T04 `779532f`
 
 ## Goal
 
@@ -125,6 +125,15 @@ No task decomposition or contracts are authorized until the Scoping gate.
 
 Contracts: `contracts/T01-spec-amendments.md`, `contracts/T02-claude-decoder-corrections.md`.
 
+## Decomposition — M2
+
+| id | task | gate | depends on |
+|---|---|---|---|
+| T03 | `session_state/events.rs` + `machine.rs` (canonical union, reducer) | reviewed | none |
+| T04 | `session_state/registry.rs` + `publication.rs` (dispatch, heartbeat) | reviewed | T03 |
+
+Contracts: `contracts/T03-events-and-machine.md`, `contracts/T04-registry-and-publication.md`. Both sealed with Review Frame (advisor, 2026-09-08).
+
 ## Run Configuration
 
 This environment's Agent tool offers `ask_haiku`/`ask_sonnet`/`ask_opus`
@@ -132,17 +141,24 @@ This environment's Agent tool offers `ask_haiku`/`ask_sonnet`/`ask_opus`
 named specialists — no `luna`/`luna-high` tiers exist here, so roles bind to
 concrete agent types instead:
 
-- Advisor: `ask_opus`, persistent for the run (spawned, named `advisor`).
-- Runner: `ask_opus` — reads the `refine-loop` skill and the task contract,
-  spawns and drives the implementer/reviewer loop for that task, writes the
-  gate report to `gates/T##-report.md`, and commits at loop-pass per the git
-  policy below. One fresh runner spawn per reviewed task; it does not
-  implement or review itself.
+- Advisor: `ask_opus`, persistent for the run (spawned, named `advisor`) —
+  judgment role, not per-task loop mechanics; unaffected by the T04+ cost
+  correction below.
+- Runner: `coder`, **from T04 onward** — reads the `refine-loop` skill and
+  the task contract, spawns and drives the implementer/reviewer loop for
+  that task, writes the gate report to `gates/T##-report.md`, and commits at
+  loop-pass per the git policy below. One fresh runner spawn per reviewed
+  task; it does not implement or review itself. T03's runner was already
+  running as `ask_opus` when this correction landed and finished the task
+  under that binding (user's explicit choice, see `decisions.md`); T04
+  onward uses `coder`.
 - Implementer: `coder` by default; `ask_opus` for a task the contract flags
   as unusually hard to get right on one pass — the runner's call, stated in
   the gate report if it deviates from `coder`.
-- Reviewer: a fresh `ask_opus` agent, never the implementing agent — reviews
-  inside the runner's refine-loop per that task's Review Frame.
+- Reviewer: a fresh `coder` agent, **from T04 onward**, never the
+  implementing agent — reviews inside the runner's refine-loop per that
+  task's Review Frame. T03's reviewer was already spawned as `ask_opus`
+  under the prior binding.
 - Per-task review mechanism: `refine-loop` only.
 
 The new conductor must show these bindings to the user during Scoping and
@@ -184,10 +200,11 @@ record any change in `decisions.md`.
 
 ## Current Gate
 
-M1 signed off by the advisor (2026-09-08) — see `gates/M1-report.md`. T01
-`c62721c`, T02 `ae17e18` both verified on the run branch in correct
-dependency order. Entering Decomposition for M2 (T03, T04). T03's runner
-brief must include the version-verification step from `decisions.md`'s T02
-escalation entry (verify contract/Review Frame version match before spawning
-the reviewer) and mandatory `workspace-manager` isolation per the git policy
-above.
+M2 signed off by the advisor (2026-09-08) — see `gates/M2-report.md`. T03
+`7895e50`, T04 `779532f` both verified on the run branch in correct
+dependency order. Entering Decomposition for M3 (T05 claude/mapper.rs, T06
+opencode/mapper.rs). T05's contract must state two constraints confirmed at
+M2 sign-off: (1) `hook.rs` must decode `prompt_id` for the `prompt_id +
+tool_name` correlation join; (2) the mapper must not emit
+`ToolFinished(Succeeded)` for a failed `AskUserQuestion` — T03's reducer
+clears a human wait only on `Succeeded`, not `Failed`.
