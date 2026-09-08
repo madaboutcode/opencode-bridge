@@ -85,6 +85,7 @@ fn every_allowlisted_event_round_trips_with_its_r14_fields() {
                 tool_name: "Edit".to_string(),
                 tool_use_id: "c1".to_string(),
                 tool_input: "{\"path\":\"a\"}".to_string(),
+                prompt_id: None,
                 agent_id: Some("a1".to_string()),
                 agent_type: Some("general-purpose".to_string()),
             },
@@ -96,6 +97,7 @@ fn every_allowlisted_event_round_trips_with_its_r14_fields() {
                 tool_use_id: "c2".to_string(),
                 tool_input: "{\"cmd\":\"ls\"}".to_string(),
                 tool_response: "ok".to_string(),
+                prompt_id: None,
                 agent_id: None,
                 agent_type: None,
             },
@@ -118,6 +120,7 @@ fn every_allowlisted_event_round_trips_with_its_r14_fields() {
                 tool_name: "Bash".to_string(),
                 tool_use_id: Some("c9".to_string()),
                 tool_input: "{\"cmd\":\"rm\"}".to_string(),
+                prompt_id: None,
             },
         ),
         (
@@ -157,6 +160,7 @@ fn every_allowlisted_event_round_trips_with_its_r14_fields() {
             ClaudeEvent::Notification {
                 notification_type: Some("permission".to_string()),
                 notification_message: "waiting".to_string(),
+                prompt_id: None,
             },
         ),
         (
@@ -308,6 +312,7 @@ fn every_optional_combination_round_trips_and_omits_none() {
                 tool_name: "Edit".to_owned(),
                 tool_use_id: "c1".to_owned(),
                 tool_input: "{}".to_owned(),
+                prompt_id: None,
                 agent_id: agent_id_present.then_some("agent-a".to_owned()),
                 agent_type: agent_type_present.then_some("worker".to_owned()),
             },
@@ -322,6 +327,7 @@ fn every_optional_combination_round_trips_and_omits_none() {
                 tool_use_id: "c2".to_owned(),
                 tool_input: "{}".to_owned(),
                 tool_response: "ok".to_owned(),
+                prompt_id: None,
                 agent_id: agent_id_present.then_some("agent-a".to_owned()),
                 agent_type: agent_type_present.then_some("worker".to_owned()),
             },
@@ -387,6 +393,7 @@ fn every_optional_combination_round_trips_and_omits_none() {
             ClaudeEvent::Notification {
                 notification_type: present.then_some("permission".to_owned()),
                 notification_message: "waiting".to_owned(),
+                prompt_id: None,
             },
             vec![("notification_type", present)],
         ));
@@ -575,6 +582,28 @@ fn unverified_metadata_and_oversized_labels_are_rejected() {
 }
 
 #[test]
+fn prompt_id_is_bounds_checked_on_every_correlation_variant() {
+    let prompt_id = "p".repeat(MAX_LABEL_LEN + 1);
+    let lines = [
+        format!(
+            "{{\"protocol_version\":1,\"record\":{{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{{\"kind\":\"pre_tool_use\",\"tool_name\":\"Bash\",\"tool_use_id\":\"c\",\"tool_input\":\"{{}}\",\"prompt_id\":\"{prompt_id}\"}},\"received_at\":1}}}}"
+        ),
+        format!(
+            "{{\"protocol_version\":1,\"record\":{{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{{\"kind\":\"post_tool_use\",\"tool_name\":\"Bash\",\"tool_use_id\":\"c\",\"tool_input\":\"{{}}\",\"tool_response\":\"ok\",\"prompt_id\":\"{prompt_id}\"}},\"received_at\":1}}}}"
+        ),
+        format!(
+            "{{\"protocol_version\":1,\"record\":{{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{{\"kind\":\"permission_request\",\"tool_name\":\"Bash\",\"tool_input\":\"{{}}\",\"prompt_id\":\"{prompt_id}\"}},\"received_at\":1}}}}"
+        ),
+        format!(
+            "{{\"protocol_version\":1,\"record\":{{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{{\"kind\":\"notification\",\"message\":\"waiting\",\"prompt_id\":\"{prompt_id}\"}},\"received_at\":1}}}}"
+        ),
+    ];
+    for line in lines {
+        assert_rejected(&line, DecodeError::OutOfBounds);
+    }
+}
+
+#[test]
 fn out_of_bounds_ids_paths_and_received_at_are_rejected() {
     for session_id in ["", "   ", &"i".repeat(MAX_SESSION_ID_LEN + 1)] {
         assert_rejected(
@@ -728,6 +757,7 @@ mod real_payload_shape_fixtures {
                 tool_name: "Bash".to_string(),
                 tool_use_id: None,
                 tool_input: "{}".to_string(),
+                prompt_id: None,
             }
         );
     }
@@ -744,6 +774,7 @@ mod real_payload_shape_fixtures {
                 tool_name: "Bash".to_string(),
                 tool_use_id: Some("c1".to_string()),
                 tool_input: "{}".to_string(),
+                prompt_id: None,
             }
         );
     }
@@ -760,6 +791,7 @@ mod real_payload_shape_fixtures {
             ClaudeEvent::Notification {
                 notification_type: None,
                 notification_message: "waiting for approval".to_string(),
+                prompt_id: None,
             }
         );
     }
@@ -781,6 +813,7 @@ mod real_payload_shape_fixtures {
                 tool_use_id: "call_ask".to_string(),
                 tool_input: "{\"questions\":[]}".to_string(),
                 tool_response: "{\"answers\":{\"Pick one\":\"Delta\"}}".to_string(),
+                prompt_id: None,
                 agent_id: None,
                 agent_type: None,
             }

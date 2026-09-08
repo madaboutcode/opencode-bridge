@@ -56,7 +56,7 @@
 //!   - `Notification`'s text field is read from the raw payload key
 //!     `message` (the real Claude hook field name), stored as
 //!     `notification_message` in the typed record.
-//!   - A short opaque label (`tool_name`, `tool_use_id`, `agent_id`,
+//!   - A short opaque label (`tool_name`, `tool_use_id`, `prompt_id`, `agent_id`,
 //!     `agent_type`, `notification_type`, `error_type`, `stop_reason`,
 //!     `server_name`, `model`) longer than `MAX_LABEL_LEN`, or missing when
 //!     its event requires it, drops the whole event (R14). `source`/`reason`
@@ -277,6 +277,8 @@ pub enum ClaudeEvent {
         tool_use_id: String,
         tool_input: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_type: Option<String>,
@@ -286,6 +288,8 @@ pub enum ClaudeEvent {
         tool_use_id: String,
         tool_input: String,
         tool_response: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -308,6 +312,8 @@ pub enum ClaudeEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         tool_use_id: Option<String>,
         tool_input: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
     },
     PermissionDenied {
         tool_name: String,
@@ -330,6 +336,8 @@ pub enum ClaudeEvent {
         notification_type: Option<String>,
         #[serde(alias = "message")]
         notification_message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
     },
     Stop {
         last_assistant_message: String,
@@ -730,12 +738,14 @@ fn parse_pre_tool_use(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     let tool_name = read_required_label(raw, "tool_name")?;
     let tool_use_id = read_required_label(raw, "tool_use_id")?;
     let tool_input = read_tool_input(raw)?;
+    let prompt_id = read_optional_label(raw, "prompt_id")?;
     let agent_id = read_optional_label(raw, "agent_id")?;
     let agent_type = read_optional_label(raw, "agent_type")?;
     Ok(ClaudeEvent::PreToolUse {
         tool_name,
         tool_use_id,
         tool_input,
+        prompt_id,
         agent_id,
         agent_type,
     })
@@ -746,6 +756,7 @@ fn parse_post_tool_use(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     let tool_use_id = read_required_label(raw, "tool_use_id")?;
     let tool_input = read_tool_input(raw)?;
     let tool_response = read_tool_response(raw)?;
+    let prompt_id = read_optional_label(raw, "prompt_id")?;
     let agent_id = read_optional_label(raw, "agent_id")?;
     let agent_type = read_optional_label(raw, "agent_type")?;
     Ok(ClaudeEvent::PostToolUse {
@@ -753,6 +764,7 @@ fn parse_post_tool_use(raw: &Value) -> Result<ClaudeEvent, DropReason> {
         tool_use_id,
         tool_input,
         tool_response,
+        prompt_id,
         agent_id,
         agent_type,
     })
@@ -784,10 +796,12 @@ fn parse_permission_request(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     // events.md`), unlike every other tool_use_id-bearing event.
     let tool_use_id = read_optional_label(raw, "tool_use_id")?;
     let tool_input = read_tool_input(raw)?;
+    let prompt_id = read_optional_label(raw, "prompt_id")?;
     Ok(ClaudeEvent::PermissionRequest {
         tool_name,
         tool_use_id,
         tool_input,
+        prompt_id,
     })
 }
 
@@ -830,9 +844,11 @@ fn parse_notification(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     // `notification_message` (`tasks/spikes/2026-09-08-question-tool-
     // events.md`); `notification_message` is this record's own wire name.
     let notification_message = read_required_text(raw, "message")?;
+    let prompt_id = read_optional_label(raw, "prompt_id")?;
     Ok(ClaudeEvent::Notification {
         notification_type,
         notification_message,
+        prompt_id,
     })
 }
 

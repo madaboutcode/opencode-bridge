@@ -162,6 +162,7 @@ fn pre_tool_use_round_trips_all_fields() {
             tool_name: "Edit".to_string(),
             tool_use_id: "call_1".to_string(),
             tool_input: "{\"file_path\":\"src/lib.rs\"}".to_string(),
+            prompt_id: None,
             agent_id: Some("agent-1".to_string()),
             agent_type: Some("general-purpose".to_string()),
         }
@@ -235,6 +236,108 @@ fn pre_tool_use_has_no_agent_context_when_absent() {
 }
 
 #[test]
+fn prompt_id_is_an_optional_bounded_label_on_correlation_events() {
+    let cases = [
+        (
+            "PreToolUse",
+            vec![
+                ("tool_name", Value::from("Bash")),
+                ("tool_use_id", Value::from("call-pre")),
+                ("tool_input", serde_json::json!({})),
+                ("prompt_id", Value::from("prompt-1")),
+            ],
+        ),
+        (
+            "PostToolUse",
+            vec![
+                ("tool_name", Value::from("Bash")),
+                ("tool_use_id", Value::from("call-post")),
+                ("tool_input", serde_json::json!({})),
+                ("tool_response", Value::from("ok")),
+                ("prompt_id", Value::from("prompt-1")),
+            ],
+        ),
+        (
+            "PermissionRequest",
+            vec![
+                ("tool_name", Value::from("Bash")),
+                ("tool_input", serde_json::json!({})),
+                ("prompt_id", Value::from("prompt-1")),
+            ],
+        ),
+        (
+            "Notification",
+            vec![
+                ("message", Value::from("waiting")),
+                ("prompt_id", Value::from("prompt-1")),
+            ],
+        ),
+    ];
+    for (event_name, fields) in cases {
+        let record = accepted(parse_hook_input(&payload(event_name, &fields), RECEIVED));
+        let wire = serialize_envelope(&record).expect("prompt_id fixture fits");
+        assert!(wire.contains("prompt-1"));
+        let prompt_id = match record.event {
+            ClaudeEvent::PreToolUse { prompt_id, .. }
+            | ClaudeEvent::PostToolUse { prompt_id, .. }
+            | ClaudeEvent::PermissionRequest { prompt_id, .. }
+            | ClaudeEvent::Notification { prompt_id, .. } => prompt_id,
+            _ => unreachable!("fixture event name and typed event diverged"),
+        };
+        assert_eq!(
+            prompt_id.as_deref(),
+            Some("prompt-1"),
+            "{event_name} lost prompt_id"
+        );
+    }
+}
+
+#[test]
+fn prompt_id_over_the_label_bound_drops_each_correlation_event() {
+    let too_long = Value::from("p".repeat(MAX_LABEL_LEN + 1));
+    let cases = [
+        (
+            "PreToolUse",
+            vec![
+                ("tool_name", Value::from("Bash")),
+                ("tool_use_id", Value::from("call-pre")),
+                ("tool_input", serde_json::json!({})),
+                ("prompt_id", too_long.clone()),
+            ],
+        ),
+        (
+            "PostToolUse",
+            vec![
+                ("tool_name", Value::from("Bash")),
+                ("tool_use_id", Value::from("call-post")),
+                ("tool_input", serde_json::json!({})),
+                ("tool_response", Value::from("ok")),
+                ("prompt_id", too_long.clone()),
+            ],
+        ),
+        (
+            "PermissionRequest",
+            vec![
+                ("tool_name", Value::from("Bash")),
+                ("tool_input", serde_json::json!({})),
+                ("prompt_id", too_long.clone()),
+            ],
+        ),
+        (
+            "Notification",
+            vec![("message", Value::from("waiting")), ("prompt_id", too_long)],
+        ),
+    ];
+    for (event_name, fields) in cases {
+        assert_eq!(
+            drop_reason(&payload(event_name, &fields)),
+            DropReason::InvalidLabel,
+            "{event_name} must validate prompt_id",
+        );
+    }
+}
+
+#[test]
 fn post_tool_use_round_trips_response() {
     let record = accepted(parse_hook_input(
         &payload(
@@ -255,6 +358,7 @@ fn post_tool_use_round_trips_response() {
             tool_use_id: "call_3".to_string(),
             tool_input: "{\"command\":\"cargo test\"}".to_string(),
             tool_response: "all tests passed".to_string(),
+            prompt_id: None,
             agent_id: None,
             agent_type: None,
         }
@@ -292,6 +396,7 @@ fn post_tool_use_accepts_an_object_tool_response() {
             tool_use_id: "call_ask".to_string(),
             tool_input: "{\"questions\":[]}".to_string(),
             tool_response: "{\"answers\":{\"Pick one\":\"Delta\"}}".to_string(),
+            prompt_id: None,
             agent_id: None,
             agent_type: None,
         }
@@ -361,6 +466,7 @@ fn permission_request_round_trips_tool_name_use_id_and_input() {
             tool_name: "Bash".to_string(),
             tool_use_id: Some("call_9".to_string()),
             tool_input: "{\"command\":\"rm -rf /\"}".to_string(),
+            prompt_id: None,
         }
     );
     assert_eq!(record.event.tool_use_id(), Some("call_9"));
@@ -388,6 +494,7 @@ fn permission_request_accepts_absent_tool_use_id() {
             tool_name: "Bash".to_string(),
             tool_use_id: None,
             tool_input: "{\"command\":\"rm -rf /\"}".to_string(),
+            prompt_id: None,
         }
     );
     assert_eq!(record.event.tool_use_id(), None);
@@ -573,6 +680,7 @@ fn notification_round_trips_type_and_message() {
         ClaudeEvent::Notification {
             notification_type: Some("permission".to_string()),
             notification_message: "waiting for approval".to_string(),
+            prompt_id: None,
         }
     );
 }
@@ -588,6 +696,7 @@ fn notification_requires_message_but_not_type() {
         ClaudeEvent::Notification {
             notification_type: None,
             notification_message: "idle".to_string(),
+            prompt_id: None,
         }
     );
     assert_eq!(
@@ -865,6 +974,7 @@ fn label_at_exactly_the_bound_is_accepted() {
             tool_name: max_label,
             tool_use_id: "call_1".to_string(),
             tool_input: "{}".to_string(),
+            prompt_id: None,
             agent_id: None,
             agent_type: None,
         }
@@ -1177,6 +1287,7 @@ fn envelope_wire_bytes_use_the_declared_order_and_compact_shape() {
             tool_name: "Edit".to_owned(),
             tool_use_id: "call-1".to_owned(),
             tool_input: "{\"path\":\"a\"}".to_owned(),
+            prompt_id: None,
             agent_id: None,
             agent_type: Some("general".to_owned()),
         },

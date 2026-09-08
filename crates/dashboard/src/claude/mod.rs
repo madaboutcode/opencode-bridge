@@ -48,6 +48,7 @@ mod action_line;
 pub mod command;
 pub mod hook;
 pub mod listener;
+mod mapper;
 mod state;
 pub mod wire;
 

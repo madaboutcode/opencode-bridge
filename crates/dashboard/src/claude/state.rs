@@ -403,6 +403,7 @@ impl<R: DirResolver> ClaudeState<R> {
                 tool_name,
                 tool_use_id,
                 tool_input,
+                ..
             } => {
                 self.ensure_tracked(&top_id, cwd, receipt, None);
                 let tracked = self.sessions.get_mut(&top_id).expect("just ensured");
@@ -468,6 +469,7 @@ impl<R: DirResolver> ClaudeState<R> {
             ClaudeEvent::Notification {
                 notification_type,
                 notification_message,
+                ..
             } => {
                 // See the module doc comment's "Notification attention
                 // mapping" for the full rationale, incl. why idle_prompt

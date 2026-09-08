@@ -94,6 +94,7 @@ fn pre_tool(
             tool_name: tool_name.to_string(),
             tool_use_id: "call-1".to_string(),
             tool_input: "{}".to_string(),
+            prompt_id: None,
             agent_id: agent_id.map(str::to_string),
             agent_type: None,
         },
@@ -119,6 +120,7 @@ fn pre_tool_with_input(
             tool_name: tool_name.to_string(),
             tool_use_id: "call-1".to_string(),
             tool_input: tool_input.to_string(),
+            prompt_id: None,
             agent_id: agent_id.map(str::to_string),
             agent_type: None,
         },
@@ -171,6 +173,7 @@ fn permission_request(
             tool_name: "Bash".to_string(),
             tool_use_id: Some(tool_use_id.to_string()),
             tool_input: "{}".to_string(),
+            prompt_id: None,
         },
         session,
         cwd,
@@ -194,6 +197,7 @@ fn permission_request_with_input(
             tool_name: tool_name.to_string(),
             tool_use_id: Some(tool_use_id.to_string()),
             tool_input: tool_input.to_string(),
+            prompt_id: None,
         },
         session,
         cwd,
@@ -232,6 +236,7 @@ fn post_tool(
             tool_use_id: tool_use_id.to_string(),
             tool_input: "{}".to_string(),
             tool_response: "ok".to_string(),
+            prompt_id: None,
             agent_id: None,
             agent_type: None,
         },
@@ -323,11 +328,43 @@ fn notification_typed_with_message(
         ClaudeEvent::Notification {
             notification_type: notification_type.map(str::to_string),
             notification_message: notification_message.to_string(),
+            prompt_id: None,
         },
         session,
         cwd,
         received_at,
     )
+}
+
+#[test]
+fn legacy_state_ignores_prompt_id_without_changing_any_transition() {
+    let events = vec![
+        pre_tool("sess-1", "/work/proj", "Bash", None, R1),
+        post_tool("sess-1", "/work/proj", "Bash", "call-1", R2),
+        permission_request("sess-1", "/work/proj", "call-1", R3),
+        notification_typed_with_message(
+            "sess-1",
+            "/work/proj",
+            Some("permission_prompt"),
+            "waiting",
+            R4,
+        ),
+    ];
+    for event in events {
+        let baseline = single_snapshot(ClaudeState::new(IdentityResolver).process(&event));
+        let mut with_prompt = event.clone();
+        match &mut with_prompt.record.event {
+            ClaudeEvent::PreToolUse { prompt_id, .. }
+            | ClaudeEvent::PostToolUse { prompt_id, .. }
+            | ClaudeEvent::PermissionRequest { prompt_id, .. }
+            | ClaudeEvent::Notification { prompt_id, .. } => {
+                *prompt_id = Some("private-prompt".to_string());
+            }
+            _ => unreachable!("the fixture must use an affected legacy variant"),
+        }
+        let changed = single_snapshot(ClaudeState::new(IdentityResolver).process(&with_prompt));
+        assert_eq!(changed, baseline, "legacy state must ignore prompt_id");
+    }
 }
 
 fn subagent_start(session: &str, cwd: &str, agent_id: &str, received_at: u64) -> ClaudeIpcEnvelope {

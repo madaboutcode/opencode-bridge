@@ -189,6 +189,7 @@ fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, De
         ClaudeEvent::PreToolUse {
             tool_name,
             tool_use_id,
+            prompt_id,
             agent_id,
             agent_type,
             ..
@@ -196,12 +197,14 @@ fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, De
         | ClaudeEvent::PostToolUse {
             tool_name,
             tool_use_id,
+            prompt_id,
             agent_id,
             agent_type,
             ..
         } => {
             valid_label(tool_name)
                 && valid_label(tool_use_id)
+                && prompt_id.as_ref().map_or(true, |value| valid_label(value))
                 && agent_id.as_ref().map_or(true, |value| valid_label(value))
                 && agent_type.as_ref().map_or(true, |value| valid_label(value))
         }
@@ -222,12 +225,14 @@ fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, De
         ClaudeEvent::PermissionRequest {
             tool_name,
             tool_use_id,
+            prompt_id,
             ..
         } => {
             valid_label(tool_name)
                 && tool_use_id
                     .as_ref()
                     .map_or(true, |value| valid_label(value))
+                && prompt_id.as_ref().map_or(true, |value| valid_label(value))
         }
         ClaudeEvent::PermissionDenied {
             tool_name,
@@ -245,10 +250,15 @@ fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, De
             ..
         } => valid_label(tool_use_id) && valid_label(server_name),
         ClaudeEvent::Notification {
-            notification_type, ..
-        } => notification_type
-            .as_ref()
-            .map_or(true, |value| valid_label(value)),
+            notification_type,
+            prompt_id,
+            ..
+        } => {
+            notification_type
+                .as_ref()
+                .map_or(true, |value| valid_label(value))
+                && prompt_id.as_ref().map_or(true, |value| valid_label(value))
+        }
         ClaudeEvent::Stop {
             agent_id,
             agent_type,
