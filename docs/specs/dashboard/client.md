@@ -88,12 +88,20 @@ final on-screen form.
   SSE, a REST reconcile sweep, a hook-based listener, or any other
   harness-specific mechanism exists anywhere in its shape.
 
+  One session identity is observed through exactly one adapter. Agentgrid does
+  not merge two adapter inputs into one session machine, and adapters do not
+  forward raw or normalized lifecycle inputs to one another.
+
   Scenario: Given a tool call arrives on the opencode adapter's SSE stream
   carrying a raw tool name and a JSON arguments object, when the adapter
   processes it and hands a session snapshot to the core, then the
   snapshot's current-action field contains only the already-rendered text
   (e.g. `"editing: foo.rs"`) — the raw tool name, the raw arguments, and the
   SSE event itself never appear anywhere in what the core receives.
+
+  Scenario: Given two harnesses report the same native ID, when agentgrid
+  admits them, then each is handled only by its own adapter and produces a
+  distinct harness-qualified session rather than a merged lifecycle.
 
 ## Session snapshot model
 
@@ -126,6 +134,29 @@ final on-screen form.
   delivery model: whole-state upserts or tombstones, one channel, no
   incremental events.
 
+  A complete snapshot may be published because a real harness event was
+  accepted, an external observation changed session semantics, or the fixed
+  30-second open-turn/open-tool heartbeat in `overview.md` R3.4 became due.
+  Every snapshot carries both publication freshness (`last_updated`) and a
+  monotonic per-session `activity_revision`. Real accepted harness events
+  always advance the revision. Here “accepted” means a valid normalized event
+  has reached an already-admitted session state machine—not merely that a raw
+  record parsed. Malformed or unsupported records, stale replay, incomplete
+  adapter-only fragments, and failed session admission do not advance it. A
+  valid current event that reaches the machine advances it exactly once even
+  when its semantic effect is a no-op or is refused by a safety bound. An external observation advances it only when
+  the observation changes semantic or lifecycle state. A synthetic heartbeat
+  and an unchanged observation do not advance it. This distinction lets the
+  core apply `W` to publication freshness while preserving dismissal across
+  unchanged publications (`interactions.md` R7.2).
+
+  Publication freshness advances only when the complete snapshot is
+  successfully enqueued to the shared channel. Output capacity is obtained
+  before stamping it. If enqueue fails, the adapter stops rather than recording
+  a publication the core never received; already-accepted harness semantics
+  are not rolled back. The next heartbeat deadline is based on that successful
+  enqueue time.
+
   **Why not a fine-grained event stream.** The rejected alternative was a
   normalized event stream (session created/updated, tool-call
   started/finished, etc.) mirroring the harness's own wire events. It was
@@ -145,6 +176,42 @@ final on-screen form.
   complete, replaced snapshot of that session's current state on the shared
   channel — not a "tool finished" event that the core would need to fold
   into some state it's tracking itself.
+
+  Scenario: Given an open tool's snapshot has activity revision 12, when its
+  30-second heartbeat is published, then the core receives a complete
+  replacement snapshot with a newer `last_updated` and revision 12 — never a
+  heartbeat event or incremental patch.
+
+  Scenario: Given a heartbeat snapshot is prepared but its output enqueue
+  fails, when the adapter handles that failure, then publication freshness and
+  the next heartbeat deadline do not advance and the adapter runtime stops;
+  no partial snapshot reaches the core.
+
+  Scenario: Given an OpenCode `input.started` record has only stored a private
+  name fragment, when no matching `called` record exists yet, then no activity
+  revision changes; when the valid joined tool start reaches the session
+  machine, then the revision advances exactly once for that tool start.
+
+  Agentgrid admits at most 1,024 session machines and retains at most 64 open
+  tools per admitted session. At either bound, the newest excess admission is
+  rejected without evicting existing state; a gone message frees its session
+  slot, and terminals for retained tool IDs continue to apply. Capacity
+  rejection produces a category-only diagnostic and may be retried after a
+  slot is freed. Agentgrid persists no machine state, so restarting it clears
+  the registry. Dismissal does not free a slot.
+
+  Scenario: Given one session already retains 64 open tools, when a 65th tool
+  start reaches its machine, then its semantic admission is refused without
+  closing any retained tool, its activity revision still advances once, and a
+  complete snapshot is published;
+  when a terminal later arrives for one retained ID, then that terminal still
+  closes its matching tool.
+
+  Scenario: Given 1,024 machines are retained and a new session arrives, when
+  admission is attempted, then no existing machine is evicted and the new
+  session is not shown; after a gone message frees a slot, a later event for
+  that session may admit it, and restarting agentgrid also clears all retained
+  machine state.
 
 ## Session identity
 
@@ -226,11 +293,14 @@ final on-screen form.
 
 ## Staleness
 
-- **R1.7** — No session may go silently stale forever because a push-only
-  adapter missed a message. The core requirement, independent of any
-  adapter's transport: track time-since-last-snapshot per session, and treat
-  one that has gone quiet past a threshold as stale rather than assuming it
-  is still accurate forever. The opencode adapter gets a free safety net
+- **R1.7** — A session that is not eligible for R3.4's state-derived heartbeat
+  may not go silently stale forever because a push-only adapter missed a
+  message. The core requirement, independent of any adapter's transport:
+  track time-since-last-snapshot per session, and treat one that has gone quiet
+  past a threshold as stale rather than assuming it is still accurate forever.
+  An evidenced open turn/tool is the explicit exception described below: it
+  remains publication-fresh until its own terminal, even if that terminal is
+  lost. The opencode adapter gets a free safety net
   from its own 60-second REST reconcile sweep (R4) — a dropped SSE
   connection self-corrects on the next sweep regardless of this rule. The
   opt-in Claude hook adapter is push-only: it has no REST to reconcile
@@ -238,6 +308,15 @@ final on-screen form.
   missed message forever. The core's active-window reclassification (R3)
   currently treats long-quiet Claude sessions as idle; the adapter itself
   records receipt timestamps and removes nothing.
+
+  Publication freshness is not proof of new harness activity. Under R3.4, an
+  evidenced open turn or tool can generate synthetic complete snapshots until
+  its own terminal is received. If that terminal is dropped, those snapshots
+  can continue indefinitely; agentgrid does not infer a terminal or expire the
+  adapter-owned lifecycle. The user can dismiss the tile without affecting the
+  session, and heartbeats do not reopen that dismissal (`interactions.md`
+  R7.2). This deliberate behavior does not settle the separate long-term
+  stale-session removal policy below.
 
   [REVIEW: OPEN, see requirements doc — the exact staleness threshold and
   its on-screen treatment (dimmed? a distinct status? dropped from view
@@ -309,9 +388,10 @@ adapter uses it.
 Snapshots carry identity (`HarnessKind("claude")` + harness-native id, R1.5),
 canonical project identity resolved through the same `ProjectIdentityCache`
 as the opencode adapter (R1.6, including the same documented degraded
-uncanonicalized fallback when a cwd cannot be resolved), and `created_at` /
-`last_updated` / the `NeedsYou` basis from local hook receipt times
-(`claude.md` R14 — the only timestamp that crosses the boundary). Content and
+  uncanonicalized fallback when a cwd cannot be resolved), and `created_at`
+  and semantic timestamp bases from local hook receipt times
+  (`claude.md` R14). `last_updated` instead records the most recent complete
+  snapshot publication, including a synthetic heartbeat. Content and
 activity fields are populated only where an accepted event provides them and
 remain absent or unchanged otherwise. The adapter records receipt timestamps
 but implements no expiry or removal of its own: R3's active/idle window
@@ -339,8 +419,9 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
 `HarnessAdapter` contract; nothing here constrains how any other adapter
 (including the Claude hook adapter above) would meet the same contract.
 
-- **R4** — The opencode adapter fetches all sessions via `GET /api/session`
-  (paginated) and per-session details on zoom, then keeps them live via
+- **R4** — The opencode adapter fetches sessions via one
+  `GET /api/session?limit=500` request (no cursor pagination is implemented)
+  and per-session details on zoom, then keeps them live via
   `GET /api/event` SSE plus a 60-second periodic reconcile sweep, emitting
   session snapshots (R1.4) from the result. Correctness comes from the
   polling/sweep side; SSE exists for latency, not as the sole source of
@@ -349,10 +430,61 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   pollable REST API — a push-only adapter (e.g. a hook-based harness) has no
   equivalent and relies on R1.7's staleness rule instead.
 
+  SSE and REST ordering remains entirely private to this adapter. Every valid
+  session-scoped SSE frame carries OpenCode's durable per-session sequence.
+  The adapter rejects a missing, duplicate, or decreasing sequence before it
+  changes fragments or session state. A forward gap is accepted without
+  reconstructing the missing events and schedules a fenced REST detail refresh.
+  Even an otherwise ignored event kind advances this private source watermark,
+  preventing an older lifecycle frame from arriving behind it.
+
+  Every accepted SSE input, detail request, and list sweep also participates in one adapter-owned
+  local monotonic operation order. A newer SSE input for a session invalidates an
+  older detail response; a newer detail request invalidates its predecessor;
+  and a newer sweep invalidates an older list response. Acceptance and snapshot
+  publication occur on one serialized adapter commit path. A failed, malformed,
+  or superseded response changes nothing and emits no snapshot or gone message.
+
+  A list response may prove absence only when it is the newest valid, complete
+  sweep and no newer per-session SSE/detail input supersedes it. A response at
+  the current 500-record limit is treated as potentially capped: listed
+  sessions may update, but absence produces no gone message. After a valid gone
+  message, late SSE alone cannot recreate the session; a current successful
+  REST detail response proving existence can re-admit it. REST observations can
+  update descriptor and turn facts but never fabricate a per-tool completion.
+  Observation fields distinguish “not established” from “explicitly absent”:
+  a failed/omitted dependent fetch preserves existing content, while a
+  successful current response may explicitly clear content it proves absent.
+
+  A REST response can establish that a turn is open now without establishing
+  when it actually started. If an exact SSE start is already known, that basis
+  is preserved. Otherwise the first accepted open observation becomes the
+  displayed activity-time basis and identical later polls do not restart it.
+  A current terminal observation closes only the turn, never any open tool.
+  Valid removal and REST-proven re-admission allocate a fresh session machine
+  and source watermark. A durable sequence reset while the native session is
+  still admitted is rejected rather than guessed to be a new epoch.
+
   Scenario: Given the opencode adapter's SSE connection silently drops
   without either side detecting the break, when the next 60-second reconcile
   sweep runs, then it re-fetches session state via REST and corrects any
   snapshot that the dropped SSE connection would otherwise have left stale.
+
+  Scenario: Given a detail request starts and a newer SSE event for the same
+  session is accepted before that detail response returns, when the older
+  response arrives, then it is discarded without changing session state or
+  publishing a snapshot.
+
+  Scenario: Given the adapter has accepted durable sequence 42 for a session,
+  when reconnect replay delivers sequence 41 or 42, then the frame changes
+  nothing; when sequence 45 arrives, then it is accepted, the missing 43–44
+  events are not invented, and a fenced REST detail refresh is scheduled.
+
+  Scenario: Given REST first discovers a running session without a captured
+  execution-start event, when agentgrid publishes it, then the running elapsed
+  basis is the first accepted observation time and is not described as the
+  actual turn start; when an identical poll arrives later, that basis and the
+  activity revision remain unchanged.
 
 - **R4.1** — A session whose current tool call is opencode's built-in
   `question` tool (the ask-the-user tool — see R6.6) reads as needing the
@@ -360,7 +492,14 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   directly against a live opencode2 session: while `question` sits
   unanswered, the session's `outcome`/`idle` fields keep reporting the turn
   as still running, indefinitely — the tool holds the turn open on the wire
-  for as long as it waits. The tool name is itself a harness-reported fact
+  for as long as it waits. That wire claim is not a screen-presence claim:
+  agentgrid renders the session as `NeedsYou { Question }`, a badge the
+  window `W` governs like any other (`overview.md` R3.4). Because the
+  correlated question tool remains open, its state-derived heartbeat keeps
+  publishing that complete `NeedsYou` snapshot until the matching tool success
+  arrives. This refreshes the timestamp `W` evaluates; it does not exempt the
+  badge from `W`. The
+  tool name is itself a harness-reported fact
   the adapter can see directly, so it overrides the running/idle read rather
   than falling through to it. [REVIEW: the general mechanism this overrides
   — deriving `Running` from wire timing, and `NeedsYou`'s `question` flag
@@ -373,6 +512,11 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   `outcome` is still absent (still running by wire timing alone), when the
   adapter builds that session's snapshot, then it reads as needing the user,
   not running.
+
+  Scenario: Given that question call later emits `session.tool.success` with
+  the same call ID, when the adapter accepts it, then only that open tool and
+  its correlated question wait close; a turn terminal by itself does not close
+  any open tool.
 
 ## Tool-call correlation (opencode adapter internals)
 
@@ -390,6 +534,21 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   This tracking is in addition to the SSE consumption already needed for the
   terminal `session.execution.*` events (R4).
 
+  After the joined start, `session.tool.progress` and
+  `session.tool.success` are correlated by the same session-scoped call ID.
+  Progress records activity for that tool without opening or closing another
+  ID. Success closes only its matching open tool. Ordinary tools may overlap;
+  completing one does not complete another, and a whole-turn terminal closes
+  no tool. No per-tool failure or cancellation shape is specified without a
+  capture. Name fragments are bounded: at most 256 per session and 8,192 in
+  total; an excess new fragment is rejected without evicting an existing one
+  or inventing a tool start.
+
+  A duplicate start for an already-open ID is idempotent when its facts match
+  and rejected without mutation when they conflict. A repeated success for an
+  already-closed ID changes no semantic state. Neither can rotate the action
+  history, reopen a completed tool, or affect another ID.
+
   Scenario: Given a `session.tool.input.started` event with `id: "call_1"`,
   `name: "edit"` arrives, followed later by a `session.tool.called` event
   with `id: "call_1"`, `input: {path: "foo.rs", ...}`, when the adapter
@@ -397,6 +556,10 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   from the joined id and discards the `call_1` entry from its map — the agentgrid core's
   snapshot carries only that rendered line, never `"edit"`,
   `"call_1"`, or the raw input object.
+
+  Scenario: Given ordinary calls `call_1` and `call_2` are both open, when a
+  `session.tool.success` arrives for `call_1`, then `call_2` remains open and
+  the session remains running.
 
 ## Action-line rendering (opencode adapter internals)
 
@@ -413,11 +576,11 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
     no arg parsing).
 
   The action line updates on each `tool.input.started` → `tool.called` pair;
-  it holds its last value between tool calls until the next one arrives, or
-  the session's terminal `session.execution.*` event fires. [REVIEW: OPEN —
-  what happens to the line when the terminal event fires (clears, or shows
-  an outcome) is explicitly TBD at implementation in the requirements doc,
-  not decided here.] No per-tool detail beyond this mapping (no diff
+  it holds its last value between tool calls and after tool/turn terminals.
+  A terminal does not clear it or replace it with an outcome. The next joined
+  tool call moves the previous line into recent actions and becomes the new
+  current action; a gone message removes the session and all of its content.
+  No per-tool detail beyond this mapping (no diff
   preview, no truncated grep pattern, etc.) is in scope — that's R6.6's
   phase 2.
 
@@ -426,6 +589,11 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   action line, then it renders `"cargo test · --release"` (newlines
   collapsed to `" · "`), truncated with `…` if it exceeds the tile's
   available width.
+
+  Scenario: Given the current action is `editing: foo.rs`, when that tool and
+  then its turn finish, then the line remains `editing: foo.rs`; when the next
+  tool starts, then the old line moves into recent actions and the new tool's
+  line becomes current.
 
 - **R6.6** — Full tool-name vocabulary confirmed to exist on opencode's wire:
   `shell, edit, grep, write, skill, subagent, glob, patch, read, question`.

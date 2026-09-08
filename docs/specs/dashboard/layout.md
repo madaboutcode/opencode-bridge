@@ -257,8 +257,10 @@ R6.4-R6.6).
   (not a permission-work gap) tracked at the close gate.
 
   Elapsed time is measured differently per state: needs-you counts since the
-  turn ended; running counts since the current turn started; idle counts
-  since the session's last update. If the session has subagents
+  active human wait was requested (or since the turn ended for a terminal
+  nudge/question); running counts from the exact turn start when observed, or
+  from the first time agentgrid observed the turn open when the start event was
+  missed; idle counts since the session's last update. If the session has subagents
   and there isn't room for dedicated subagent lines,
   the status line instead gets a suffix ` ↳N` (subagent count) whenever at
   least 4 cells remain on that line.
@@ -316,10 +318,11 @@ R6.4-R6.6).
      badge, for a `permission`-kind session (`visuals.md` R6.7) — never
      both on the same tile, and never blended into one badge
   3. (blank row +) **elastic** — what is being asked: the assistant's own
-     final text when the turn ended by asking a question (`Stop`), or, for a
-     pending permission or elicitation request, a synthesized "allow: X"
-     string or the elicitation's own request text (see `claude.md` R14) —
-     wrapped. If it doesn't fit in the rows available, the **tail** is kept
+     final text when the turn ended by asking a question (`Stop`), the
+     question text from an open ask-the-user tool, or, for a pending permission
+     or elicitation request, a synthesized "allow: X" string or the
+     elicitation's own request text (see `claude.md` R14) — wrapped. If it
+     doesn't fit in the rows available, the **tail** is kept
      (the question is at the end of the text) and the first shown row is
      replaced with `⋯`.
   4. (blank row +) `you: <last user prompt>`, dim, wraps up to 3 rows

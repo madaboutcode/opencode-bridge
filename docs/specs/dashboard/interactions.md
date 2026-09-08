@@ -23,8 +23,8 @@ for the full five-file map.
 
 Covered: the at-a-glance main screen and its keyboard controls — navigate,
 zoom, back/quit, help, close (dismiss) a session, and the footer (R7-R7.2)
-— and the six active-window keys plus the fixed-defaults/no-rebinding rule
-(R8-R8.1).
+  — and the six active-window keys plus the fixed-defaults/no-rebinding rule
+  (R8-R8.1), and quota-band controls (R8.2).
 
 Not covered: there is no mouse support in V1 (`overview.md` R10) — every
 screen and control in this file is reachable and fully operable from the
@@ -151,11 +151,15 @@ everything else.
   ends, deletes, cancels, or otherwise affects the session itself or any of
   its data.
 
-  A dismissed session reappears on its own, the moment its shown state next
-  changes — a new action, a new status, or new output. A background
-  keep-alive that changes nothing the user would see does not count and
-  keeps the session dismissed; a session dismissed while it is still working
-  returns as soon as it next does anything. Dismissal is per session and
+  A dismissed session records the session's current activity revision. A
+  synthetic heartbeat or unchanged external observation does not advance that
+  revision and keeps the session dismissed. The next accepted real harness
+  event advances it and reopens the tile even if the rendered semantic state
+  is unchanged or the event's semantic effect is refused by a safety bound. A
+  raw record rejected before normalized session-state processing does not
+  advance it or reopen the tile; a changed external observation also advances it and reopens
+  the tile. An explicit gone message clears the dismissal together with the
+  session. Dismissal is per session and
   does not survive an agentgrid restart: a fresh launch shows every session
   with no memory of past dismissals, and dismissing one session never hides
   another.
@@ -165,11 +169,10 @@ everything else.
   so several sessions can be dismissed in succession without re-navigating;
   when the dismissed tile was the only one left, no tile remains to select.
 
-  Scenario: Given tile T3 (session "Vivaldi-8") is selected on the main
-  screen, when the user presses `x`, then T3 disappears and the remaining
-  tiles reflow to use its space on the next frame; when Vivaldi-8's shown
-  state next changes (it starts a new action), then its tile reappears in
-  the layout.
+  Scenario: Given tile T3 is selected and dismissed while its tool remains
+  open, when synthetic heartbeat snapshots arrive, then T3 stays hidden; when
+  the next real accepted tool event arrives, then T3 reappears even if that
+  event leaves its visible status and action text unchanged.
 
 ## Window controls
 

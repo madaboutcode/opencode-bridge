@@ -57,8 +57,8 @@ mapping, fed only identity, project, and the bounded activity fields this
 file's R13/R14 allow through, with presentation following the shared rules
 (see dashboard/visuals.md R6) and (see dashboard/layout.md R5.3); the
 operation of agentgrid's own listener process; and anything about the
-authenticated, real-session Claude flow, which is deferred to T05 (see
-R17).
+  authenticated, real-session Claude flow beyond the captured successful
+  question path (see R17).
 
 ## Manual opt-in hook configuration
 
@@ -151,8 +151,8 @@ R17).
   2026-09-07 from a single question/not-question flag to the three
   sub-states `visuals.md` R6.7 now names). A `PreToolUse` for a small,
   named set of Claude Code tools that hand the whole turn to a human
-  directly with no permission gate ever firing for them (`AskUserQuestion`
-  as of 2026-09-07) is mapped to the same needs-you question sub-state, for
+  directly (`AskUserQuestion` as of 2026-09-07) is mapped to the same needs-you
+  question sub-state, for
   the same reason — the adapter's only signal for these tools is the tool
   call itself, and this mapping is adapter-owned, outside this file's
   implementation scope, exactly like the other mappings in this paragraph.
@@ -207,12 +207,9 @@ R17).
   view of that session is unchanged — the event is a silent
   no-op.
 
-  Scenario: Given a `PreToolUse` for a tool a policy denies, when the hook
-  helper receives the resulting `PermissionRequest` and then
-  `PermissionDenied`, then agentgrid shows the session needing
-  attention after the first event and no longer needing it after the
-  second — the tile never gets stuck asking for a decision that already
-  happened.
+  Scenario: Given `PreToolUse` starts `AskUserQuestion` with a tool-use ID,
+  when a matching successful `PostToolUse` arrives after the user answers,
+  then agentgrid closes that tool and clears its correlated question wait.
 
 ## Bounded activity fields
 
@@ -225,12 +222,12 @@ R17).
   |---|---|
   | `SessionStart` | `source` (closed set), `model` (label) |
   | `UserPromptSubmit` | `prompt` (bounded) |
-  | `PreToolUse` | `tool_name` (label), `tool_use_id` (label), `tool_input` (bounded, serialized), `agent_id` (label), `agent_type` (label) |
-  | `PostToolUse` | `tool_name`, `tool_use_id`, `tool_input` (bounded), `tool_response` (bounded), `agent_id`, `agent_type` |
+  | `PreToolUse` | `tool_name` (label), `tool_use_id` (label), `tool_input` (bounded, serialized), optional `prompt_id` (label), `agent_id` (label), `agent_type` (label) |
+  | `PostToolUse` | `tool_name`, `tool_use_id`, `tool_input` (bounded), `tool_response` (bounded JSON value: object or string), optional `prompt_id`, `agent_id`, `agent_type` |
   | `PostToolUseFailure` | `tool_name`, `tool_use_id`, `tool_input` (bounded), `error` (bounded), `error_type` (label), `agent_id`, `agent_type` |
-  | `PermissionRequest` | `tool_name` (label), `tool_input` (bounded), `tool_use_id` (label) |
+  | `PermissionRequest` | `tool_name` (label), `tool_input` (bounded), optional `prompt_id` (label), optional `tool_use_id` (label when present) |
   | `PermissionDenied` | `tool_name` (label), `tool_use_id` (label), `denial_reason` (bounded) |
-  | `Notification` | `notification_type` (label), `notification_message` (bounded) |
+  | `Notification` | `notification_type` (label), `message` (bounded), `prompt_id` (label when present) |
   | `Stop` | `last_assistant_message` (bounded), `agent_id` (label), `agent_type` (label) |
   | `StopFailure` | `error_type` (label) |
   | `SubagentStart` | `agent_id` (label), `agent_type` (label), `agent_prompt` (bounded) |
@@ -239,20 +236,48 @@ R17).
   | `ElicitationResult` | `tool_use_id` (label), `server_name` (label), `user_response` (bounded) |
   | `SessionEnd` | `reason` (closed set) |
 
-  `PermissionRequest`'s needs-you state clears on **any subsequent accepted
-  event carrying the same `tool_use_id`** — `PermissionDenied`,
-  `PostToolUse`, or `PostToolUseFailure` all qualify, whichever arrives.
-  This file does not fix the exact ordering Claude uses between the
-  permission decision and the tool's own `PreToolUse`/`PostToolUse` pair —
-  the live-proof phase (R17) records that ordering as evidence — but the
-  clearing rule holds regardless of which specific event comes next, so it
-  cannot be broken by an ordering assumption turning out wrong.
-  `Elicitation`/`ElicitationResult` clear the same way, one `tool_use_id` at
-  a time. An accepted `PermissionRequest` or `Elicitation` with no matching
-  `tool_use_id` ever appearing again is a known, accepted gap — R17 already
-  claims no completeness guarantee for any Claude session.
+  Correlation is used only when the payload supplies it. A successful
+  `PostToolUse` closes the open tool carrying the same `tool_use_id` and clears
+  an active human wait only when that wait is related to that same ID. This is
+  captured for `AskUserQuestion`. `PermissionRequest` is accepted without a
+  tool ID. The Claude adapter privately joins it to an accepted open tool only
+  when `prompt_id + tool_name` identifies exactly one candidate. A notification
+  is joined only when its `prompt_id` identifies exactly one open tool. These
+  private joins attach that real tool ID before shared session reduction;
+  the private binding also carries the top-level/subagent session that owns the
+  tool. An attention event without `agent_id` therefore reaches that owning
+  session only when the binding is exact. Ambiguity remains top-level and
+  uncorrelated, with no “most recent tool” or child guess.
 
-  `Notification`'s `notification_message` field is now consumed rather than
+  Multiple signals carrying or safely joined to the same tool ID describe one
+  wait, not simultaneous waits. The first primary request kind remains
+  authoritative; detailed request/tool text may replace generic notification
+  text, while generic notification text never overwrites detailed text. Thus
+  the captured `AskUserQuestion` stays a question even though it is followed by
+  a permission request and generic permission notification. An uncorrelated permission or
+  notification wait is not cleared by an unrelated tool terminal. Permission
+  resolution clears a correlated wait only when an accepted `PermissionDenied`
+  or `ElicitationResult` carries the same tool ID. That resolution does not by
+  itself claim the underlying tool finished. No-ID permission resolution,
+  question failure, and question cancellation remain unsupported until their
+  actual payload relationships are captured. Agentgrid models one active human
+  wait per session in this release; a second simultaneous wait does not replace
+  the first or create a second UI item. A new ID-correlated wait does replace a
+  prior uncorrelated wait because it is the more precise current blocker. A new
+  user turn or an explicit turn end retires an uncorrelated wait, but neither
+  closes any tool. Unrelated tool progress does not clear it.
+
+  Scenario: Given an uncorrelated permission notification remains active, when
+  the user begins a new turn, then the old wait clears before the new turn is
+  shown; given instead only an unrelated parallel tool progresses, then the
+  wait does not clear from that ambiguous evidence.
+
+  Scenario: Given an `Elicitation` wait is correlated to tool ID `c10`, when an
+  accepted `ElicitationResult` for `c10` arrives, then the human wait clears but
+  tool `c10` remains open until its own terminal; a result for another ID or a
+  no-ID wait clears nothing.
+
+  `Notification`'s `message` field is consumed rather than
   discarded once forwarded (2026-09-07): for `permission_prompt` and
   `agent_needs_input`, it fills the permission/question tile's body text
   (`layout.md` R5.3's needs-you/question elastic block) — but **only when
@@ -261,11 +286,11 @@ R17).
   this plainer fallback for the same permission prompt, regardless of which
   of the two events arrives first, because a real permission prompt fires
   both. `idle_prompt` never fills tile body text from
-  `notification_message` this way — a plain nudge's tile shows only the
+  `message` this way — a plain nudge's tile shows only the
   wire title.
 
   Every event also carries `session_id`, `cwd`, the event name
-  (`hook_event_name`), and `received_at` — the local time agentgrid
+  (`hook_event_name`), `prompt_id` when present, and `received_at` — the local time agentgrid
   received the event, never a Claude timestamp. `transcript_path` and
   `agent_transcript_path` are never read by name and never cross this
   boundary under any event — agentgrid does not follow them to the
@@ -276,11 +301,23 @@ R17).
 
   A field marked "(bounded)" is UTF-8 byte-capped per R15 rather than
   dropped whole: content past the cap is cut at a valid UTF-8 boundary and
-  the field carries a trailing truncation marker. `tool_input` is the
-  tool's argument object serialized to compact JSON text before the same
-  cap applies — agentgrid never parses it back into structured data.
+  the field carries a trailing truncation marker. `tool_input` and a
+  non-string `tool_response` are serialized to compact JSON text before the
+  same cap applies; a string `tool_response` is bounded directly. Inside the
+  Claude adapter only, already-bounded `tool_input` may be parsed transiently
+  to extract allowlisted action/permission display fields. Invalid or
+  truncation-broken JSON falls back to the generic tool-name display. The
+  parsed value is never retained, logged, included in shared session state, or
+  sent to the dashboard core. `tool_response` is not treated as a general
+  source from which uncaptured lifecycle semantics may be inferred.
 
-  A field marked "(label)" (`tool_name`, `tool_use_id`, `agent_id`,
+  Scenario: Given a bounded `Bash` input contains valid JSON with a `command`,
+  when the Claude adapter renders its action, then it may parse that bounded
+  input and retain only the rendered command text; given truncation made the
+  JSON invalid, then it uses the generic `running: Bash` fallback and exposes
+  no raw or partially parsed JSON.
+
+  A field marked "(label)" (`tool_name`, `tool_use_id`, `prompt_id`, `agent_id`,
   `agent_type`, `notification_type`, `error_type`, `stop_reason`,
   `server_name`, `model`) is an opaque, open-ended value validated only
   against the R15 length bound, never against a fixed value set, because
@@ -308,7 +345,12 @@ R17).
   R16's rate paragraph drops under load — that session's content is held
   for as long as agentgrid keeps running, the same discovery-less gap
   R17 already claims for the session's existence generally. No independent
-  time- or idle-based eviction exists for Claude content today.
+  time- or idle-based eviction exists for Claude content today. This
+  retention is in-memory adapter state only. Screen presence remains
+  core-owned and `W`-bounded (`overview.md` R3.4), but an open turn or tool
+  produces state-derived heartbeat snapshots; if its terminal is missing,
+  those updates and the retained content can continue for the lifetime of
+  agentgrid. This is not evidence of continued Claude execution.
   While tracked, it is never written to a log line (the existing
   category-only logging discipline applies to accepted content exactly as
   it already applies to rejected content), never persisted to disk, and
@@ -328,6 +370,18 @@ R17).
   the delivered envelope carries the tool name and a `tool_response` field
   truncated to the R15 per-field bound with a truncation marker — the event
   is still forwarded, not dropped.
+
+  Scenario: Given the captured `AskUserQuestion` sequence contains a
+  `PermissionRequest` with no `tool_use_id`, a `Notification` whose text field
+  is `message`, and a `PostToolUse` whose `tool_response` is an object, when the
+  helper processes those records, then all three are accepted and bounded
+  without inventing a permission correlation.
+
+  Scenario: Given `PreToolUse` has admitted one open `AskUserQuestion` tool for
+  prompt `p1`, when the captured no-ID `PermissionRequest` with the same `p1`
+  and tool name and the later generic notification arrive, then all three
+  signals remain one ID-correlated question wait and its detailed question text
+  is not replaced; given two matching open candidates instead, no ID is guessed.
 
   Scenario: Given a `SessionStart` payload contains a `transcript_path` and
   an unknown field, when the hook helper parses and forwards the event,
@@ -355,8 +409,8 @@ R17).
     case (a very large minified file or JSON tool result), not the common
     path R14's truncation is designed for; the tile's behavior when this
     drop happens is the same as any other dropped event under R16's rate
-    paragraph below — `current_action` lags by one tool call, never a
-    corrupted or wrong tile.
+    paragraph below — accepted publications remain complete, but the tile may
+    miss an action or retain an open lifecycle whose terminal was dropped.
   - **Truncation, not a drop** (event still sent): any R14 "(bounded)" field
     is capped at 4096 UTF-8 bytes, cut at that boundary with a truncation
     marker — this is the *only* thing the 2 MiB raw-payload limit and the
@@ -434,18 +488,18 @@ R17).
   a hook caught behind a full bound can wait close to the full half-second
   deadline before giving up, not near-zero time — still within the stated
   bound, but the flood path is measurably slower than the ordinary one, not
-  identical to it. On agentgrid side, a burst that drops some events
-  never corrupts a tile: every accepted event replaces the tracked
-  session's whole state (never an incremental diff), so the visible
-  consequence of a dropped event under load is a `recent_actions` entry
-  that never appears or a `current_action` that lags by one tool call —
-  never a wrong or inconsistent tile.
+  identical to it. On agentgrid side, a burst that drops some events never
+  creates a partial core update: every publication is a complete snapshot.
+  The visible consequence can be missing recent activity, a lagging current
+  action, or an open turn/tool that remains state-derived-heartbeat-fresh
+  because its terminal was dropped. Agentgrid does not infer the missing
+  event.
 
   Scenario: Given a session fires 20 `PreToolUse`/`PostToolUse` events
   within one second, when more than 8 of their hook processes are
   connecting at once, then the excess wait for a slot and the slowest are
-  dropped after the delivery deadline — the tile shows a `recent_actions`
-  list that may be missing an entry, never a stale or corrupted snapshot.
+  dropped after the delivery deadline — later accepted publications remain
+  complete snapshots, but agentgrid does not reconstruct any dropped event.
 
 ## Completeness boundary and the authenticated end-to-end gate
 
@@ -461,13 +515,21 @@ R17).
   agentgrid startup changes none of this: the capability remains
   discovery-less and replay-less.
 
-  [REVIEW: the R13 event/field set is now evidence-backed against the
-  published hooks reference and a live capture from this repository's own
-  session (see the Source note), which resolves T01c's original blocker —
-  no authenticated session was available to observe. What remains open is
-  operational, not schema: authenticated lifecycle ordering under a real
-  registered hook, startup-gap/foreground discovery, async-hook viability
-  for successful (non-`StopFailure`) sessions, exit-path reliability, and
+  Open turns and tools still receive the shared 30-second state-derived
+  heartbeat (`overview.md` R3.4), without any new Claude I/O. Because delivery
+  is incomplete, a dropped terminal may leave such state open and fresh
+  indefinitely. This is not a completeness or execution claim. Dismissing the
+  tile hides it across those heartbeats until the next accepted real event
+  (`interactions.md` R7.2).
+
+  [REVIEW: the R13 event/field set and successful interactive
+  `AskUserQuestion` path are now evidence-backed by a real registered-hook
+  capture (`tasks/spikes/2026-09-08-question-tool-events.md`). It confirms an
+  ID-bearing `PreToolUse`, a no-ID `PermissionRequest`, `Notification.message`,
+  and matching object-valued `PostToolUse`. What remains open is permission
+  resolution, question failure/cancellation, general authenticated lifecycle
+  ordering, startup-gap/foreground discovery, async-hook viability,
+  exit-path reliability, and
   whether `TeammateIdle` (R13) fires under a teammate's own `session_id` or
   the lead's — undocumented, and this repository's own sessions can
   exercise it directly. Closing this REVIEW requires registering the hook

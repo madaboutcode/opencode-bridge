@@ -21,7 +21,7 @@ directory first — it defines the format and the skill gate.
 - **`dashboard/interactions.md`** — keyboard navigation, zoom, and the
   active-window controls.
 - **`dashboard/claude.md`** — the opt-in Claude-monitoring capability: hook
-  ingress, the three-event allowlist, the metadata-only privacy boundary,
+  ingress, the fifteen-event allowlist, the bounded-content privacy boundary,
   the bounded versioned local socket + envelope, and best-effort degraded
   delivery.
 
@@ -29,11 +29,11 @@ directory first — it defines the format and the skill gate.
 
 | File | Covers |
 |---|---|
-| `overview.md` | R1, R1.1, R1.2, R1.3 (summary only), R2, R3-R3.3, R5.8, R10 |
+| `overview.md` | R1, R1.1, R1.2, R1.3 (summary only), R2, R3-R3.4, R5.8, R10 |
 | `client.md` | R1.3 (full), R1.4-R1.8, R4, R6.4-R6.6 |
 | `layout.md` | R5-R5.11, R9-R9.2 |
 | `visuals.md` | R6, R6.1-R6.3, R6.7, R6.8 |
-| `interactions.md` | R7-R7.1, R8-R8.1 |
+| `interactions.md` | R7-R7.2, R8-R8.2 |
 | `claude.md` | R11-R17 (the opt-in Claude-monitoring capability: hook ingress, privacy boundary, local socket) |
 
 No `glossary.md`, no `interfaces/` — see `CLAUDE.md`'s "File organization"

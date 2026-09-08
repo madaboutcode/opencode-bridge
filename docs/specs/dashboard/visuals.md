@@ -142,10 +142,17 @@ action is `client.md`'s domain (R6.5).
   only the question-badge phrase list below is.]** Every session is in
   exactly one of three states, named for who is waiting on whom:
 
-  - **running** — a turn is in progress. The card shows its live current
-    action line (R6.3 line 3). Not urgent; sorts after `needs-you`.
-  - **needs-you** — the harness's turn has ended and it's waiting on the
-    user. Three visual sub-states share this one underlying status (widened
+  Attention is derived in this order: an active human wait is `needs-you`;
+  otherwise an open tool is `running`; otherwise an open turn is `running`;
+  otherwise the latest terminal/idle facts apply. A turn ending does not close
+  any open tool; each tool remains open until a terminal for its own ID.
+
+  - **running** — at least one ordinary tool or the turn itself is still open,
+    with no active human wait. The card shows its live current action line
+    (R6.3 line 3). Not urgent; sorts after `needs-you`.
+  - **needs-you** — agentgrid has evidence that the session is waiting on the
+    user. This can occur after a turn ends or during an open human-blocking
+    tool. Three visual sub-states share this one underlying status (widened
     2026-09-07 from two — the added sub-state is **permission**, below):
     - **question badge** — the ended turn's final assistant message looks
       like a question. [REVIEW: OPEN — the exact detection rule/phrase
@@ -189,17 +196,11 @@ action is `client.md`'s domain (R6.5).
     reference). Shown only as context inside a project that has at least
     one `running`/`needs-you` session, or collapsed into an overflow chip.
 
-  Scenario: Given a session's turn just ended and its final assistant
-  message ends in "?", when agentgrid evaluates its state, then it
-  shows `needs-you` with the question badge and sorts it ahead of every
-  other non-question session; given instead a session whose turn ended 14
-  minutes ago with no question match, when agentgrid evaluates it, then
-  it shows `needs-you · 14m` with no badge, ordered by that elapsed time
-  among other plain `needs-you` sessions; given instead a session the
-  harness itself reports as blocked on a permission prompt, when agentgrid
-  evaluates it, then it shows `needs-you` with the permission badge —
-  visually its own glyph/color/word, never the question badge or the plain
-  form — regardless of whether the pending text looks like a question.
+  Scenario: Given a turn remains open and an ID-correlated ask-the-user tool
+  starts, when agentgrid evaluates the session, then it shows `needs-you` with
+  the question badge rather than `running`; when that same tool ID succeeds,
+  then the wait clears, while any other open tool or the still-open turn keeps
+  the session `running`.
 
 ## Session and project naming
 

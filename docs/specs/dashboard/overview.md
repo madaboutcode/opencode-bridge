@@ -9,7 +9,7 @@ spec in this tree builds on. Source: `tasks/2026-09-01-opencode-dashboard.requir
 
 - [File map](#file-map) — which R-numbers live in which sibling file
 - [Scope](#scope) — R1-R2
-- [Data & active window](#data--active-window) — R3-R3.3
+- [Data & active window](#data--active-window) — R3-R3.4
 - [Real usage scale](#real-usage-scale) — R5.8
 - [Non-goals (V1)](#non-goals-v1) — R10
 
@@ -25,11 +25,11 @@ pointers below for detail this file doesn't carry.
 
 | File | Covers |
 |---|---|
-| `overview.md` (this file) | R1, R1.1, R1.2, R1.3 (summary only), R2, R3-R3.3, R5.8, R10 |
+| `overview.md` (this file) | R1, R1.1, R1.2, R1.3 (summary only), R2, R3-R3.4, R5.8, R10 |
 | `client.md` | R1.3 (full contract), R1.4-R1.8, R4, R6.4-R6.6 |
 | `layout.md` | R5-R5.11, R9-R9.2 |
 | `visuals.md` | R6, R6.1-R6.3, R6.7, R6.8 |
-| `interactions.md` | R7-R7.1, R8-R8.1 |
+| `interactions.md` | R7-R7.2, R8-R8.2 |
 | `claude.md` | R11-R17 (the opt-in Claude-monitoring capability: hook ingress, privacy boundary, local socket, and the adapter's lifecycle mapping — listener wired into startup with T04; opt-in and experimental pending T05) |
 
 ## Scope
@@ -155,6 +155,40 @@ pointers below for detail this file doesn't carry.
   evaluates that top-level session, then it is classified active — not
   idle — because its subagent's update counts as an update to it; the
   top-level session's own displayed age still reads 88 minutes, not 3.
+
+- **R3.4** — `W` is the sole screen-presence authority, and no attention
+  state overrides it. A session's attention — `Running`, `NeedsYou` of any
+  kind, or `Idle` — is a badge the adapter proposes, never a claim on
+  screen presence: a session renders as a tile only while a snapshot update
+  for it (or, R3.3, for one of its subagents) is younger than `W`,
+  regardless of what its latest badge says. Nothing an adapter reports
+  exempts a session from `W`.
+
+  While a turn or tool remains open, agentgrid publishes a complete synthetic
+  snapshot every 30 seconds, at most once per eligible session per interval.
+  The event that first makes the session eligible publishes normally; the
+  first synthetic update is due 30 seconds after that actual publication.
+  Delayed scheduling produces no catch-up burst. These updates are a bounded,
+  state-derived lease, not a claim that the harness emitted new activity or
+  proof that execution continues. They refresh the snapshot timestamp that
+  `W` evaluates; they do not bypass `W`.
+
+  A question or permission wait correlated to an open human-blocking tool is
+  still an open tool and receives these updates while showing `NeedsYou`.
+  An uncorrelated notification or permission wait creates no synthetic-update
+  eligibility by itself and therefore ages through `W` when no turn/tool is
+  open. A separate open turn/tool still causes the complete session snapshot,
+  including that wait, to be republished. When the final open turn/tool receives its own
+  terminal, synthetic updates stop. If a terminal is never delivered, the
+  session may remain fresh indefinitely; user dismissal remains available and
+  is not undone by synthetic updates (`interactions.md` R7.2).
+
+  Scenario: Given a session has one open tool, when 30 seconds pass after its
+  last publication, then agentgrid publishes at most one complete synthetic
+  snapshot and `W` is measured from that publication; given the tool then
+  receives its matching terminal and no turn remains open, when another 30
+  seconds pass, then no synthetic snapshot is published and the session
+  eventually demotes under `W` like any other quiet session.
 
 ## Real usage scale
 
