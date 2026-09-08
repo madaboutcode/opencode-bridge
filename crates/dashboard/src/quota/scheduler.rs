@@ -69,8 +69,14 @@ pub const BACKOFF_CEILING: ChronoDuration = ChronoDuration::minutes(8);
 /// `cannot_go_stale_before_fourth_consecutive_failure` test).
 pub const STALE_THRESHOLD: ChronoDuration = ChronoDuration::minutes(10);
 /// A credential expiring within this margin of `now` is treated the same
-/// as already expired — see [`AccountFetchState::apply_active_tick_discovery`].
-pub const EXPIRY_MARGIN: ChronoDuration = ChronoDuration::minutes(5);
+/// as already expired: the account is paused and **no further request is
+/// made with that token** until the credential is replaced (the `claude`
+/// CLI refreshes it; the per-tick recheck resumes once a different token is
+/// read). Widened 5m -> 15m on Ajeesh's instruction — stop using a token
+/// well before it lapses rather than riding it to the last few minutes.
+/// Applies at construction and on every active tick — see
+/// [`AccountFetchState::apply_active_tick_discovery`].
+pub const EXPIRY_MARGIN: ChronoDuration = ChronoDuration::minutes(15);
 /// Recheck cadence for `EntitlementMissing`'s real `fetch()` retry —
 /// deliberately far slower than `POLL_INTERVAL`, since these calls are
 /// expected to keep failing until Ajeesh acts outside the tool.
