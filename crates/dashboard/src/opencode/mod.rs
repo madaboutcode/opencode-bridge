@@ -11,36 +11,46 @@
 //! `GET /api/event` SSE for latency, and a fixed 60-second reconcile sweep
 //! as the correctness source, run independently of SSE health. The SSE
 //! task's only job is to notice a state-changing event sooner than the
-//! next sweep would and trigger an immediate single-session refresh
-//! (`refresh_session`) — it never maintains its own mirror of a session's
-//! wire metadata; every snapshot this adapter emits is built from a fresh
-//! `GET /session/{id}` (or the bulk list), never from SSE fields alone.
-//! That keeps "how do we turn a `SessionInfo` + our own tracked state into
-//! a `SessionSnapshot`" in exactly one place — `reconcile::build_snapshot`
-//! — used by both the sweep and the SSE fast path.
+//! next sweep would and trigger an immediate single-session REST detail
+//! refresh — it never maintains its own mirror of a session's wire
+//! metadata; every canonical observation this adapter maps comes from a
+//! fresh `GET /session/{id}` (or the sweep's bulk list), never from SSE
+//! fields alone.
+//!
+//! T08 wires this runtime onto the sealed T06 [`mapper::OpenCodeIngressMapper`]
+//! and the shared `session_state` registry/publication seam
+//! (`tasks/2026-09-08-session-state-machine.design.md`): one mutex-serialized
+//! [`Runtime`] holds the mapper, the [`crate::session_state::SessionRegistry`],
+//! the [`crate::session_state::PublicationShell`], and the project-identity
+//! cache; the sweep, SSE, and heartbeat tasks below are the only three
+//! callers, and every one of their commits goes through that one mutex so
+//! sweep, SSE, detail-refresh, and heartbeat output can never interleave
+//! mid-commit (T08 acceptance §2).
 
-mod action_line;
 mod mapper;
-mod reconcile;
-mod session_state;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, watch};
 use tokio::task::JoinHandle;
 
 use opencode_client::sse::{Event, EventStream};
-use opencode_client::Client;
+use opencode_client::{Client, SessionInfo};
 
 use crate::adapter::{HarnessAdapter, SessionEvent};
-use crate::project_identity::ProjectIdentityCache;
-use crate::snapshot::{HarnessKind, SessionId, Timestamp};
+use crate::project_identity::{DirResolver, GitDirResolver, ProjectIdentityCache};
+use crate::session_state::{
+    Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
+    HEARTBEAT_INTERVAL,
+};
+use crate::snapshot::{HarnessKind, ProjectId, SessionId, Timestamp};
 
-use reconcile::{is_running, sweep, upsert_snapshot};
-use session_state::TrackedSession;
+use mapper::{
+    HandoffError, MapperOutput, MessageFetch, OpenCodeIngressMapper, RestFailure, RestObservation,
+};
 
 /// This adapter's harness tag (`client.md` R1.5/R1.8).
 pub(crate) const KIND: HarnessKind = HarnessKind("opencode");
@@ -57,10 +67,74 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
 /// this adapter must not depend on that crate.
 const SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Default)]
-struct AdapterState {
-    sessions: HashMap<SessionId, TrackedSession>,
-    project_cache: ProjectIdentityCache,
+/// The generic `PublicationShell` sink this adapter never actually drives —
+/// see `claude/mod.rs`'s identical `NullSink` doc comment. Every publish this
+/// runtime performs goes through `OpenCodeIngressMapper::publish_output`'s
+/// identified `enqueue` closure, which writes straight to the real
+/// `UnboundedSender<SessionEvent>`.
+#[derive(Debug, Default)]
+struct NullSink;
+
+impl PublicationSink for NullSink {
+    fn enqueue(&mut self, _output: PublicationOutput) -> Result<(), SinkClosed> {
+        Ok(())
+    }
+}
+
+/// The one serialized runtime state T08 acceptance §2 requires: one mapper,
+/// one registry, one publication shell, one project-identity cache. Every
+/// sweep/SSE/detail/heartbeat commit locks this once for its whole
+/// map-then-publish step — no `.await` happens while holding the lock, so no
+/// two commits ever interleave.
+struct Runtime {
+    mapper: OpenCodeIngressMapper,
+    registry: SessionRegistry,
+    shell: PublicationShell<NullSink>,
+    project_cache: ProjectIdentityCache<GitDirResolver>,
+    /// Set once a sink enqueue fails. A typed stop condition (T08 acceptance
+    /// §4): every task checks this before doing further work, so no later
+    /// input or concurrent task can overtake the pending output that closed
+    /// the sink, and no false `Gone` cleanup is ever attempted afterward.
+    stopped: bool,
+}
+
+impl Runtime {
+    fn new() -> Self {
+        Self {
+            mapper: OpenCodeIngressMapper::new(),
+            registry: SessionRegistry::new(),
+            shell: PublicationShell::new(NullSink),
+            project_cache: ProjectIdentityCache::new(GitDirResolver),
+            stopped: false,
+        }
+    }
+}
+
+/// Shared handle the sweep/SSE/heartbeat tasks all hold. `stop` is a `watch`
+/// (not a `Notify`) deliberately: a `watch` value is always observable
+/// regardless of timing, so a task that only checks it occasionally (e.g.
+/// between SSE frames, or once per sweep) can never miss the transition —
+/// unlike `Notify`, whose wakeup is lost if nothing is waiting the instant
+/// it fires.
+struct Shared {
+    runtime: Mutex<Runtime>,
+    stop: watch::Sender<bool>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        let (stop, _rx) = watch::channel(false);
+        Self {
+            runtime: Mutex::new(Runtime::new()),
+            stop,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Runtime> {
+        self.runtime
+            .lock()
+            .expect("opencode adapter runtime mutex poisoned")
+    }
 }
 
 pub struct OpencodeAdapter {
@@ -80,45 +154,57 @@ impl HarnessAdapter for OpencodeAdapter {
         KIND
     }
 
-    /// Starts the reconcile sweep and the SSE listener as two independent
-    /// tasks under one supervisor task, and returns the supervisor's
-    /// handle. Neither task depends on the other's health — an SSE
-    /// disconnect never stops the sweep, and a sweep failure (e.g. a
-    /// transient 500) never stops SSE from continuing to feed fast-path
-    /// refreshes (R4's scenario).
+    /// Starts the reconcile sweep, the SSE listener, and the heartbeat lane
+    /// as three independent tasks sharing one [`Shared`] runtime, and returns
+    /// the supervisor's handle. None of the three depends on another's
+    /// health for liveness — an SSE disconnect never stops the sweep or the
+    /// heartbeat, and vice versa — but all three stop, cooperatively, the
+    /// moment any one of them observes the sink close (`Shared::stop`).
     ///
-    /// Known scope limit, not required by any T09 acceptance criterion:
+    /// Known scope limit, not required by any T08/T09 acceptance criterion:
     /// `GET /api/session` pagination (R4 says "paginated") isn't looped —
-    /// `opencode_client::Client::list_sessions` requests one page, now
-    /// raised to `limit=500` (was the server's silent default of 50,
-    /// which caused a real reported bug: a project's own sessions falling
-    /// entirely off the list whenever 50+ sessions elsewhere were touched
-    /// more recently — see that method's doc comment). 500 comfortably
-    /// covers real observed workspace scale; true cursor pagination past
-    /// that is the next step if ever needed, not implemented here.
+    /// `opencode_client::Client::list_sessions` requests one page at
+    /// `limit=500` (the server's silent default of 50 caused a real reported
+    /// bug: a project's own sessions falling entirely off the list whenever
+    /// 50+ sessions elsewhere were touched more recently — see that method's
+    /// doc comment). 500 comfortably covers real observed workspace scale;
+    /// true cursor pagination past that is the next step if ever needed.
     fn run(self: Box<Self>, sink: UnboundedSender<SessionEvent>) -> JoinHandle<()> {
         let client = self.client;
         tokio::spawn(async move {
-            let state = Arc::new(Mutex::new(AdapterState::default()));
+            let shared = Arc::new(Shared::new());
 
             let sweep_handle = tokio::spawn(run_reconcile_sweep(
                 client.clone(),
-                state.clone(),
+                shared.clone(),
                 sink.clone(),
             ));
-            let sse_handle = tokio::spawn(run_sse_loop(client, state, sink));
+            let sse_handle = tokio::spawn(run_sse_loop(client, shared.clone(), sink.clone()));
+            let heartbeat_handle = tokio::spawn(run_heartbeat_loop(shared, sink));
 
-            let _ = tokio::join!(sweep_handle, sse_handle);
+            let _ = tokio::join!(sweep_handle, sse_handle, heartbeat_handle);
         })
     }
 }
 
+/// One full reconcile sweep (R4): lists every current session, admits/binds
+/// any native route this runtime hasn't seen yet (T08's sweep pre-decision:
+/// admission happens *before* the sweep's fence token is minted, so a
+/// freshly bound route is stamped by [`mapper::OpenCodeIngressMapper::begin_sweep`]'s
+/// own watermark pass exactly like every already-known route, and its first
+/// observation publishes in this same pass rather than waiting a full
+/// interval), then maps and publishes the sweep's typed observation.
 async fn run_reconcile_sweep(
     client: Arc<Client>,
-    state: Arc<Mutex<AdapterState>>,
+    shared: Arc<Shared>,
     sink: UnboundedSender<SessionEvent>,
 ) {
+    let mut stop_rx = shared.stop.subscribe();
     loop {
+        if *stop_rx.borrow() {
+            return;
+        }
+
         match client.list_sessions().await {
             Ok(sessions) => {
                 // Only fetch message history for sessions whose turn has
@@ -130,59 +216,103 @@ async fn run_reconcile_sweep(
                 let mut messages = HashMap::new();
                 for info in &sessions {
                     if !is_running(info) {
-                        if let Ok(msgs) = client.list_messages(&info.id).await {
-                            messages.insert(info.id.clone(), msgs);
-                        }
+                        let fetch = match client.list_messages(&info.id).await {
+                            Ok(msgs) => MessageFetch::Succeeded(msgs),
+                            Err(_) => MessageFetch::Failed(RestFailure::Transport),
+                        };
+                        messages.insert(info.id.clone(), fetch);
                     }
                 }
 
-                let events = {
-                    let mut guard = state.lock().expect("adapter state mutex poisoned");
-                    let AdapterState {
-                        sessions: tracked,
-                        project_cache,
-                    } = &mut *guard;
-                    sweep(tracked, project_cache, &sessions, &messages)
+                let mut runtime = shared.lock();
+                if runtime.stopped {
+                    return;
+                }
+                for info in &sessions {
+                    if runtime.mapper.key_for_native(&info.id).is_none() {
+                        admit_route(&mut runtime, &info.id, info, false);
+                    }
+                }
+                let token = runtime.mapper.begin_sweep();
+                let observation = RestObservation::Sweep {
+                    token,
+                    sessions: Ok(sessions.clone()),
+                    messages,
+                    observed_at: Timestamp::now(),
+                    limit: 500,
+                    cursor: None,
                 };
-                for event in events {
-                    let _ = sink.send(event);
+                let output = runtime.mapper.map_rest_observation(observation);
+                if commit_and_signal(&shared, &mut runtime, &output, &sink) {
+                    return;
+                }
+                for re_admission in &output.re_admissions {
+                    if let Some(info) = sessions.iter().find(|i| i.id == re_admission.native_id) {
+                        admit_route(&mut runtime, &re_admission.native_id, info, true);
+                    }
                 }
             }
             Err(e) => {
                 eprintln!("[dashboard] opencode adapter: reconcile sweep failed: {e}");
+                let mut runtime = shared.lock();
+                if runtime.stopped {
+                    return;
+                }
+                let token = runtime.mapper.begin_sweep();
+                let observation = RestObservation::Sweep {
+                    token,
+                    sessions: Err(RestFailure::Transport),
+                    messages: HashMap::new(),
+                    observed_at: Timestamp::now(),
+                    limit: 500,
+                    cursor: None,
+                };
+                let output = runtime.mapper.map_rest_observation(observation);
+                if commit_and_signal(&shared, &mut runtime, &output, &sink) {
+                    return;
+                }
             }
         }
-        tokio::time::sleep(RECONCILE_INTERVAL).await;
+
+        tokio::select! {
+            _ = stop_rx.changed() => return,
+            _ = tokio::time::sleep(RECONCILE_INTERVAL) => {}
+        }
     }
 }
 
 async fn run_sse_loop(
     client: Arc<Client>,
-    state: Arc<Mutex<AdapterState>>,
+    shared: Arc<Shared>,
     sink: UnboundedSender<SessionEvent>,
 ) {
     let mut backoff = Duration::from_millis(500);
+    let mut stop_rx = shared.stop.subscribe();
     loop {
-        match client.events().await {
+        if *stop_rx.borrow() {
+            return;
+        }
+
+        let connected = tokio::select! {
+            _ = stop_rx.changed() => return,
+            result = client.events() => result,
+        };
+        match connected {
             Ok(resp) => {
                 backoff = Duration::from_millis(500);
                 let mut stream = EventStream::new(resp);
                 loop {
-                    match stream.next(SSE_IDLE_TIMEOUT).await {
+                    if *stop_rx.borrow() {
+                        return;
+                    }
+                    let frame = tokio::select! {
+                        _ = stop_rx.changed() => return,
+                        result = stream.next(SSE_IDLE_TIMEOUT) => result,
+                    };
+                    match frame {
                         Ok(Some(Ok(event))) => {
-                            let Some(session_id) = event.session_id.clone() else {
-                                continue;
-                            };
-                            let refresh = {
-                                let mut guard = state.lock().expect("adapter state mutex poisoned");
-                                let tracked = guard
-                                    .sessions
-                                    .entry(SessionId::new(KIND, session_id.clone()))
-                                    .or_default();
-                                handle_sse_event(&event, tracked)
-                            };
-                            if refresh {
-                                refresh_session(&client, &state, &session_id, &sink).await;
+                            if handle_sse_frame(&client, &shared, &event, &sink).await {
+                                return;
                             }
                         }
                         // A frame that isn't valid JSON, or the idle-read
@@ -198,93 +328,318 @@ async fn run_sse_loop(
                 eprintln!("[dashboard] opencode adapter: SSE connect failed: {e}");
             }
         }
-        tokio::time::sleep(backoff).await;
+
+        tokio::select! {
+            _ = stop_rx.changed() => return,
+            _ = tokio::time::sleep(backoff) => {}
+        }
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }
 
-/// Mutates `tracked` from one SSE frame and reports whether the change is
-/// worth an immediate single-session REST refresh (rather than waiting for
-/// the next sweep). Only opencode-specific bookkeeping happens here — no
-/// `SessionSnapshot` is built in this function.
-fn handle_sse_event(event: &Event, tracked: &mut TrackedSession) -> bool {
-    match event.kind.as_str() {
-        "session.tool.input.started" => {
-            let (Some(id), Some(name)) = (
-                pointer_str(&event.data, "/data/id"),
-                pointer_str(&event.data, "/data/name"),
-            ) else {
-                return false;
-            };
-            tracked.call_tracker.on_input_started(id, name);
-            false
+/// Maps and publishes one decoded SSE frame. The unknown-route pre-decision
+/// lives here: SSE carries no project/parent identity contract of its own,
+/// so a native session this runtime hasn't bound yet gets a current REST
+/// detail fetch — and, from that response, admission — *before* the frame
+/// itself is ever handed to the mapper. Returns `true` when the sink closed.
+async fn handle_sse_frame(
+    client: &Client,
+    shared: &Shared,
+    event: &Event,
+    sink: &UnboundedSender<SessionEvent>,
+) -> bool {
+    let Some(native_id) = event.session_id.clone() else {
+        return false;
+    };
+
+    let known = {
+        let runtime = shared.lock();
+        if runtime.stopped {
+            return true;
         }
-        "session.tool.called" => {
-            let Some(id) = pointer_str(&event.data, "/data/id") else {
-                return false;
-            };
-            let input = event
-                .data
-                .pointer("/data/input")
-                .cloned()
-                .unwrap_or(Value::Null);
-            let Some((name, line)) = tracked.call_tracker.on_tool_called(id, &input) else {
-                return false;
-            };
-            let path = input.get("path").and_then(Value::as_str);
-            tracked.record_action(&name, path, line, Timestamp::now());
-            true
+        runtime.mapper.key_for_native(&native_id).is_some()
+    };
+    if !known && fetch_and_commit_detail(client, shared, &native_id, sink, true).await {
+        return true;
+    }
+
+    let (detail_refreshes, stop) = {
+        let mut runtime = shared.lock();
+        if runtime.stopped {
+            return true;
         }
-        "session.execution.started" => {
-            tracked.start_turn(Timestamp::now());
-            true
+        let output = runtime.mapper.map_sse_fragment(event, Timestamp::now());
+        let stop = commit_and_signal(shared, &mut runtime, &output, sink);
+        (output.detail_refreshes, stop)
+    };
+    if stop {
+        return true;
+    }
+
+    for refresh in &detail_refreshes {
+        if fetch_and_commit_detail(client, shared, &refresh.native_id, sink, false).await {
+            return true;
         }
-        "session.execution.succeeded"
-        | "session.execution.failed"
-        | "session.execution.interrupted" => true,
-        _ => false,
+    }
+    false
+}
+
+/// Performs one fenced detail refresh: fetches current `SessionInfo` (and,
+/// for a non-running session, its messages) over REST, then — inside one
+/// lock hold — optionally admits a still-unknown route, begins the detail
+/// token, maps the response, publishes it, and completes any resulting
+/// fresh-key re-admission. `admit_if_unknown` is `true` only for the
+/// unknown-SSE-route path above; a gap/quarantine-triggered refresh
+/// (`admit_if_unknown: false`) always targets an already-bound route.
+/// Returns `true` when the sink closed.
+async fn fetch_and_commit_detail(
+    client: &Client,
+    shared: &Shared,
+    native_id: &str,
+    sink: &UnboundedSender<SessionEvent>,
+    admit_if_unknown: bool,
+) -> bool {
+    let info: Result<SessionInfo, RestFailure> = client
+        .get_session(native_id)
+        .await
+        .map_err(|_| RestFailure::Transport);
+    let messages = match &info {
+        Ok(info) if !is_running(info) => match client.list_messages(native_id).await {
+            Ok(msgs) => MessageFetch::Succeeded(msgs),
+            Err(_) => MessageFetch::Failed(RestFailure::Transport),
+        },
+        _ => MessageFetch::NotRequested,
+    };
+
+    let mut runtime = shared.lock();
+    if runtime.stopped {
+        return true;
+    }
+
+    if admit_if_unknown {
+        match &info {
+            Ok(fresh) if runtime.mapper.key_for_native(native_id).is_none() => {
+                admit_route(&mut runtime, native_id, fresh, false);
+            }
+            // A transient failure fetching a never-seen route leaves it
+            // unbound; the frame that triggered this fetch is simply
+            // dropped — the sweep (or a later SSE frame) self-heals.
+            Err(_) => return false,
+            _ => {}
+        }
+    }
+
+    let Some(refresh) = runtime.mapper.begin_detail_refresh(native_id) else {
+        // Still unbound: either the fetch above failed on a route this
+        // caller wasn't asked to admit, or admission itself failed
+        // (registry at capacity). Nothing further to do.
+        return false;
+    };
+    let observation = RestObservation::Detail {
+        native_id: native_id.to_string(),
+        token: refresh.token,
+        info: info.clone(),
+        messages,
+        observed_at: Timestamp::now(),
+    };
+    let output = runtime.mapper.map_rest_observation(observation);
+    if commit_and_signal(shared, &mut runtime, &output, sink) {
+        return true;
+    }
+    if let Ok(fresh) = &info {
+        for re_admission in &output.re_admissions {
+            if re_admission.native_id == native_id {
+                admit_route(&mut runtime, native_id, fresh, true);
+            }
+        }
+    }
+    false
+}
+
+async fn run_heartbeat_loop(shared: Arc<Shared>, sink: UnboundedSender<SessionEvent>) {
+    let mut stop_rx = shared.stop.subscribe();
+    let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The first tick fires immediately; nothing is eligible yet, so it's a
+    // harmless no-op — skip it anyway for clarity.
+    interval.tick().await;
+
+    loop {
+        tokio::select! {
+            _ = stop_rx.changed() => return,
+            _ = interval.tick() => {}
+        }
+
+        let mut runtime = shared.lock();
+        if runtime.stopped {
+            return;
+        }
+        let Runtime {
+            mapper,
+            registry,
+            shell,
+            ..
+        } = &mut *runtime;
+        let mut enqueue = |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
+        match mapper.heartbeat_tick(
+            registry,
+            shell,
+            Instant::now(),
+            Timestamp::now(),
+            &mut enqueue,
+        ) {
+            Ok(_) => {}
+            Err(HandoffError::Sink(SinkClosed)) => {
+                log_category("stopped (sink closed)");
+                runtime.stopped = true;
+                shared.stop.send_replace(true);
+                return;
+            }
+            Err(HandoffError::Identity(_)) => {
+                log_category("dropped (unresolved identity)");
+            }
+        }
     }
 }
 
-fn pointer_str<'a>(data: &'a Value, pointer: &str) -> Option<&'a str> {
-    data.pointer(pointer).and_then(Value::as_str)
+/// Publishes `output`'s canonical events and absence tombstones through the
+/// one serialized `publish_output` handoff. Every caller handles
+/// `output.detail_refreshes`/`re_admissions` itself, using the `SessionInfo`
+/// it already has in scope, immediately after this returns `false`. Returns
+/// `true` (and sets `runtime.stopped` plus signals `shared.stop`) when the
+/// sink closed — the typed stop condition every task above checks before
+/// doing further work.
+fn commit_and_signal(
+    shared: &Shared,
+    runtime: &mut Runtime,
+    output: &MapperOutput,
+    sink: &UnboundedSender<SessionEvent>,
+) -> bool {
+    if runtime.stopped {
+        return true;
+    }
+    let normalized = MapperOutput {
+        events: output.events.clone(),
+        tombstones: output.tombstones.clone(),
+        ..MapperOutput::default()
+    };
+    let Runtime {
+        mapper,
+        registry,
+        shell,
+        ..
+    } = &mut *runtime;
+    let mut enqueue = |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
+    match mapper.publish_output(
+        registry,
+        shell,
+        normalized,
+        Instant::now(),
+        Timestamp::now(),
+        &mut enqueue,
+    ) {
+        Ok(_) => false,
+        Err(HandoffError::Sink(SinkClosed)) => {
+            log_category("stopped (sink closed)");
+            runtime.stopped = true;
+            shared.stop.send_replace(true);
+            true
+        }
+        Err(HandoffError::Identity(_)) => {
+            log_category("dropped (unresolved identity)");
+            false
+        }
+    }
 }
 
-/// Refreshes exactly one session: re-fetches its `SessionInfo` (and, if its
-/// turn has ended, its messages) via REST and emits a fresh snapshot built
-/// from that plus the SSE-updated tracked state. Deliberately calls
-/// `upsert_snapshot`, not `sweep` — a single-session refresh must not treat
-/// every other tracked session as gone (`reconcile.rs`'s
-/// `upsert_snapshot_never_tombstones_other_sessions` test covers exactly
-/// this).
-async fn refresh_session(
-    client: &Client,
-    state: &Mutex<AdapterState>,
-    native_id: &str,
-    sink: &UnboundedSender<SessionEvent>,
-) {
-    let info = match client.get_session(native_id).await {
-        Ok(info) => info,
-        // Transient failure (e.g. the session vanished between the SSE
-        // event and this fetch): not fatal — the next reconcile sweep
-        // either re-confirms it or emits its "gone" tombstone.
-        Err(_e) => return,
+/// Binds a fresh `SessionKey` for `native_id`, admitting it into the shared
+/// registry and either (`re_admit: false`) binding a brand-new fence route or
+/// (`re_admit: true`) completing a REST-proven re-admission over an
+/// already-quarantined route (T08 acceptance §2's "quarantined routes
+/// re-admit only with a fresh key after current proof"). A no-op (registry
+/// capacity, or a proof that went stale between this call and the mapper
+/// output that requested it — see the module's known-limitation note below)
+/// leaves an admitted-but-unbound registry machine in place; §5.5's accepted
+/// no-eviction posture means that machine simply sits idle rather than being
+/// reclaimed, the same bounded cost every other admission-exhaustion path in
+/// this design already accepts.
+fn admit_route(runtime: &mut Runtime, native_id: &str, info: &SessionInfo, re_admit: bool) -> bool {
+    let created_at = Timestamp::from_epoch_millis(info.time.created);
+    let key = runtime.registry.allocate_key();
+    let descriptor = Descriptor {
+        wire_title: info.title.clone(),
     };
-    let messages = if is_running(&info) {
-        None
+    if runtime
+        .registry
+        .admit_with_key(key, descriptor, created_at)
+        .is_err()
+    {
+        return false;
+    }
+    let bound = if re_admit {
+        runtime.mapper.complete_re_admission(native_id, key)
     } else {
-        client.list_messages(native_id).await.ok()
+        runtime.mapper.bind_session(native_id, key)
     };
+    if !bound {
+        return false;
+    }
+    let session_id = SessionId::new(KIND, native_id.to_string());
+    let parent_id = info
+        .parent_id
+        .clone()
+        .map(|parent| SessionId::new(KIND, parent));
+    let project_id = resolve_project_id(&mut runtime.project_cache, &session_id, info);
+    runtime
+        .mapper
+        .bind_identity(key, session_id, parent_id, project_id)
+}
 
-    let snapshot = {
-        let mut guard = state.lock().expect("adapter state mutex poisoned");
-        let AdapterState {
-            sessions: tracked,
-            project_cache,
-        } = &mut *guard;
-        upsert_snapshot(tracked, project_cache, &info, messages.as_deref())
-    };
-    let _ = sink.send(SessionEvent::Snapshot(Box::new(snapshot)));
+/// Resolves a session's project identity through the shared per-session
+/// cache. On failure, degrades to the documented uncanonicalized identity so
+/// one bad directory never stops the adapter.
+fn resolve_project_id<R: DirResolver>(
+    project_cache: &mut ProjectIdentityCache<R>,
+    session_id: &SessionId,
+    info: &SessionInfo,
+) -> ProjectId {
+    let dir = info
+        .location
+        .as_ref()
+        .map(|l| l.directory.as_str())
+        .unwrap_or("");
+    match project_cache.resolve(session_id, Path::new(dir)) {
+        Ok(id) => id,
+        Err(_e) => {
+            // FALLBACK-OK: resolution requires the directory to exist
+            // (`std::fs::canonicalize` errors otherwise) and spawns `git`,
+            // either of which can fail for a session whose directory
+            // vanished or is momentarily unreadable. Crashing the whole
+            // adapter — and every other tracked session with it — over one
+            // session's bad directory would violate the release bar's
+            // "other sessions must render correctly" concern far worse than
+            // showing this one session under a degraded, uncanonical
+            // project identity until its directory (or the resolver) is
+            // healthy again.
+            ProjectId::from_uncanonicalized(Path::new(dir))
+        }
+    }
+}
+
+/// SPEC.md §5's established running rule (`crates/opencode-bridge/src/
+/// tools.rs`, "running = outcome absent OR time.idle older than
+/// time.updated").
+fn is_running(info: &SessionInfo) -> bool {
+    info.outcome.is_none()
+        || info
+            .time
+            .idle
+            .map(|idle| idle < info.time.updated)
+            .unwrap_or(true)
+}
+
+fn log_category(message: &str) {
+    eprintln!("[dashboard] opencode adapter: {message}");
 }
 
 #[cfg(test)]

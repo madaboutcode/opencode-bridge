@@ -8,17 +8,20 @@
 //!
 //! - [`hook`] (T02, consumed unchanged) — parsing and best-effort delivery.
 //! - [`wire`] — decoding one bounded newline-delimited envelope, strictly.
-//! - [`state`] — pure in-memory transitions and snapshot construction.
+//! - [`mapper`] (T05) — the sealed Claude-to-canonical ingress mapper.
 //! - [`command`] (T04) — the `agentgrid claude-hook` helper command.
 //! - [`listener`] (T04) — the user-scoped Unix listener for startup.
-//! - this module — the `HarnessAdapter` channel loop wiring them together.
+//! - this module (T08) — the `HarnessAdapter` channel loop: owns runtime
+//!   admission/identity binding and drives every envelope and heartbeat
+//!   through [`mapper::ClaudeIngressMapper::map_and_publish`]/
+//!   [`mapper::ClaudeIngressMapper::heartbeat_tick`] onto the shared
+//!   `session_state` reducer/registry/publication seam
+//!   (`tasks/2026-09-08-session-state-machine.design.md`).
 //!
 //! T04 provides the listener, process dispatch, and dashboard startup wiring;
-//! this module never opens a socket. T05 owns authenticated completeness and
-//! the final stale-session policy; this adapter records receipt timestamps and
-//! removes nothing on its own.
+//! this module never opens a socket.
 //!
-//! CONTRACT: ClaudeAdapter (T03; `docs/specs/dashboard/claude.md` R13-R17;
+//! CONTRACT: ClaudeAdapter (T03/T08; `docs/specs/dashboard/claude.md` R13-R17;
 //! `crates/dashboard/src/claude/DESIGN.md`)
 //!
 //! GUARANTEES:
@@ -28,7 +31,18 @@
 //!   - Processes envelopes serially in channel order; a bad decoded record
 //!     (a non-version-1 protocol) is a category-only drop that does not stop
 //!     the task or emit partial state.
-//!   - Stops cleanly when the input channel closes.
+//!   - Every validated envelope's native top-level/child route is admitted and
+//!     bound to a fresh, caller-owned [`SessionKey`] before mapping, and is
+//!     processed through exactly one [`mapper::ClaudeIngressMapper::map_and_publish`]
+//!     call; the shared reducer is the sole semantic owner (design §1). This
+//!     adapter never constructs a `SessionSnapshot`/`SessionEvent` directly and
+//!     never calls a private per-adapter reducer.
+//!   - Runs a 30-second heartbeat lane against the same task-local mapper/
+//!     registry/publication state (`session_state::HEARTBEAT_INTERVAL`).
+//!   - Stops cleanly when the input channel closes, and stops the whole task
+//!     (processing no further input or heartbeat) the moment the sink closes —
+//!     a `SinkClosed` handoff error is a typed stop condition, never a
+//!     panic and never a reason to fabricate a `Gone`.
 //!
 //! EXPECTS:
 //!   - T04 to decode socket lines with [`decode_envelope`] and to own socket
@@ -38,28 +52,39 @@
 //!   - An unknown-protocol envelope is dropped with a category-only log line
 //!     (never the envelope's values); the sink is best-effort — a closed
 //!     consumer ends sends, not the task.
+//!   - A route admitted at [`crate::session_state::MAX_SESSION_MACHINES`]
+//!     capacity, or a mapper/identity refusal, is a category-only drop of that
+//!     one envelope; other sessions are unaffected.
 //!
 //! DOES NOT:
 //!   - Own the listener, configuration, persistence, session control, or
 //!     authenticated completeness claims, and never reads transcripts or
 //!     touches Claude configuration.
+//!   - Widen or bypass the sealed T05 mapper/T04 registry/publication APIs —
+//!     this module calls only their public handoffs.
 
 mod action_line;
 pub mod command;
 pub mod hook;
 pub mod listener;
 mod mapper;
-mod state;
 pub mod wire;
+
+use std::path::Path;
+use std::time::Instant;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
 use crate::adapter::{HarnessAdapter, SessionEvent};
-use crate::project_identity::GitDirResolver;
-use crate::snapshot::HarnessKind;
+use crate::project_identity::{DirResolver, GitDirResolver, ProjectIdentityCache};
+use crate::session_state::{
+    Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
+    HEARTBEAT_INTERVAL,
+};
+use crate::snapshot::{HarnessKind, ProjectId, SessionId, Timestamp};
 
-use state::ClaudeState;
+use mapper::{ClaudeIngressMapper, HandoffError};
 
 /// This adapter's harness tag (`client.md` R1.5/R1.8) — every Claude
 /// `SessionId` this module emits is keyed under it.
@@ -82,6 +107,21 @@ pub use wire::{decode_envelope, DecodeError};
 pub use command::ClaudeHookCommand;
 pub use listener::{ClaudeListener, ListenerError};
 
+/// The generic `PublicationShell` sink this adapter never actually drives:
+/// every publish this runtime performs goes through
+/// [`mapper::ClaudeIngressMapper::map_and_publish`]/`heartbeat_tick`'s
+/// identified `enqueue` closure, which writes straight to the real
+/// `UnboundedSender<SessionEvent>` — `PublicationShell`'s own `S` sink exists
+/// only to satisfy its generic bound and is never called on this path.
+#[derive(Debug, Default)]
+struct NullSink;
+
+impl PublicationSink for NullSink {
+    fn enqueue(&mut self, _output: PublicationOutput) -> Result<(), SinkClosed> {
+        Ok(())
+    }
+}
+
 /// The Claude adapter. Runs one receive loop over its typed envelope channel
 /// and pushes whole-session snapshots / tombstones onto the shared sink.
 pub struct ClaudeAdapter {
@@ -103,26 +143,177 @@ impl HarnessAdapter for ClaudeAdapter {
         KIND
     }
 
-    /// Starts the Claude adapter task: receives typed envelopes in channel
-    /// order and pushes each event they produce onto `sink`. Ends cleanly when
-    /// the input channel closes. A non-version-1 envelope (which cannot come
-    /// from `wire::decode_envelope`, but could in principle be constructed by
-    /// a future caller) is dropped category-only without touching state, so a
-    /// bad record can never panic the task or emit a partial snapshot.
+    /// Starts the Claude adapter task (see the module CONTRACT). Owns one
+    /// task-local [`SessionRegistry`], [`ClaudeIngressMapper`],
+    /// [`PublicationShell`], and [`ProjectIdentityCache`] for the task's
+    /// whole lifetime, admits/binds each envelope's native route before
+    /// mapping it, and runs a 30-second heartbeat lane against the same
+    /// state.
     fn run(self: Box<Self>, sink: UnboundedSender<SessionEvent>) -> JoinHandle<()> {
         tokio::spawn(async move {
             let mut input = self.input;
-            let mut state = ClaudeState::new(GitDirResolver);
-            while let Some(envelope) = input.recv().await {
-                if envelope.protocol_version != ENVELOPE_PROTOCOL_VERSION {
-                    log_category("dropped (unknown protocol version)");
-                    continue;
-                }
-                for event in state.process(&envelope) {
-                    let _ = sink.send(event);
+            let mut registry = SessionRegistry::new();
+            let mut mapper = ClaudeIngressMapper::new();
+            let mut project_cache = ProjectIdentityCache::new(GitDirResolver);
+            let mut shell = PublicationShell::new(NullSink);
+            let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // The first tick fires immediately; nothing is eligible yet, so
+            // it's a harmless no-op — skip it anyway for clarity.
+            heartbeat.tick().await;
+
+            loop {
+                tokio::select! {
+                    envelope = input.recv() => {
+                        let Some(envelope) = envelope else { break };
+                        if envelope.protocol_version != ENVELOPE_PROTOCOL_VERSION {
+                            log_category("dropped (unknown protocol version)");
+                            continue;
+                        }
+                        if !ensure_route(&mut mapper, &mut registry, &mut project_cache, &envelope) {
+                            log_category("dropped (admission failed)");
+                            continue;
+                        }
+                        let observed_at = Timestamp::from_epoch_millis(
+                            envelope.record.received_at.epoch_millis() as i64,
+                        );
+                        let mut enqueue =
+                            |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
+                        match mapper.map_and_publish(
+                            &mut registry,
+                            &mut shell,
+                            &envelope,
+                            Instant::now(),
+                            observed_at,
+                            &mut enqueue,
+                        ) {
+                            Ok(_) => {}
+                            Err(HandoffError::Sink(SinkClosed)) => {
+                                log_category("stopped (sink closed)");
+                                return;
+                            }
+                            Err(HandoffError::Mapping(_)) => {
+                                log_category("dropped (unbound route)");
+                            }
+                            Err(HandoffError::Identity(_)) => {
+                                log_category("dropped (unresolved identity)");
+                            }
+                        }
+                    }
+                    _ = heartbeat.tick() => {
+                        let mut enqueue =
+                            |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
+                        match mapper.heartbeat_tick(
+                            &registry,
+                            &mut shell,
+                            Instant::now(),
+                            Timestamp::now(),
+                            &mut enqueue,
+                        ) {
+                            Ok(_) => {}
+                            Err(HandoffError::Sink(SinkClosed)) => {
+                                log_category("stopped (sink closed)");
+                                return;
+                            }
+                            Err(HandoffError::Identity(_)) => {
+                                log_category("dropped (unresolved identity)");
+                            }
+                            Err(HandoffError::Mapping(_)) => unreachable!(
+                                "heartbeat_tick never maps a fresh envelope"
+                            ),
+                        }
+                    }
                 }
             }
         })
+    }
+}
+
+/// Ensures the native route this envelope's event targets — the top-level
+/// session, or its explicit child route when [`ClaudeEvent::agent_id`] is
+/// `Some` — has an admitted, bound [`crate::session_state::SessionKey`]
+/// before mapping. A route already bound (including one this call binds
+/// defensively, ahead of `SessionStart`/`SubagentStart`, mirroring the
+/// pre-T08 adapter's first-observation admission) is left untouched.
+/// Returns `false` only on registry admission failure (at capacity) or a
+/// caller-owned binding race that cannot happen in this task's single
+/// serialized loop.
+fn ensure_route(
+    mapper: &mut ClaudeIngressMapper,
+    registry: &mut SessionRegistry,
+    project_cache: &mut ProjectIdentityCache<GitDirResolver>,
+    envelope: &ClaudeIpcEnvelope,
+) -> bool {
+    let native_session_id = envelope.record.session_id.as_str();
+    let agent_id = envelope.record.event.agent_id();
+    if mapper.key_for_native(native_session_id, agent_id).is_some() {
+        return true;
+    }
+
+    let created_at =
+        Timestamp::from_epoch_millis(envelope.record.received_at.epoch_millis() as i64);
+    let key = registry.allocate_key();
+    if registry
+        .admit_with_key(key, Descriptor::default(), created_at)
+        .is_err()
+    {
+        return false;
+    }
+    if !mapper.bind_session(
+        native_session_id.to_owned(),
+        agent_id.map(str::to_owned),
+        key,
+    ) {
+        return false;
+    }
+
+    let session_id = match agent_id {
+        Some(agent) => SessionId::new(KIND, format!("{native_session_id}:{agent}")),
+        None => SessionId::new(KIND, native_session_id.to_owned()),
+    };
+    let parent_id = agent_id.map(|_| SessionId::new(KIND, native_session_id.to_owned()));
+    let project_id = match agent_id {
+        // A subagent shares its parent's already-resolved project identity
+        // when the parent's route is already bound; otherwise (event
+        // ordering is not guaranteed, R17) it resolves independently from
+        // this event's own `cwd` — mirrors the pre-T08 adapter's
+        // `ensure_tracked` sharing rule.
+        Some(_) => mapper
+            .key_for_native(native_session_id, None)
+            .and_then(|top_key| mapper.identity_for_key(top_key))
+            .map(|identity| identity.project_id.clone())
+            .unwrap_or_else(|| {
+                resolve_project_id(project_cache, &session_id, envelope.record.cwd.as_str())
+            }),
+        None => resolve_project_id(project_cache, &session_id, envelope.record.cwd.as_str()),
+    };
+    mapper.bind_identity(key, session_id, parent_id, project_id)
+}
+
+/// Resolves an envelope `cwd` to its canonical project identity through the
+/// shared per-session cache. On failure, degrades to the documented
+/// uncanonicalized identity so one bad directory never stops the adapter.
+fn resolve_project_id<R: DirResolver>(
+    project_cache: &mut ProjectIdentityCache<R>,
+    session_id: &SessionId,
+    cwd: &str,
+) -> ProjectId {
+    match project_cache.resolve(session_id, Path::new(cwd)) {
+        Ok(id) => id,
+        Err(_e) => {
+            // FALLBACK-OK: identical to the opencode adapter's documented
+            // degraded path (`opencode/mod.rs::resolve_project_id`) and the
+            // design's Failure Domains. Canonicalization requires the
+            // directory to exist and resolves via `git`; either can fail for
+            // a session whose directory vanished or is momentarily
+            // unreadable. Crashing the whole adapter — and every other
+            // tracked session with it — over one session's bad cwd would
+            // violate the release bar's "other sessions must render
+            // correctly" concern far worse than showing this one session
+            // under a degraded, uncanonicalized project identity until its
+            // directory is healthy again.
+            ProjectId::from_uncanonicalized(Path::new(cwd))
+        }
     }
 }
 
@@ -132,165 +323,5 @@ fn log_category(message: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::adapter::SessionEvent;
-    use crate::claude::hook::ReceivedAt;
-    use crate::project_identity::{DirResolver, GitDirResolver};
-    use crate::snapshot::{AttentionState, SessionId, Timestamp};
-    use std::path::Path;
-    use std::time::Duration;
-
-    const R1: u64 = 1_700_000_000_100;
-    const R2: u64 = 1_700_000_000_200;
-    const R3: u64 = 1_700_000_000_300;
-
-    fn start_envelope(session: &str, cwd: &str, received_at: u64) -> ClaudeIpcEnvelope {
-        ClaudeIpcEnvelope {
-            protocol_version: ENVELOPE_PROTOCOL_VERSION,
-            record: ClaudeHookRecord {
-                session_id: session.to_string(),
-                cwd: cwd.to_string(),
-                event: ClaudeEvent::SessionStart {
-                    source: Some(SessionStartSource::Startup),
-                    model: None,
-                },
-                received_at: ReceivedAt(received_at),
-            },
-        }
-    }
-
-    fn end_envelope(session: &str, cwd: &str, received_at: u64) -> ClaudeIpcEnvelope {
-        ClaudeIpcEnvelope {
-            protocol_version: ENVELOPE_PROTOCOL_VERSION,
-            record: ClaudeHookRecord {
-                session_id: session.to_string(),
-                cwd: cwd.to_string(),
-                event: ClaudeEvent::SessionEnd {
-                    reason: Some(SessionEndReason::Other),
-                },
-                received_at: ReceivedAt(received_at),
-            },
-        }
-    }
-
-    /// The real directory used as `cwd` in these tests is this repo's own
-    /// dashboard crate directory (exists, inside a git repo), so the real
-    /// GitDirResolver yields the canonical repo root.
-    fn repo_root() -> std::path::PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        GitDirResolver.resolve(dir).expect("resolve manifest dir")
-    }
-
-    #[test]
-    fn kind_is_claude() {
-        let (_tx, adapter) = ClaudeAdapter::channel();
-        assert_eq!(adapter.kind(), HarnessKind("claude"));
-    }
-
-    #[tokio::test]
-    async fn adapter_processes_envelopes_in_channel_order_and_emits_events() {
-        let (tx, adapter) = ClaudeAdapter::channel();
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-        let handle = Box::new(adapter).run(event_tx);
-
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        tx.send(start_envelope("sess-1", &dir.to_string_lossy(), R1))
-            .unwrap();
-        tx.send(start_envelope("sess-1", &dir.to_string_lossy(), R2))
-            .unwrap();
-        tx.send(end_envelope("sess-1", &dir.to_string_lossy(), R3))
-            .unwrap();
-        drop(tx);
-
-        let first = event_rx.recv().await.expect("first event");
-        let second = event_rx.recv().await.expect("second event");
-        let third = event_rx.recv().await.expect("third event");
-        assert_eq!(event_rx.recv().await, None, "adapter emits nothing else");
-        handle.await.expect("adapter task must end cleanly");
-
-        let SessionEvent::Snapshot(first_snapshot) = &first else {
-            panic!("expected snapshot, got {first:?}");
-        };
-        assert_eq!(first_snapshot.session_id.harness, KIND);
-        assert_eq!(first_snapshot.session_id.native_id, "sess-1");
-        assert_eq!(first_snapshot.project_id.as_path(), repo_root());
-        assert_eq!(
-            first_snapshot.attention,
-            AttentionState::Idle {
-                last_update: Timestamp::from_epoch_millis(R1 as i64),
-            }
-        );
-        assert_eq!(
-            first_snapshot.created_at,
-            Timestamp::from_epoch_millis(R1 as i64)
-        );
-        assert_eq!(
-            first_snapshot.last_updated,
-            Timestamp::from_epoch_millis(R1 as i64)
-        );
-
-        let SessionEvent::Snapshot(second_snapshot) = &second else {
-            panic!("expected snapshot, got {second:?}");
-        };
-        assert_eq!(
-            second_snapshot.created_at,
-            Timestamp::from_epoch_millis(R1 as i64),
-            "duplicate start preserves creation"
-        );
-        assert_eq!(
-            second_snapshot.last_updated,
-            Timestamp::from_epoch_millis(R2 as i64)
-        );
-        assert_eq!(
-            second_snapshot.attention,
-            AttentionState::Idle {
-                last_update: Timestamp::from_epoch_millis(R2 as i64),
-            }
-        );
-
-        assert_eq!(
-            third,
-            SessionEvent::Gone(SessionId::new(KIND, "sess-1")),
-            "terminal tombstone"
-        );
-    }
-
-    #[tokio::test]
-    async fn adapter_drops_unknown_protocol_records_and_keeps_running() {
-        let (tx, adapter) = ClaudeAdapter::channel();
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-        let handle = Box::new(adapter).run(event_tx);
-
-        // A bad record that cannot come from the decoder but could in
-        // principle be constructed by a caller: wrong protocol version.
-        let mut bad = start_envelope("sess-bad", "/does/not/matter", R1);
-        bad.protocol_version = 99;
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        tx.send(bad).unwrap();
-        // The adapter is still alive and processing valid input afterwards.
-        tx.send(end_envelope("sess-1", &dir.to_string_lossy(), R3))
-            .unwrap();
-        drop(tx);
-
-        let gone = event_rx
-            .recv()
-            .await
-            .expect("only the valid record produces an event");
-        assert_eq!(gone, SessionEvent::Gone(SessionId::new(KIND, "sess-1")));
-        assert_eq!(event_rx.recv().await, None, "bad record emitted no event");
-        handle.await.expect("adapter task must end cleanly");
-    }
-
-    #[tokio::test]
-    async fn adapter_stops_cleanly_when_the_input_channel_closes() {
-        let (tx, adapter) = ClaudeAdapter::channel();
-        let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-        let handle = Box::new(adapter).run(event_tx);
-        drop(tx);
-        tokio::time::timeout(Duration::from_secs(5), handle)
-            .await
-            .expect("adapter must stop within the timeout")
-            .expect("adapter task panicked");
-    }
-}
+#[path = "mod_tests.rs"]
+mod tests;
