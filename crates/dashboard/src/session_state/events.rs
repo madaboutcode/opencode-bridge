@@ -206,6 +206,10 @@ pub enum CanonicalEventKind {
         descriptor: Descriptor,
     },
     SessionObserved {
+        /// The source-authoritative activity time represented by this state
+        /// observation. This is distinct from `CanonicalEvent::observed_at`,
+        /// which records when the adapter received the response.
+        source_updated_at: Timestamp,
         descriptor: DescriptorObservation,
         turn: ObservedTurn,
         content: ContentObservation,
@@ -250,6 +254,20 @@ pub struct CanonicalEvent {
     pub observed_at: Timestamp,
     pub cause: EventCause,
     pub kind: CanonicalEventKind,
+}
+
+impl CanonicalEvent {
+    /// The timestamp the dashboard's active window may treat as fresh.
+    /// State observations preserve their source's activity time; accepted
+    /// lifecycle events are fresh when the adapter observed them.
+    pub fn freshness_at(&self) -> Timestamp {
+        match &self.kind {
+            CanonicalEventKind::SessionObserved {
+                source_updated_at, ..
+            } => *source_updated_at,
+            _ => self.observed_at,
+        }
+    }
 }
 
 #[cfg(test)]
