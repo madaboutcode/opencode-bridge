@@ -31,6 +31,21 @@ Not covered: geometry, tile sizing, and packing are `layout.md`'s domain
 but doesn't redefine them. The exact text produced for a session's current
 action is `client.md`'s domain (R6.5).
 
+## Header health group
+
+After the need-you and running counts, the header may show an atomic pair of
+health labels. Each state uses both a shape and text, so color is never the
+sole signal; if the available width is insufficient, the entire pair is
+omitted rather than splitting the group.
+
+| Service | State | Shape and text |
+|---|---|---|
+| opencode | live | `● opencode` |
+| opencode | degraded | `◐ opencode-degraded` |
+| opencode | off | `○ opencode-off` |
+| claude | listening | `● claude` |
+| claude | off | `○ claude-off` |
+
 ## Look and chrome
 
 - **R6** — Agentgrid is styled as a dark-themed TUI: the Tokyo Night

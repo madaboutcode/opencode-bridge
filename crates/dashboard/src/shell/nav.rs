@@ -99,6 +99,7 @@ mod tests {
                 &activity,
                 &[],
                 crate::mosaic::QuotaWindowMode::Session,
+                None,
             ));
         })
         .expect("draw");

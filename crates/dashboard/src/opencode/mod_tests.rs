@@ -9,6 +9,7 @@
 //! per-event/per-response logic did).
 
 use super::*;
+use crate::health::{derive_opencode, health_channel, OpencodeState, SWEEP_FRESH};
 use crate::project_identity::{DirResolver, GitDirResolver};
 use crate::snapshot::{AttentionState, SessionId};
 use opencode_client::{SessionLocation, SessionTime};
@@ -61,6 +62,20 @@ fn kind_is_opencode() {
     };
     let adapter = OpencodeAdapter::new(Client::new("opencode2".to_string(), creds));
     assert_eq!(adapter.kind(), KIND);
+}
+
+#[test]
+fn successful_sweep_while_reconnecting_derives_reconnecting() {
+    let (opencode, _, receiver) = health_channel();
+    let now = Instant::now();
+
+    opencode.note_sweep_ok(now - SWEEP_FRESH);
+    opencode.set_reconnecting(true);
+
+    assert_eq!(
+        derive_opencode(&receiver.borrow(), now),
+        OpencodeState::SseReconnecting
+    );
 }
 
 /// Proves acceptance §2: a route this runtime hasn't seen yet is admitted

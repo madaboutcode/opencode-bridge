@@ -48,6 +48,7 @@ use report::{AggregateReport, EmptyStateReport, HeaderCounts};
 use text::truncate_ellipsis;
 use view::{ProjectView, State};
 
+use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
 use crate::naming::NamingClaimMap;
 use crate::quota::model::AccountQuota;
 use crate::snapshot::{SessionId, SessionSnapshot, Timestamp};
@@ -143,6 +144,7 @@ pub fn draw(
     activity: &HashMap<SessionId, [ActivityCell; ACTIVITY_BUCKETS]>,
     quotas: &[AccountQuota],
     quota_mode: QuotaWindowMode,
+    health: Option<&HealthSnapshot>,
 ) -> DrawReport {
     let layout_cache = &mut caches.layout;
     f.render_widget(Block::new().style(Style::new().bg(palette::GUTTER)), area);
@@ -213,7 +215,7 @@ pub fn draw(
         if band_height > 0 {
             quota_band::draw(f, band_rect, quotas, now, quota_mode);
         }
-        draw_header(f, header_rect, &header);
+        draw_header(f, header_rect, &header, health);
         draw_footer(f, footer_rect, window_label, &header, hidden.len());
         return DrawReport {
             too_small: false,
@@ -249,7 +251,7 @@ pub fn draw(
     if band_height > 0 {
         quota_band::draw(f, band_rect, quotas, now, quota_mode);
     }
-    draw_header(f, header_rect, &header);
+    draw_header(f, header_rect, &header, health);
     draw_footer(f, footer_rect, window_label, &header, hidden.len());
 
     DrawReport {
@@ -299,7 +301,7 @@ fn hidden_projects(projects: &[ProjectView]) -> Vec<(String, usize)> {
 /// The running mark here is the static one, not the animated spinner — a
 /// count, not "this one thing is running right now"
 /// (`palette::running_glyph`'s doc comment).
-fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts) {
+fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts, health: Option<&HealthSnapshot>) {
     if rect.width == 0 {
         return;
     }
@@ -322,11 +324,35 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts) {
     let need_text = format!("\u{25cf} {need} need you");
     let run_text = format!("{} {} running", palette::running_static_glyph(), hc.run);
     let gap = "   ";
-    let right_len =
-        (need_text.chars().count() + gap.chars().count() + run_text.chars().count()) as u16;
-    if right_len < rect.width {
-        let x = rect.x + rect.width - right_len - 1;
-        let right_line = Line::from(vec![
+    let count_len = need_text.chars().count() + gap.len() + run_text.chars().count();
+    let health_parts = health.map(|snapshot| {
+        let opencode = match snapshot.opencode_state {
+            OpencodeState::SseLive => ("● opencode", palette::STATUS_RUNNING),
+            OpencodeState::SseReconnecting | OpencodeState::SweepOnly => {
+                ("◐ opencode-degraded", palette::STATUS_NEEDS_YOU)
+            }
+            OpencodeState::Unavailable => ("○ opencode-off", palette::TEXT_DIM),
+        };
+        let claude = match snapshot.claude_state {
+            ClaudeState::Listening => ("● claude", palette::STATUS_RUNNING),
+            ClaudeState::Unavailable => ("○ claude-off", palette::TEXT_DIM),
+        };
+        (opencode, claude)
+    });
+    let health_len = health_parts.map(|(opencode, claude)| {
+        opencode.0.chars().count() + gap.len() + claude.0.chars().count()
+    });
+    let show_health =
+        health_len.is_some_and(|len| count_len + gap.len() + len < rect.width as usize);
+    let right_len = count_len
+        + if show_health {
+            gap.len() + health_len.unwrap()
+        } else {
+            0
+        };
+    if right_len < rect.width as usize {
+        let x = rect.x + rect.width - right_len as u16 - 1;
+        let mut spans = vec![
             Span::styled(
                 need_text,
                 Style::new()
@@ -340,8 +366,24 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts) {
                     .fg(palette::STATUS_RUNNING)
                     .add_modifier(Modifier::BOLD),
             ),
-        ]);
-        f.buffer_mut().set_line(x, rect.y, &right_line, right_len);
+        ];
+        if show_health {
+            let (opencode, claude) = health_parts.expect("show_health implies health parts");
+            spans.extend([
+                Span::raw(gap),
+                Span::styled(
+                    opencode.0,
+                    Style::new().fg(opencode.1).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(gap),
+                Span::styled(
+                    claude.0,
+                    Style::new().fg(claude.1).add_modifier(Modifier::BOLD),
+                ),
+            ]);
+        }
+        f.buffer_mut()
+            .set_line(x, rect.y, &Line::from(spans), right_len as u16);
     }
 }
 

@@ -36,6 +36,21 @@ doesn't redefine them. Session-snapshot data (what fields exist, how
 "current action" text is produced) is `client.md`'s domain (R1.4,
 R6.4-R6.6).
 
+## Header health group
+
+The header's right side renders the complete health group after the existing
+need-you and running counts. The group is atomic: when the header cannot fit
+both health entries, it is omitted in full; the existing counts retain their
+current truncation behavior.
+
+| Service | State | Header label |
+|---|---|---|
+| opencode | SSE live | `● opencode` |
+| opencode | degraded (reconnecting or sweep-only) | `◐ opencode-degraded` |
+| opencode | unavailable | `○ opencode-off` |
+| claude | listening | `● claude` |
+| claude | unavailable | `○ claude-off` |
+
 ## Layout algorithm
 
 - **R5** — The screen's body area is packed by an area-proportional

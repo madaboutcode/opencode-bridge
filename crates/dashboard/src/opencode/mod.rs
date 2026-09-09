@@ -42,6 +42,7 @@ use opencode_client::sse::{Event, EventStream};
 use opencode_client::{Client, GetPermissionsError, PermissionRequest, SessionInfo};
 
 use crate::adapter::{HarnessAdapter, SessionEvent};
+use crate::health::{health_channel, OpencodeReporter};
 use crate::project_identity::{DirResolver, GitDirResolver, ProjectIdentityCache};
 use crate::session_state::{
     Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
@@ -141,12 +142,20 @@ impl Shared {
 
 pub struct OpencodeAdapter {
     client: Arc<Client>,
+    health: OpencodeReporter,
 }
 
 impl OpencodeAdapter {
     pub fn new(client: Client) -> Self {
+        let (health, _, _receiver) = health_channel();
+        Self::with_health_reporter(client, health)
+    }
+
+    /// Creates an adapter using the caller's shared opencode health reporter.
+    pub fn with_health_reporter(client: Client, health: OpencodeReporter) -> Self {
         Self {
             client: Arc::new(client),
+            health,
         }
     }
 }
@@ -173,6 +182,7 @@ impl HarnessAdapter for OpencodeAdapter {
     /// true cursor pagination past that is the next step if ever needed.
     fn run(self: Box<Self>, sink: UnboundedSender<SessionEvent>) -> JoinHandle<()> {
         let client = self.client;
+        let health = self.health;
         tokio::spawn(async move {
             let shared = Arc::new(Shared::new());
 
@@ -180,8 +190,14 @@ impl HarnessAdapter for OpencodeAdapter {
                 client.clone(),
                 shared.clone(),
                 sink.clone(),
+                health.clone(),
             ));
-            let sse_handle = tokio::spawn(run_sse_loop(client, shared.clone(), sink.clone()));
+            let sse_handle = tokio::spawn(run_sse_loop(
+                client,
+                shared.clone(),
+                sink.clone(),
+                health,
+            ));
             let heartbeat_handle = tokio::spawn(run_heartbeat_loop(shared, sink));
 
             let _ = tokio::join!(sweep_handle, sse_handle, heartbeat_handle);
@@ -200,6 +216,7 @@ async fn run_reconcile_sweep(
     client: Arc<Client>,
     shared: Arc<Shared>,
     sink: UnboundedSender<SessionEvent>,
+    health: OpencodeReporter,
 ) {
     let mut stop_rx = shared.stop.subscribe();
     loop {
@@ -209,6 +226,7 @@ async fn run_reconcile_sweep(
 
         match client.list_sessions().await {
             Ok(sessions) => {
+                health.note_sweep_ok(Instant::now());
                 // Only fetch message history for sessions whose turn has
                 // ended — a running session's card never shows final
                 // assistant text or the last user prompt (`layout.md`
@@ -338,6 +356,7 @@ async fn run_sse_loop(
     client: Arc<Client>,
     shared: Arc<Shared>,
     sink: UnboundedSender<SessionEvent>,
+    health: OpencodeReporter,
 ) {
     let mut backoff = Duration::from_millis(500);
     let mut stop_rx = shared.stop.subscribe();
@@ -353,6 +372,7 @@ async fn run_sse_loop(
         match connected {
             Ok(resp) => {
                 backoff = Duration::from_millis(500);
+                health.set_reconnecting(false);
                 let mut stream = EventStream::new(resp);
                 loop {
                     if *stop_rx.borrow() {
@@ -364,6 +384,7 @@ async fn run_sse_loop(
                     };
                     match frame {
                         Ok(Some(Ok(event))) => {
+                            health.note_frame(Instant::now());
                             if handle_sse_frame(&client, &shared, &event, &sink).await {
                                 return;
                             }
@@ -382,6 +403,7 @@ async fn run_sse_loop(
             }
         }
 
+        health.set_reconnecting(true);
         tokio::select! {
             _ = stop_rx.changed() => return,
             _ = tokio::time::sleep(backoff) => {}

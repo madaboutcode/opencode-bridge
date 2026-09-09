@@ -73,6 +73,7 @@ use tokio::task::JoinHandle;
 
 use super::hook::{claude_socket_path, ClaudeIpcEnvelope, MAX_ENVELOPE_BYTES};
 use super::wire::decode_envelope;
+use crate::health::{health_channel, ClaudeReporter, ListenerAliveGuard};
 
 /// Maximum number of connections processed concurrently. Connections beyond
 /// this bound wait for a slot; a silent connection frees its slot at
@@ -220,14 +221,27 @@ impl ClaudeListener {
         })
     }
 
-    /// Starts the accept loop: accepts connections, bounds concurrency with
-    /// a semaphore, reads one bounded frame per connection, decodes through
-    /// T03, and forwards only successful typed envelopes to `sender`. Ends
-    /// when `sender`'s channel closes (the T03 adapter is gone) or the
-    /// handle is aborted; either way the owned socket is removed on
-    /// shutdown.
+    /// Starts the listener with an isolated health channel. Retained for
+    /// existing callers/tests; normal startup uses [`Self::run_with_health`]
+    /// so Claude health is published on the shared dashboard channel.
     pub fn run(self, sender: UnboundedSender<ClaudeIpcEnvelope>) -> JoinHandle<()> {
+        let (_, reporter, _) = health_channel();
+        self.run_with_health(sender, reporter)
+    }
+
+    /// Starts the accept loop and publishes its liveness/telemetry to the
+    /// supplied shared health channel. It accepts connections, bounds
+    /// concurrency with a semaphore, reads one bounded frame per connection,
+    /// decodes through T03, and forwards only successful typed envelopes.
+    pub fn run_with_health(
+        self,
+        sender: UnboundedSender<ClaudeIpcEnvelope>,
+        reporter: ClaudeReporter,
+    ) -> JoinHandle<()> {
         tokio::spawn(async move {
+            // Install this before the first observation/send. Drop clears the
+            // health bit on every exit path, including abort and panic.
+            let _alive_guard = ListenerAliveGuard::new(reporter.clone());
             let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
             loop {
                 tokio::select! {
@@ -258,7 +272,12 @@ impl ClaudeListener {
                                 unreachable!("listener semaphore is never closed");
                             }
                         };
-                        tokio::spawn(handle_connection(stream, permit, sender.clone()));
+                        tokio::spawn(handle_connection(
+                            stream,
+                            permit,
+                            sender.clone(),
+                            reporter.clone(),
+                        ));
                     }
                 }
             }
@@ -366,6 +385,7 @@ async fn handle_connection(
     mut stream: UnixStream,
     _permit: OwnedSemaphorePermit,
     sender: UnboundedSender<ClaudeIpcEnvelope>,
+    reporter: ClaudeReporter,
 ) {
     // One finite deadline for the entire frame read: a silent or trickling
     // client is released after this, freeing its concurrency slot.
@@ -420,6 +440,8 @@ async fn handle_connection(
                 // stops the listener promptly, and this connection has no
                 // sink.
                 log_category("channel closed");
+            } else {
+                reporter.note_envelope(std::time::Instant::now());
             }
         }
         Err(error) => {

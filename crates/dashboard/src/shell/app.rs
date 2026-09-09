@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::Frame;
@@ -23,6 +23,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::sync::watch;
 
 use crate::adapter::SessionEvent;
+use crate::health::{HealthReceiver, HealthSnapshot};
 use crate::mosaic;
 use crate::mosaic::QuotaWindowMode;
 use crate::quota::model::AccountQuota;
@@ -70,6 +71,9 @@ pub struct App {
     /// R8.2). `None` keeps unit-test construction practical, same as
     /// `quota_rx`; production wires it through [`run`].
     quota_refresh_tx: Option<mpsc::UnboundedSender<()>>,
+    /// Latest process/ingress observations used to derive the header health
+    /// group. `None` keeps render-focused tests independent of health wiring.
+    health_rx: Option<HealthReceiver>,
     /// The quota band's session/weekly toggle (`w`, native-quota T06,
     /// design §6 Render layer contract R10) — one flag for the whole band,
     /// not per-row. Defaults to `Session` (design §1: "a live 5h-session
@@ -113,6 +117,7 @@ impl App {
             activity: ActivityLog::new(),
             quota_rx: None,
             quota_refresh_tx: None,
+            health_rx: None,
             quota_mode: QuotaWindowMode::default(),
             fast_frames: false,
             dismissed: HashSet::new(),
@@ -143,6 +148,12 @@ impl App {
     /// don't care about the `r` key.
     pub fn set_quota_refresh_tx(&mut self, tx: mpsc::UnboundedSender<()>) {
         self.quota_refresh_tx = Some(tx);
+    }
+
+    /// Wires the health observation receiver into the app. Tests may omit it
+    /// to exercise the header's no-health fallback.
+    pub fn set_health_rx(&mut self, rx: HealthReceiver) {
+        self.health_rx = Some(rx);
     }
 
     pub fn should_quit(&self) -> bool {
@@ -301,6 +312,13 @@ impl App {
             // FALLBACK-OK: M2 plan §4 — tests without a wired receiver render
             // an empty quota band.
             .unwrap_or_default();
+        let health = self
+            .health_rx
+            .as_ref()
+            .map(|rx| {
+                let raw = *rx.borrow();
+                HealthSnapshot::derive(&raw, Instant::now())
+            });
         let report = mosaic::draw(
             f,
             area,
@@ -314,6 +332,7 @@ impl App {
             &activity,
             &quotas,
             self.quota_mode,
+            health.as_ref(),
         );
 
         self.last_order = nav::reading_order(&report);
@@ -411,12 +430,14 @@ pub fn run(
     mut rx: UnboundedReceiver<SessionEvent>,
     quota_rx: watch::Receiver<Vec<AccountQuota>>,
     quota_refresh_tx: mpsc::UnboundedSender<()>,
+    health_rx: crate::health::HealthReceiver,
 ) -> io::Result<()> {
     super::terminal::install_panic_hook();
     let (_guard, mut terminal) = TerminalGuard::enter()?;
     let mut app = App::new();
     app.set_quota_rx(quota_rx);
     app.set_quota_refresh_tx(quota_refresh_tx);
+    app.set_health_rx(health_rx);
 
     loop {
         let now = Timestamp::now();

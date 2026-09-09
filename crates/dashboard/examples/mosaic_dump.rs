@@ -107,6 +107,7 @@ fn render_and_report(
                 &activity,
                 quotas,
                 QuotaWindowMode::Session,
+                None,
             ));
         })
         .expect("draw");

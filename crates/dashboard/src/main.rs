@@ -72,6 +72,7 @@ fn main() -> ExitCode {
     };
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (opencode_reporter, claude_reporter, health_rx) = dashboard::health::health_channel();
 
     // T04: bind the Claude listener and start the Claude adapter before
     // either the Claude or OpenCode adapter work begins. A bind/path failure
@@ -79,7 +80,8 @@ fn main() -> ExitCode {
     // unchanged (FALLBACK-OK: claude.md R16 — listener unavailable is a
     // harmless, category-only outcome).
     let mut claude_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
-    if let Err(error) = start_claude_listener(&rt, tx.clone(), &mut claude_handles) {
+    if let Err(error) = start_claude_listener(&rt, tx.clone(), claude_reporter, &mut claude_handles)
+    {
         eprintln!(
             "agentgrid: claude listener unavailable ({})",
             error.as_str()
@@ -92,7 +94,12 @@ fn main() -> ExitCode {
     // key (`docs/specs/dashboard/interactions.md` R8.2).
     let (quota_rx, quota_refresh_tx) = rt.block_on(dashboard::quota::spawn_native_poller());
 
-    let adapter = Box::new(OpencodeAdapter::new(client));
+    // T1's shared reporter constructor hands the same health channel to the
+    // adapter; the adapter owns the receiving side of its observations.
+    let adapter = Box::new(OpencodeAdapter::with_health_reporter(
+        client,
+        opencode_reporter,
+    ));
     // `HarnessAdapter::run` spawns its own background tasks via an internal
     // `tokio::spawn`, which needs an active runtime context on this thread
     // even though `main` isn't `async` itself. `rt.enter()` provides that
@@ -107,7 +114,7 @@ fn main() -> ExitCode {
     // poll/tick terminal loop while the adapter's own tasks keep running on
     // the runtime's other worker threads (`shell::app`'s own doc comment
     // explains why).
-    let result = dashboard::shell::run(rx, quota_rx, quota_refresh_tx);
+    let result = dashboard::shell::run(rx, quota_rx, quota_refresh_tx, health_rx);
 
     // T04: stop the Claude listener and adapter tasks before the runtime
     // drops so their socket cleanup and shutdown are deterministic
@@ -141,6 +148,7 @@ fn is_claude_hook_command() -> bool {
 fn start_claude_listener(
     rt: &tokio::runtime::Runtime,
     sink: tokio::sync::mpsc::UnboundedSender<dashboard::SessionEvent>,
+    reporter: dashboard::health::ClaudeReporter,
     handles: &mut Vec<tokio::task::JoinHandle<()>>,
 ) -> Result<(), dashboard::claude::listener::ListenerError> {
     // Tokio's UnixListener::bind registers the socket with the runtime, so
@@ -149,6 +157,7 @@ fn start_claude_listener(
         let _entered = rt.enter();
         dashboard::claude::listener::ClaudeListener::bind()?
     };
+    reporter.set_bound(true);
     let (claude_tx, claude_adapter) = dashboard::claude::ClaudeAdapter::channel();
     // Both `run` calls spawn background tasks, which needs an active runtime
     // context on this thread; `rt.enter()` provides it for this block.
@@ -156,7 +165,7 @@ fn start_claude_listener(
     // The adapter task pushes provider-neutral events onto the shared sink —
     // the same channel the OpenCode adapter uses, consumed by the shell.
     handles.push(Box::new(claude_adapter).run(sink));
-    handles.push(listener.run(claude_tx));
+    handles.push(listener.run_with_health(claude_tx, reporter));
     Ok(())
 }
 

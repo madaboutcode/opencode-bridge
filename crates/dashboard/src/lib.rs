@@ -24,6 +24,7 @@
 pub mod adapter;
 mod adapter_identity;
 pub mod claude;
+pub mod health;
 pub mod logging;
 pub mod mosaic;
 pub mod naming;

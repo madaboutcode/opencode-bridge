@@ -34,6 +34,23 @@ fn quit_key_sets_should_quit_from_main_screen() {
 }
 
 #[test]
+fn render_without_health_receiver_omits_health_group() {
+    let mut app = App::new();
+    app.apply_events(
+        vec![SessionEvent::Snapshot(Box::new(snap("s1", "/tmp/proj")))],
+        Timestamp::from_epoch_millis(0),
+    );
+    let mut term = RTerminal::new(TestBackend::new(150, 24)).unwrap();
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    let header: String = (0..150)
+        .map(|x| term.backend().buffer()[(x, 0)].symbol())
+        .collect();
+    assert!(!header.contains("opencode"), "header was: {header:?}");
+    assert!(!header.contains("claude"), "header was: {header:?}");
+}
+
+#[test]
 fn quit_key_closes_help_instead_of_quitting_when_overlay_open() {
     let mut app = App::new();
     app.handle_action(Action::ToggleHelp);

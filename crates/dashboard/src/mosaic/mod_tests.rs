@@ -4,6 +4,88 @@ use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use std::collections::HashMap;
 
+fn header_text(width: u16, health: Option<HealthSnapshot>) -> String {
+    let mut term = Terminal::new(TestBackend::new(width, 1)).expect("test backend");
+    term.draw(|f| {
+        draw_header(
+            f,
+            f.area(),
+            &HeaderCounts {
+                projects: 1,
+                sessions: 1,
+                q: 0,
+                need: 0,
+                run: 1,
+                idle: 0,
+            },
+            health.as_ref(),
+        );
+    })
+    .expect("draw");
+    (0..width)
+        .map(|x| term.backend().buffer()[(x, 0)].symbol())
+        .collect()
+}
+
+fn health(opencode_state: OpencodeState, claude_state: ClaudeState) -> HealthSnapshot {
+    HealthSnapshot {
+        opencode_state,
+        claude_state,
+        frame_age: None,
+        sweep_age: None,
+        claude_envelope_age: None,
+    }
+}
+
+#[test]
+fn header_renders_live_health_with_shape_and_text() {
+    let line = header_text(
+        80,
+        Some(health(OpencodeState::SseLive, ClaudeState::Listening)),
+    );
+    assert!(line.contains("● opencode"), "header: {line:?}");
+    assert!(line.contains("● claude"), "header: {line:?}");
+}
+
+#[test]
+fn header_renders_degraded_health() {
+    let line = header_text(
+        80,
+        Some(health(
+            OpencodeState::SseReconnecting,
+            ClaudeState::Listening,
+        )),
+    );
+    assert!(line.contains("◐ opencode-degraded"), "header: {line:?}");
+}
+
+#[test]
+fn header_renders_off_health_including_unavailable_second_instance() {
+    let line = header_text(
+        80,
+        Some(health(OpencodeState::Unavailable, ClaudeState::Unavailable)),
+    );
+    assert!(line.contains("○ opencode-off"), "header: {line:?}");
+    assert!(line.contains("○ claude-off"), "header: {line:?}");
+}
+
+#[test]
+fn header_drops_health_group_atomically_when_narrow() {
+    let line = header_text(
+        40,
+        Some(health(OpencodeState::SseLive, ClaudeState::Listening)),
+    );
+    assert!(
+        !line.contains("opencode"),
+        "health group must be atomic: {line:?}"
+    );
+    assert!(
+        !line.contains("claude"),
+        "health group must be atomic: {line:?}"
+    );
+    assert!(line.contains("running"), "existing counts remain: {line:?}");
+}
+
 fn render_at(w: u16, h: u16) -> (DrawReport, Terminal<TestBackend>) {
     let (sessions, naming, now) = fixtures::design_center();
     let mut term = Terminal::new(TestBackend::new(w, h)).expect("test backend");
@@ -25,6 +107,7 @@ fn render_at(w: u16, h: u16) -> (DrawReport, Terminal<TestBackend>) {
             &activity,
             &[],
             QuotaWindowMode::Session,
+            None,
         ));
     })
     .expect("draw");
@@ -88,6 +171,7 @@ fn selected_tile_renders_with_the_accent_arrow() {
             &activity,
             &[],
             QuotaWindowMode::Session,
+            None,
         );
     })
     .expect("draw");
