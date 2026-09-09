@@ -19,6 +19,21 @@ this whole change), plus one record at each `SessionRegistry::apply` /
 payload byte size, and key names only (never values) — see "Redaction"
 below. Written to `agentgrid.log`.
 
+**Standing rule: every early return in the interpretation path emits a drop
+record naming the guard.** The first version of this module only made the
+mapper's *unmapped-kind* drop observable (`map_sse_kind`'s `_ => return
+None` arm). A later review of the opencode permission-detection incident
+found the same silent-drop shape one level up: `map_sse_fragment`'s own
+early-return guards (missing `session_id`, missing/negative `seq`, invalid
+id, session-id mismatch, an unknown or stale/duplicate sequence, and a
+quarantined route) dropped a frame with no trace at all — worse than
+"unmapped", since kind-based interpretation never even ran. `log_dropped_
+frame(guard, kind)` closes this generally: any early-return guard in the
+interpretation path that would otherwise silently drop a frame calls it,
+naming the guard as a fixed, short identifier (never a payload value). This
+is a standing rule for future guards in this path, not a one-off fix scoped
+to the guards named above.
+
 **Tier B — opt-in, `DASHBOARD_LOG_RAW=1`.** Additionally writes the
 *entire* raw payload (full SSE frame JSON, or full Claude hook JSON) to a
 separate file, `agentgrid-raw.log`. Applies identically to both sources —

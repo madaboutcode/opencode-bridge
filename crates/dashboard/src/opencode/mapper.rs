@@ -93,6 +93,9 @@
 //!   - Retired keys are retained for the life of the process to prevent
 //!     stale-reference aliasing; reclamation occurs only on process restart.
 
+#[path = "mapper_permission.rs"]
+mod permission;
+
 use std::collections::{HashMap, HashSet};
 
 use opencode_client::sse::Event;
@@ -102,12 +105,19 @@ use serde_json::Value;
 use crate::adapter::SessionEvent;
 use crate::adapter_identity::{materialize_publication, IdentityError, SessionIdentity};
 use crate::session_state::events::{
-    CanonicalEvent, CanonicalEventKind, ContentObservation, DescriptorObservation, EventCause,
-    ObservedField, ObservedTurn, SessionKey, ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
+    AttentionDetail, CanonicalEvent, CanonicalEventKind, ContentObservation, DescriptorObservation,
+    EventCause, ObservedField, ObservedTurn, SessionKey, ToolBehavior, ToolId, ToolOutcome,
+    TurnOutcome,
 };
 use crate::session_state::publication::{PublicationOutput, PublicationSink, SinkClosed};
 use crate::snapshot::{NeedsKind, ProjectId, SessionId, Timestamp};
 use crate::text::{basename, collapse_newlines as collapse_text};
+
+use permission::PermissionLane;
+pub(crate) use permission::{
+    PermissionDecision, PermissionGate, PermissionReconcileOutcome,
+    PERMISSION_RECONCILE_FAILURE_BOUND,
+};
 
 const MAX_ID_BYTES: usize = 512;
 const MAX_RENDERED_BYTES: usize = 4096;
@@ -170,6 +180,33 @@ impl SweepToken {
     pub(crate) fn operation_seq(self) -> u64 {
         self.operation_seq
     }
+}
+
+/// The token returned when a permission-gate reconciliation fetch is
+/// started (design §7's reconciliation extension). Distinct from
+/// `DetailToken`/`SweepToken`: it fences `PermissionLane`'s own generation
+/// against the *sequenced* fence's route identity (`key`/
+/// `admission_generation`), since the lane's own generation alone resets to
+/// zero on every fresh route and cannot by itself tell two different
+/// sessions that occupy the same native id at different times apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PermissionReconcileToken {
+    key: SessionKey,
+    admission_generation: u64,
+    permission_generation: u64,
+}
+
+/// The typed outcome of one permission-list REST fetch (design §7's
+/// three-way outcome: `Current`/`SessionGone`/`TransportFailed`, never a
+/// binary success/failure). `sweep_paced` on `TransportFailed` distinguishes
+/// `run_reconcile_sweep`'s naturally rate-limited attempts (which count
+/// toward the failure bound) from `fetch_and_commit_detail`'s event-driven
+/// ones (which never do).
+#[derive(Debug, Clone)]
+pub(crate) enum PermissionReconcileFetch {
+    Current(Vec<PermissionGate>),
+    SessionGone,
+    TransportFailed { sweep_paced: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +355,10 @@ struct SessionFence {
     fragments: HashMap<String, String>,
     started: HashMap<String, ToolFacts>,
     completed: HashSet<String>,
+    /// The ephemeral, id-correlated admission lane for this session's
+    /// permission gates (`mapper_permission.rs`) — deliberately untouched by
+    /// every sequencing field above it; see that module's CONTRACT.
+    permission: PermissionLane,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,6 +398,7 @@ impl SessionFence {
             fragments: HashMap::new(),
             started: HashMap::new(),
             completed: HashSet::new(),
+            permission: PermissionLane::default(),
         }
     }
 
@@ -783,6 +825,15 @@ impl OpenCodeIngressMapper {
         self.fence.key_for_native(native_id)
     }
 
+    /// Every currently bound native route id (tombstoned or not). Used
+    /// solely by the global-outage fan-out (design §7: a `list_sessions()`
+    /// failure fans one `TransportFailed` out to every currently-tracked
+    /// session's `PermissionLane`) — `begin_permission_reconcile` already
+    /// skips a tombstoned route, so this need not filter one out itself.
+    pub(crate) fn tracked_native_ids(&self) -> Vec<String> {
+        self.fence.sessions.keys().cloned().collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn identity_for_key(&self, key: SessionKey) -> Option<&SessionIdentity> {
         self.fence.identity_for_key(key)
@@ -944,13 +995,13 @@ impl OpenCodeIngressMapper {
         event: &Event,
         observed_at: Timestamp,
     ) -> MapperOutput {
+        let kind = event.kind.as_str();
         let Some(native_id) = event.session_id.as_deref() else {
+            crate::logging::log_dropped_frame("missing_session_id", kind);
             return MapperOutput::default();
         };
-        let Some(seq) = event.seq else {
-            return MapperOutput::default();
-        };
-        if !valid_id(native_id) || seq < 0 {
+        if !valid_id(native_id) {
+            crate::logging::log_dropped_frame("invalid_id", kind);
             return MapperOutput::default();
         }
         if event
@@ -959,10 +1010,34 @@ impl OpenCodeIngressMapper {
             .and_then(Value::as_str)
             != Some(native_id)
         {
+            crate::logging::log_dropped_frame("session_id_mismatch", kind);
+            return MapperOutput::default();
+        }
+
+        // Ephemeral, id-correlated admission lane (design §7's Candidate 2):
+        // a named allowlist of exactly these two kinds, checked here before
+        // the durable-sequence gate below — never a blanket "no seq -> try
+        // anyway" bypass. Every other kind still requires `durable.seq`.
+        if matches!(kind, "permission.asked" | "permission.replied") {
+            return self.map_permission_fragment(native_id, event, observed_at);
+        }
+
+        let Some(seq) = event.seq else {
+            crate::logging::log_dropped_frame("missing_seq", kind);
+            return MapperOutput::default();
+        };
+        if seq < 0 {
+            crate::logging::log_dropped_frame("negative_seq", kind);
             return MapperOutput::default();
         }
 
         let Some((key, gap)) = self.fence.accept_sse(native_id, seq) else {
+            let guard = if self.fence.sessions.contains_key(native_id) {
+                "stale_or_duplicate_seq"
+            } else {
+                "unknown_route"
+            };
+            crate::logging::log_dropped_frame(guard, kind);
             return MapperOutput::default();
         };
 
@@ -978,7 +1053,6 @@ impl OpenCodeIngressMapper {
             .sessions
             .get(native_id)
             .is_some_and(SessionFence::tombstoned);
-        let kind = event.kind.as_str();
         let should_refresh = matches!(
             kind,
             "session.execution.started"
@@ -992,8 +1066,35 @@ impl OpenCodeIngressMapper {
 
         if !quarantined {
             if let Some(canonical) = self.map_sse_kind(key, native_id, event, observed_at) {
+                // Design §4's "precise coupling": a sequenced `TurnEnded`
+                // that ends in error or interruption is the one named,
+                // one-way fan-out edge from the sequenced dispatch into
+                // `PermissionLane` — live-verified necessary: interrupting
+                // a session with an open gate never emits a matching
+                // `permission.replied` at all, so without this edge the
+                // gate would stay pending forever.
+                let retire_permissions = matches!(
+                    canonical.kind,
+                    CanonicalEventKind::TurnEnded {
+                        outcome: Some(TurnOutcome::Failed) | Some(TurnOutcome::Interrupted),
+                        ..
+                    }
+                );
                 output.events.push(canonical);
+                if retire_permissions {
+                    if let Some(session) = self.fence.sessions.get_mut(native_id) {
+                        let decision = session.permission.on_turn_ended();
+                        log_permission_decision(&decision, "turn_ended_retire_all");
+                        if let Some(event) =
+                            permission_event(key, decision, observed_at, EventCause::ExternalEvent)
+                        {
+                            output.events.push(event);
+                        }
+                    }
+                }
             }
+        } else {
+            crate::logging::log_dropped_frame("quarantined", kind);
         }
 
         if should_refresh && !quarantined && !gap {
@@ -1165,6 +1266,175 @@ impl OpenCodeIngressMapper {
             action: Some(line),
             file,
         })
+    }
+
+    /// The ephemeral, id-correlated lane's own dispatch (design §7,
+    /// `mapper_permission.rs`'s `PermissionLane`): `permission.asked`/
+    /// `permission.replied` never carry `durable.seq`, so they never touch
+    /// `accept_sse`'s watermarks — this method is the only place either kind
+    /// is interpreted. Wire field names (verified live against a real
+    /// opencode2 server, `permission.asked`'s gate id is `/data/id`;
+    /// `permission.replied`'s is the differently-named `/data/requestID`):
+    /// `permission.asked{id, sessionID, action, resources, save, source:
+    /// {type, messageID, id}}`, `permission.replied{sessionID, requestID,
+    /// reply}`. `source.id` is present on the wire but deliberately not used
+    /// for correlation — see [`permission_correlation`]'s doc for the
+    /// live-verified collision that ruled it out.
+    fn map_permission_fragment(
+        &mut self,
+        native_id: &str,
+        event: &Event,
+        observed_at: Timestamp,
+    ) -> MapperOutput {
+        let kind = event.kind.as_str();
+        let Some(session) = self.fence.sessions.get_mut(native_id) else {
+            crate::logging::log_dropped_frame("unknown_route", kind);
+            return MapperOutput::default();
+        };
+        if session.tombstoned() {
+            crate::logging::log_dropped_frame("quarantined", kind);
+            return MapperOutput::default();
+        }
+        let key = session.key;
+
+        let decision = match kind {
+            "permission.asked" => {
+                let Some(id) = event.data.pointer("/data/id").and_then(Value::as_str) else {
+                    crate::logging::log_dropped_frame("missing_permission_id", kind);
+                    return MapperOutput::default();
+                };
+                if !valid_id(id) {
+                    crate::logging::log_dropped_frame("invalid_permission_id", kind);
+                    return MapperOutput::default();
+                }
+                let correlation = permission_correlation(id);
+                session.permission.on_asked(id, correlation)
+            }
+            "permission.replied" => {
+                let Some(id) = event
+                    .data
+                    .pointer("/data/requestID")
+                    .and_then(Value::as_str)
+                else {
+                    crate::logging::log_dropped_frame("missing_permission_id", kind);
+                    return MapperOutput::default();
+                };
+                if !valid_id(id) {
+                    crate::logging::log_dropped_frame("invalid_permission_id", kind);
+                    return MapperOutput::default();
+                }
+                session.permission.on_replied(id)
+            }
+            other => unreachable!(
+                "map_permission_fragment dispatched for a kind outside its own allowlist: {other}"
+            ),
+        };
+        log_permission_decision(&decision, kind);
+        match permission_event(key, decision, observed_at, EventCause::ExternalEvent) {
+            Some(event) => MapperOutput::event(event),
+            None => MapperOutput::default(),
+        }
+    }
+
+    /// Begins a permission-gate reconciliation fetch for `native_id`: the
+    /// token captures this session's identity (`key`/`admission_generation`)
+    /// and its `PermissionLane`'s own generation, so a response that arrives
+    /// after either the route or the lane moved on is caught and discarded
+    /// by [`Self::apply_permission_reconcile`]. `None` when the route is
+    /// unknown or quarantined — no reconciliation for a route this mapper
+    /// cannot currently trust.
+    pub(crate) fn begin_permission_reconcile(
+        &self,
+        native_id: &str,
+    ) -> Option<PermissionReconcileToken> {
+        let session = self.fence.sessions.get(native_id)?;
+        if session.tombstoned() {
+            return None;
+        }
+        Some(PermissionReconcileToken {
+            key: session.key,
+            admission_generation: session.admission_generation,
+            permission_generation: session.permission.generation(),
+        })
+    }
+
+    /// Applies a permission-reconcile fetch outcome (design §7's
+    /// reconciliation-extension contract). A route that changed identity
+    /// (removed, or re-admitted with a fresh key) since `token` was captured
+    /// is caught here — a coarser fence than `PermissionLane`'s own
+    /// generation, needed because that generation alone resets to zero on
+    /// every fresh route and cannot by itself distinguish two different
+    /// sessions that happen to occupy the same native id at different times.
+    pub(crate) fn apply_permission_reconcile(
+        &mut self,
+        native_id: &str,
+        token: PermissionReconcileToken,
+        outcome: PermissionReconcileFetch,
+        observed_at: Timestamp,
+    ) -> MapperOutput {
+        let Some(session) = self.fence.sessions.get_mut(native_id) else {
+            crate::logging::log_dropped_frame("unknown_route", "permission.reconcile");
+            return MapperOutput::default();
+        };
+        if session.key != token.key || session.admission_generation != token.admission_generation {
+            crate::logging::log_dropped_frame("stale_route", "permission.reconcile");
+            return MapperOutput::default();
+        }
+        let key = session.key;
+
+        match outcome {
+            // Authoritative, not a failure (design §7): routed through the
+            // same tombstone plumbing the sweep's own missing-route
+            // detection already uses — `PermissionLane` never sees this at
+            // all, since the whole session is being torn down.
+            PermissionReconcileFetch::SessionGone => {
+                crate::logging::log_permission_decision("reconcile_session_gone", native_id);
+                MapperOutput {
+                    tombstones: vec![AbsenceTombstone {
+                        native_id: native_id.to_string(),
+                        key,
+                    }],
+                    ..MapperOutput::default()
+                }
+            }
+            PermissionReconcileFetch::Current(gates) => {
+                match session
+                    .permission
+                    .apply_reconcile(token.permission_generation, gates)
+                {
+                    PermissionReconcileOutcome::Stale => {
+                        crate::logging::log_permission_decision("reconcile_stale", native_id);
+                        MapperOutput::default()
+                    }
+                    PermissionReconcileOutcome::Applied { decision, capped } => {
+                        if capped {
+                            crate::logging::log_permission_decision("reconcile_capped", native_id);
+                        }
+                        log_permission_decision(&decision, "permission.reconcile");
+                        match permission_event(
+                            key,
+                            decision,
+                            observed_at,
+                            EventCause::ExternalObservation,
+                        ) {
+                            Some(event) => MapperOutput::event(event),
+                            None => MapperOutput::default(),
+                        }
+                    }
+                }
+            }
+            PermissionReconcileFetch::TransportFailed { sweep_paced } => {
+                let decision = session
+                    .permission
+                    .on_reconcile_transport_failed(sweep_paced, PERMISSION_RECONCILE_FAILURE_BOUND);
+                log_permission_decision(&decision, "permission.reconcile_transport_failed");
+                match permission_event(key, decision, observed_at, EventCause::ExternalObservation)
+                {
+                    Some(event) => MapperOutput::event(event),
+                    None => MapperOutput::default(),
+                }
+            }
+        }
     }
 
     /// Maps a current detail or list response after its private token passes
@@ -1391,6 +1661,81 @@ impl OpenCodeIngressMapper {
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_ID_BYTES
+}
+
+/// Computes one permission gate's correlation candidate: always the gate's
+/// own `per_id`, never `source.id`.
+///
+/// **Deviates from the design doc's original "source.id preferred, per_id
+/// fallback" contract — live-verified necessary, not a stylistic choice.**
+/// Using the blocked tool's own call id as the *episode-wide* asserted
+/// correlation collides with `session_state::machine.rs::on_tool_finished`'s
+/// pre-existing, unrelated correlated-wait auto-clear (built for a 1:1
+/// tool-to-wait model, e.g. Claude's `AskUserQuestion`): approving the
+/// gate whose tool id happened to be the asserted correlation let that
+/// tool's own `session.tool.success` clear the *whole* wait immediately,
+/// even with a sibling concurrent gate still genuinely pending — live
+/// -reproduced (two concurrent gates, approve the first-opened one, the
+/// tile fell back to `Running` while the second gate was still open). A
+/// gate's `per_id` (`per_...`) can never collide with a real `ToolId`
+/// (`call_...`/harness-specific call ids), so it cannot trigger that
+/// auto-clear at all. `source.id` is therefore not read at all any more —
+/// this function is now the identity function, kept named and documented
+/// (rather than inlined at the call site) so the reasoning above stays
+/// attached to the correlation decision, not buried in `map_permission_
+/// fragment`'s dispatch.
+fn permission_correlation(per_id: &str) -> String {
+    per_id.to_string()
+}
+
+/// Translates one `PermissionDecision` into the canonical event it emits, if
+/// any (design §7: `Opened`/`Retired` are the only decisions that ever
+/// produce a canonical event — `Tracked`/`NoOp`/`Capped` are real
+/// accept/drop decisions in their own right, logged by the caller, but never
+/// reach shared code). `cause` distinguishes an SSE-driven decision
+/// (`ExternalEvent`) from a REST-reconcile-driven one (`ExternalObservation`)
+/// — the same distinction every other SSE-vs-REST canonical event in this
+/// file already makes.
+fn permission_event(
+    key: SessionKey,
+    decision: PermissionDecision,
+    observed_at: Timestamp,
+    cause: EventCause,
+) -> Option<CanonicalEvent> {
+    let kind = match decision {
+        PermissionDecision::Opened(correlation) => CanonicalEventKind::HumanAttentionRequested {
+            kind: NeedsKind::Permission,
+            related_tool: Some(correlation),
+            text: None,
+            detail: AttentionDetail::Primary,
+        },
+        PermissionDecision::Retired(correlation) => CanonicalEventKind::HumanAttentionResolved {
+            related_tool: correlation,
+        },
+        PermissionDecision::Tracked | PermissionDecision::NoOp | PermissionDecision::Capped => {
+            return None
+        }
+    };
+    Some(CanonicalEvent {
+        target: key,
+        observed_at,
+        cause,
+        kind,
+    })
+}
+
+/// Every `PermissionLane` accept/drop decision is logged (design §7's
+/// `PermissionLane` contract) — `kind` is the triggering wire event kind or
+/// a fixed label for a non-SSE trigger (turn-error retire-all, reconcile).
+fn log_permission_decision(decision: &PermissionDecision, kind: &str) {
+    let label = match decision {
+        PermissionDecision::Opened(_) => "opened",
+        PermissionDecision::Retired(_) => "retired",
+        PermissionDecision::Tracked => "tracked",
+        PermissionDecision::NoOp => "noop",
+        PermissionDecision::Capped => "capped",
+    };
+    crate::logging::log_permission_decision(label, kind);
 }
 
 fn bound_text(value: &str) -> String {

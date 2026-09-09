@@ -7,10 +7,13 @@
 //! GUARANTEES:
 //!   - Tier A (always on) writes one record per ingested raw frame/payload
 //!     at the two raw entry points (opencode SSE frame, Claude hook JSON),
-//!     plus one record at the mapper's unmapped-kind arm and one at each
-//!     state-machine `apply` call site — key names only, never values
-//!     (`redact.rs`), correlated by a per-process `event_id`
-//!     (`next_event_id`) carried on a `tracing` span entered at ingress.
+//!     plus one record at the mapper's unmapped-kind arm, one record at
+//!     every early-return guard in the interpretation path that silently
+//!     drops a frame (`log_dropped_frame`, naming the guard that fired —
+//!     `DESIGN.md`'s standing rule), and one at each state-machine `apply`
+//!     call site — key names only, never values (`redact.rs`), correlated
+//!     by a per-process `event_id` (`next_event_id`) carried on a `tracing`
+//!     span entered at ingress.
 //!   - Tier B (`DASHBOARD_LOG_RAW=1`) additionally writes the full raw
 //!     payload to a separate file, banner-prefixed on first creation.
 //!   - Never writes to stdout/stderr — `agentgrid` owns the terminal's
@@ -188,6 +191,25 @@ pub fn log_raw_payload(kind: &str, raw: &str) {
 /// otherwise silently dropped with no trace.
 pub fn log_unmapped_kind(kind: &str) {
     tracing::warn!(target: TIER_A_TARGET, kind, "unmapped_kind");
+}
+
+/// One record for a raw frame dropped by an early-return guard in the
+/// interpretation path, before kind-based interpretation ever runs
+/// (`DESIGN.md`'s standing rule: every early return in the interpretation
+/// path emits a drop record naming the guard). `guard` is always a fixed,
+/// short identifier for the failing check (e.g. `"missing_seq"`) — never a
+/// value read from the payload.
+pub fn log_dropped_frame(guard: &str, kind: &str) {
+    tracing::warn!(target: TIER_A_TARGET, guard, kind, "frame_dropped");
+}
+
+/// One `PermissionLane` accept/drop decision (`opencode/mapper_permission.rs`)
+/// — every decision that state machine returns is logged, not just the
+/// drops, per its own contract. `decision` is a fixed label (`"opened"`,
+/// `"retired"`, `"tracked"`, `"noop"`, `"capped"`, ...); `kind` is the
+/// triggering wire event kind or a fixed label for a non-SSE trigger.
+pub fn log_permission_decision(decision: &str, kind: &str) {
+    tracing::info!(target: TIER_A_TARGET, decision, kind, "permission_lane_decision");
 }
 
 /// One state-machine decision record: the input `CanonicalEvent`'s kind and

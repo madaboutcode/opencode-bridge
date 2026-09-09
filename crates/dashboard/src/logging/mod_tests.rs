@@ -65,3 +65,42 @@ fn next_event_id_is_monotonic_and_never_zero() {
     assert!(first >= 1);
     assert!(second > first);
 }
+
+#[test]
+fn log_dropped_frame_names_the_guard_and_kind() {
+    use std::sync::Arc;
+
+    #[derive(Clone, Default)]
+    struct BufWriter(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for BufWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufWriter {
+        type Writer = BufWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let buf = BufWriter::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        log_dropped_frame("missing_seq", "permission.asked");
+    });
+    let output = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(output.contains("frame_dropped"), "got: {output}");
+    assert!(output.contains("guard=\"missing_seq\""), "got: {output}");
+    assert!(
+        output.contains("kind=\"permission.asked\""),
+        "got: {output}"
+    );
+}

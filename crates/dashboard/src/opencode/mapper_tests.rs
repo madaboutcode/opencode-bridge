@@ -15,10 +15,11 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use super::{
-    HandoffError, MessageFetch, OpenCodeIngressMapper, RestFailure, RestObservation,
-    MAX_TOOL_NAME_FRAGMENTS_GLOBAL, MAX_TOOL_NAME_FRAGMENTS_PER_SESSION,
+    HandoffError, MapperOutput, MessageFetch, OpenCodeIngressMapper, PermissionGate,
+    PermissionReconcileFetch, RestFailure, RestObservation, MAX_TOOL_NAME_FRAGMENTS_GLOBAL,
+    MAX_TOOL_NAME_FRAGMENTS_PER_SESSION,
 };
-use crate::session_state::events::SessionKey;
+use crate::session_state::events::{AttentionDetail, SessionKey, ToolId};
 
 fn key(id: u64) -> SessionKey {
     SessionKey::new(id)
@@ -112,6 +113,42 @@ fn messages(text: &str) -> Vec<Message> {
 
 fn bind(mapper: &mut OpenCodeIngressMapper, native_id: &str, id: u64) {
     assert!(mapper.bind_session(native_id, key(id)));
+}
+
+/// `permission.asked`'s real wire shape — verified live against a real
+/// opencode2 server (`tasks/2026-09-09-opencode-permission-detection.design.md`'s
+/// implementation notes): no `durable` envelope at all, gate id at
+/// `/data/id`, tool correlation at `/data/source/id` (`source.type ==
+/// "tool"`).
+fn permission_asked(session: &str, gate_id: &str, tool_call_id: &str) -> Event {
+    raw_event(
+        session,
+        None,
+        "permission.asked",
+        json!({
+            "data": {
+                "id": gate_id,
+                "sessionID": session,
+                "action": "shell",
+                "resources": ["echo hi"],
+                "save": ["echo *"],
+                "source": {"type": "tool", "messageID": "msg_1", "id": tool_call_id},
+            }
+        }),
+    )
+}
+
+/// `permission.replied`'s real wire shape — note the gate id field is named
+/// `requestID` here, unlike `permission.asked`'s `id`.
+fn permission_replied(session: &str, gate_id: &str, reply: &str) -> Event {
+    raw_event(
+        session,
+        None,
+        "permission.replied",
+        json!({
+            "data": {"sessionID": session, "requestID": gate_id, "reply": reply}
+        }),
+    )
 }
 
 #[derive(Debug, Default)]
@@ -1519,4 +1556,309 @@ fn observation_uses_typed_clear_set_and_closed_turn_facts() {
             ..
         }
     ));
+}
+
+// --- Permission-gate detection (PermissionLane dispatch) ---
+//
+// `permission.asked`/`permission.replied` carry no `durable.seq` at all
+// (verified live), so they bypass the durable-sequence gate entirely via a
+// named allowlist — these tests exercise that dispatch path end to end,
+// using the real wire shapes captured against a live opencode2 server.
+
+#[test]
+fn permission_asked_with_no_seq_still_opens_a_wait() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let output = mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    assert_eq!(output.events.len(), 1);
+    assert_eq!(
+        output.events[0].kind,
+        CanonicalEventKind::HumanAttentionRequested {
+            kind: NeedsKind::Permission,
+            related_tool: Some(ToolId::new("per_1")),
+            text: None,
+            detail: AttentionDetail::Primary,
+        }
+    );
+}
+
+#[test]
+fn permission_replied_resolves_the_wait_opened_by_asked() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    let output = mapper.map_sse_fragment(&permission_replied("ses_a", "per_1", "once"), time(2));
+    assert_eq!(
+        output.events[0].kind,
+        CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        }
+    );
+}
+
+#[test]
+fn permission_reject_reply_resolves_the_wait_like_any_other_reply() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    let output = mapper.map_sse_fragment(&permission_replied("ses_a", "per_1", "reject"), time(2));
+    assert_eq!(
+        output.events[0].kind,
+        CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        }
+    );
+}
+
+#[test]
+fn concurrent_permission_gates_hold_the_badge_until_both_clear() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let opened = mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    assert_eq!(opened.events.len(), 1);
+
+    // A second concurrent gate on the same session must not re-emit Opened.
+    let second_ask =
+        mapper.map_sse_fragment(&permission_asked("ses_a", "per_2", "call_2"), time(2));
+    assert!(second_ask.events.is_empty());
+
+    // Resolving the first must not clear the badge while the second is open.
+    let first_reply =
+        mapper.map_sse_fragment(&permission_replied("ses_a", "per_1", "once"), time(3));
+    assert!(first_reply.events.is_empty());
+
+    // Retiring the last gate uses the episode's originally asserted
+    // correlation (call_1), even though call_1's own gate already closed.
+    let second_reply =
+        mapper.map_sse_fragment(&permission_replied("ses_a", "per_2", "once"), time(4));
+    assert_eq!(
+        second_reply.events[0].kind,
+        CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        }
+    );
+}
+
+#[test]
+fn permission_events_for_an_unbound_route_are_dropped() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    let output = mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    assert!(output.events.is_empty());
+}
+
+#[test]
+fn permission_events_for_a_quarantined_route_are_dropped() {
+    let mut mapper = quarantined_with_current_proof();
+    let output = mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    assert!(output.events.is_empty());
+}
+
+#[test]
+fn interrupted_turn_retires_a_still_open_permission_gate_with_no_reply_ever_sent() {
+    // Live-verified shape of the actual reported gap this fan-out closes:
+    // interrupting a session with an open gate never emits a matching
+    // `permission.replied` at all — only `session.execution.interrupted`.
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let opened = mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    assert_eq!(opened.events.len(), 1);
+
+    let output = mapper.map_sse_fragment(
+        &tool_signal("ses_a", 1, "session.execution.interrupted", "unused"),
+        time(2),
+    );
+    assert_eq!(output.events.len(), 2);
+    assert!(matches!(
+        output.events[0].kind,
+        CanonicalEventKind::TurnEnded {
+            outcome: Some(crate::session_state::events::TurnOutcome::Interrupted),
+            ..
+        }
+    ));
+    assert_eq!(
+        output.events[1].kind,
+        CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        }
+    );
+}
+
+#[test]
+fn failed_turn_retires_a_still_open_permission_gate() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    let output = mapper.map_sse_fragment(
+        &tool_signal("ses_a", 1, "session.execution.failed", "unused"),
+        time(2),
+    );
+    assert!(output.events.iter().any(|e| e.kind
+        == CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        }));
+}
+
+#[test]
+fn succeeded_turn_does_not_retire_a_still_open_permission_gate() {
+    // Only Failed/Interrupted fan out — a plain successful turn end must
+    // never touch a correlated permission wait (design §4's precise
+    // coupling names exactly these two outcomes).
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    let output = mapper.map_sse_fragment(
+        &tool_signal("ses_a", 1, "session.execution.succeeded", "unused"),
+        time(2),
+    );
+    assert!(!output
+        .events
+        .iter()
+        .any(|e| matches!(e.kind, CanonicalEventKind::HumanAttentionResolved { .. })));
+}
+
+#[test]
+fn permission_reconcile_discovers_a_gate_the_stream_never_reported() {
+    // The sweep-discovery scenario end to end through the mapper's public
+    // reconcile entry points: a session with no prior permission activity
+    // gets a `Current` response showing a pending gate on its very first
+    // reconcile pass.
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let token = mapper
+        .begin_permission_reconcile("ses_a")
+        .expect("bound, non-quarantined route");
+    let output = mapper.apply_permission_reconcile(
+        "ses_a",
+        token,
+        PermissionReconcileFetch::Current(vec![PermissionGate {
+            id: "per_1".to_string(),
+            correlation: "call_1".to_string(),
+        }]),
+        time(1),
+    );
+    // The lane's own logic passes through whatever correlation the caller
+    // (mod.rs's wire translation) already computed for the gate — here
+    // deliberately distinct from the gate's `id` to prove that plumbing,
+    // not the wire-side "always use `id`" choice tested separately below.
+    assert_eq!(
+        output.events[0].kind,
+        CanonicalEventKind::HumanAttentionRequested {
+            kind: NeedsKind::Permission,
+            related_tool: Some(ToolId::new("call_1")),
+            text: None,
+            detail: AttentionDetail::Primary,
+        }
+    );
+}
+
+#[test]
+fn permission_reconcile_session_gone_tombstones_via_the_existing_removal_path() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let token = mapper.begin_permission_reconcile("ses_a").unwrap();
+    let output = mapper.apply_permission_reconcile(
+        "ses_a",
+        token,
+        PermissionReconcileFetch::SessionGone,
+        time(1),
+    );
+    assert_eq!(output.tombstones.len(), 1);
+    assert_eq!(output.tombstones[0].native_id, "ses_a");
+    assert!(output.events.is_empty());
+}
+
+#[test]
+fn permission_reconcile_stale_after_a_local_mutation_is_discarded() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let token = mapper.begin_permission_reconcile("ses_a").unwrap();
+    // A live event lands after the token was captured but before the
+    // response arrives.
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    let output = mapper.apply_permission_reconcile(
+        "ses_a",
+        token,
+        PermissionReconcileFetch::Current(vec![]),
+        time(2),
+    );
+    assert!(output.events.is_empty());
+    // The live-opened wait must still stand — never reinstated to empty by
+    // the stale response.
+    let replied = mapper.map_sse_fragment(&permission_replied("ses_a", "per_1", "once"), time(3));
+    assert_eq!(
+        replied.events[0].kind,
+        CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        }
+    );
+}
+
+#[test]
+fn permission_reconcile_against_a_since_removed_route_is_discarded() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let token = mapper.begin_permission_reconcile("ses_a").unwrap();
+    mapper.remove_session("ses_a");
+    bind(&mut mapper, "ses_a", 2);
+    let output = mapper.apply_permission_reconcile(
+        "ses_a",
+        token,
+        PermissionReconcileFetch::Current(vec![PermissionGate {
+            id: "per_1".to_string(),
+            correlation: "call_1".to_string(),
+        }]),
+        time(1),
+    );
+    // Must never leak a stale-route reconcile onto the fresh route bound to
+    // the same native id.
+    assert!(output.events.is_empty());
+}
+
+#[test]
+fn permission_reconcile_sweep_paced_transport_failure_eventually_clears_the_badge() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+
+    let mut last = MapperOutput::default();
+    for _ in 0..super::PERMISSION_RECONCILE_FAILURE_BOUND {
+        let token = mapper.begin_permission_reconcile("ses_a").unwrap();
+        last = mapper.apply_permission_reconcile(
+            "ses_a",
+            token,
+            PermissionReconcileFetch::TransportFailed { sweep_paced: true },
+            time(2),
+        );
+    }
+    assert_eq!(
+        last.events[0].kind,
+        CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        }
+    );
+}
+
+#[test]
+fn permission_reconcile_event_driven_transport_failure_never_clears_the_badge() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+
+    for _ in 0..(super::PERMISSION_RECONCILE_FAILURE_BOUND * 5) {
+        let token = mapper.begin_permission_reconcile("ses_a").unwrap();
+        let output = mapper.apply_permission_reconcile(
+            "ses_a",
+            token,
+            PermissionReconcileFetch::TransportFailed { sweep_paced: false },
+            time(2),
+        );
+        assert!(output.events.is_empty());
+    }
+    let replied = mapper.map_sse_fragment(&permission_replied("ses_a", "per_1", "once"), time(3));
+    assert_eq!(
+        replied.events[0].kind,
+        CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        }
+    );
 }

@@ -142,6 +142,42 @@ pub struct FinalTurn {
     pub error: Option<String>,
 }
 
+/// `source` on a permission gate (`GET /session/{id}/permission`, verified
+/// live against a real opencode2 server): `type` is a discriminant (`"tool"`
+/// observed; other variants may exist and are not modeled — callers must not
+/// assume `"tool"` is the only one). `id` is the correlated tool call id when
+/// `type == "tool"`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PermissionSource {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+/// One pending permission gate, as returned by `GET
+/// /session/{id}/permission` (verified live: `{"data": [{"id", "sessionID",
+/// "action", "resources", "save", "source"}, ...]}`). Only the fields the
+/// dashboard's `PermissionLane` correlation rule needs are modeled; `action`/
+/// `resources`/`save` are present on the wire but unused today.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PermissionRequest {
+    pub id: String,
+    #[serde(default)]
+    pub source: Option<PermissionSource>,
+}
+
+/// [`Client::get_permissions`]'s typed failure — distinguishes an
+/// authoritative 404 (`SessionGone`) from every other transport/response
+/// failure, mirroring the three-way outcome
+/// `tasks/2026-09-09-opencode-permission-detection.design.md` §7 requires
+/// (`Current`/`SessionGone`/`TransportFailed`; `Current` is `Ok` here).
+#[derive(Debug)]
+pub enum GetPermissionsError {
+    SessionGone,
+    Transport(Box<dyn std::error::Error + Send + Sync>),
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
@@ -556,6 +592,93 @@ impl Client {
         let resp = self.request(reqwest::Method::GET, &path, None).await?;
         let data = Self::data_field(&path, resp)?;
         Ok(serde_json::from_value(data)?)
+    }
+
+    /// `GET /session/{id}/permission` — opencode's authoritative list of a
+    /// session's currently-pending permission gates. Verified live, directly
+    /// against this endpoint (isolated scratch `opencode2 serve` instance,
+    /// `OPENCODE_DB` pointed at a scratch file, never the shared service):
+    /// a real, gate-free session returns 200 with `{"data": []}`; a
+    /// fabricated never-created session id and a real session deleted after
+    /// creation both return 404 with `{"_tag":"SessionNotFoundError",...}`.
+    /// No case producing a 404 for a session that still exists was found.
+    /// Bypasses
+    /// `request()`'s generic status handling (unlike every other call in
+    /// this file) because the caller must distinguish that 404
+    /// (`SessionGone`, authoritative) from every other failure
+    /// (`Transport`) — collapsing them the way `request()` does for every
+    /// other endpoint would lose exactly the distinction this call exists
+    /// for.
+    pub async fn get_permissions(
+        &self,
+        session_id: &str,
+    ) -> std::result::Result<Vec<PermissionRequest>, GetPermissionsError> {
+        let path = format!("/session/{session_id}/permission");
+        match self
+            .send_raw(
+                reqwest::Method::GET,
+                &path,
+                None,
+                Some(DEFAULT_REQUEST_TIMEOUT),
+            )
+            .await
+        {
+            Ok(resp) => Self::finish_get_permissions(&path, resp).await,
+            Err(SendError::Fatal(e)) => Err(GetPermissionsError::Transport(e)),
+            Err(SendError::Retryable(reason)) => {
+                eprintln!("[bridge] opencode: {reason} on {path} — re-pairing once and retrying");
+                if let Err(e) = self.repair().await {
+                    return Err(GetPermissionsError::Transport(
+                        format!("re-pair after {reason} failed: {e}").into(),
+                    ));
+                }
+                match self
+                    .send_raw(
+                        reqwest::Method::GET,
+                        &path,
+                        None,
+                        Some(DEFAULT_REQUEST_TIMEOUT),
+                    )
+                    .await
+                {
+                    Ok(resp) => Self::finish_get_permissions(&path, resp).await,
+                    Err(SendError::Fatal(e)) => Err(GetPermissionsError::Transport(e)),
+                    Err(SendError::Retryable(reason2)) => Err(GetPermissionsError::Transport(
+                        format!(
+                            "opencode server unreachable — re-pair ({path} still {reason2} after re-pairing)"
+                        )
+                        .into(),
+                    )),
+                }
+            }
+        }
+    }
+
+    async fn finish_get_permissions(
+        path: &str,
+        resp: reqwest::Response,
+    ) -> std::result::Result<Vec<PermissionRequest>, GetPermissionsError> {
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(GetPermissionsError::SessionGone);
+        }
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| {
+            GetPermissionsError::Transport(
+                format!("{path}: failed reading response body: {e}").into(),
+            )
+        })?;
+        if !status.is_success() {
+            return Err(GetPermissionsError::Transport(
+                format!("{path} -> {status}: {text}").into(),
+            ));
+        }
+        let value: Value = serde_json::from_str(&text).map_err(|e| {
+            GetPermissionsError::Transport(
+                format!("{path}: invalid JSON response ({e}): {text}").into(),
+            )
+        })?;
+        let data = Self::data_field(path, value).map_err(GetPermissionsError::Transport)?;
+        serde_json::from_value(data).map_err(|e| GetPermissionsError::Transport(Box::new(e)))
     }
 
     pub async fn list_messages(&self, session_id: &str) -> Result<Vec<Message>> {

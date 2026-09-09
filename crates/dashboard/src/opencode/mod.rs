@@ -39,7 +39,7 @@ use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use opencode_client::sse::{Event, EventStream};
-use opencode_client::{Client, SessionInfo};
+use opencode_client::{Client, GetPermissionsError, PermissionRequest, SessionInfo};
 
 use crate::adapter::{HarnessAdapter, SessionEvent};
 use crate::project_identity::{DirResolver, GitDirResolver, ProjectIdentityCache};
@@ -50,7 +50,8 @@ use crate::session_state::{
 use crate::snapshot::{HarnessKind, ProjectId, SessionId, Timestamp};
 
 use mapper::{
-    HandoffError, MapperOutput, MessageFetch, OpenCodeIngressMapper, RestFailure, RestObservation,
+    HandoffError, MapperOutput, MessageFetch, OpenCodeIngressMapper, PermissionGate,
+    PermissionReconcileFetch, RestFailure, RestObservation,
 };
 
 /// This adapter's harness tag (`client.md` R1.5/R1.8).
@@ -215,6 +216,13 @@ async fn run_reconcile_sweep(
                 // the extra `GET /message` call on every sweep of every
                 // running session.
                 let mut messages = HashMap::new();
+                // Permission-list reconciliation (design §7): unconditional,
+                // unlike `list_messages` above — a gated session's own
+                // `status` field isn't yet confirmed to differ from plain
+                // `running` (design §8's tracked assumption), so gating this
+                // fetch on `is_running` risks silently never reconciling the
+                // one population this feature exists for.
+                let mut permissions = HashMap::new();
                 for info in &sessions {
                     if !is_running(info) {
                         let fetch = match client.list_messages(&info.id).await {
@@ -223,6 +231,7 @@ async fn run_reconcile_sweep(
                         };
                         messages.insert(info.id.clone(), fetch);
                     }
+                    permissions.insert(info.id.clone(), client.get_permissions(&info.id).await);
                 }
 
                 let mut runtime = shared.lock();
@@ -252,6 +261,28 @@ async fn run_reconcile_sweep(
                         admit_route(&mut runtime, &re_admission.native_id, info, true);
                     }
                 }
+
+                // Applied after the sweep's own observation/re-admission
+                // handling above, so each token reflects this pass's
+                // freshest route identity.
+                for info in &sessions {
+                    let Some(token) = runtime.mapper.begin_permission_reconcile(&info.id) else {
+                        continue;
+                    };
+                    let Some(result) = permissions.remove(&info.id) else {
+                        continue;
+                    };
+                    let fetch = permission_reconcile_fetch(result, true);
+                    let output = runtime.mapper.apply_permission_reconcile(
+                        &info.id,
+                        token,
+                        fetch,
+                        Timestamp::now(),
+                    );
+                    if commit_and_signal(&shared, &mut runtime, &output, &sink) {
+                        return;
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("[dashboard] opencode adapter: reconcile sweep failed: {e}");
@@ -271,6 +302,27 @@ async fn run_reconcile_sweep(
                 let output = runtime.mapper.map_rest_observation(observation);
                 if commit_and_signal(&shared, &mut runtime, &output, &sink) {
                     return;
+                }
+
+                // Design §7's "global failure counts too": `list_sessions`
+                // itself failed, so no per-session permission fetch happens
+                // this pass at all — fan one `TransportFailed` out to every
+                // currently-tracked session's `PermissionLane` so the
+                // sweep-paced failure bound still advances during a total
+                // outage instead of never reaching a per-session fetch.
+                for native_id in runtime.mapper.tracked_native_ids() {
+                    let Some(token) = runtime.mapper.begin_permission_reconcile(&native_id) else {
+                        continue;
+                    };
+                    let output = runtime.mapper.apply_permission_reconcile(
+                        &native_id,
+                        token,
+                        PermissionReconcileFetch::TransportFailed { sweep_paced: true },
+                        Timestamp::now(),
+                    );
+                    if commit_and_signal(&shared, &mut runtime, &output, &sink) {
+                        return;
+                    }
                 }
             }
         }
@@ -446,6 +498,7 @@ async fn fetch_and_commit_detail(
         },
         _ => MessageFetch::NotRequested,
     };
+    let permissions = client.get_permissions(native_id).await;
 
     let mut runtime = shared.lock();
     if runtime.stopped {
@@ -462,6 +515,21 @@ async fn fetch_and_commit_detail(
             // dropped — the sweep (or a later SSE frame) self-heals.
             Err(_) => return false,
             _ => {}
+        }
+    }
+
+    // This call site is event-driven (can fire many times in a burst under
+    // a gap storm), unlike the sweep's naturally rate-limited pass — a
+    // `TransportFailed` here never counts toward the failure bound
+    // (`permission_reconcile_fetch`'s `sweep_paced: false`).
+    if let Some(token) = runtime.mapper.begin_permission_reconcile(native_id) {
+        let fetch = permission_reconcile_fetch(permissions, false);
+        let output =
+            runtime
+                .mapper
+                .apply_permission_reconcile(native_id, token, fetch, Timestamp::now());
+        if commit_and_signal(shared, &mut runtime, &output, sink) {
+            return true;
         }
     }
 
@@ -676,6 +744,44 @@ fn is_running(info: &SessionInfo) -> bool {
 
 fn log_category(message: &str) {
     eprintln!("[dashboard] opencode adapter: {message}");
+}
+
+/// Translates one `GET /session/{id}/permission` result into the mapper's
+/// typed three-way outcome (design §7). `sweep_paced` distinguishes
+/// `run_reconcile_sweep`'s naturally rate-limited attempts from
+/// `fetch_and_commit_detail`'s event-driven ones — see
+/// `PermissionLane::on_reconcile_transport_failed`'s own doc for why that
+/// distinction exists.
+fn permission_reconcile_fetch(
+    result: Result<Vec<PermissionRequest>, GetPermissionsError>,
+    sweep_paced: bool,
+) -> PermissionReconcileFetch {
+    match result {
+        Ok(requests) => PermissionReconcileFetch::Current(to_permission_gates(requests)),
+        Err(GetPermissionsError::SessionGone) => PermissionReconcileFetch::SessionGone,
+        Err(GetPermissionsError::Transport(_)) => {
+            PermissionReconcileFetch::TransportFailed { sweep_paced }
+        }
+    }
+}
+
+/// Wire-to-mapper translation for one permission gate. Correlation is
+/// always the gate's own `id`, never `source.id` — deviates from the design
+/// doc's original "source.id preferred" contract; live-verified necessary
+/// (see `mapper.rs::permission_correlation`'s doc for the collision this
+/// avoids: a source.id-based correlation can equal a real `ToolId` that
+/// `session_state::machine.rs::on_tool_finished` independently auto-clears
+/// a wait for, falsely clearing a still-pending sibling gate's badge).
+/// Opencode wire knowledge stays in this adapter module, never reaching
+/// `mapper_permission.rs`'s pure logic.
+fn to_permission_gates(requests: Vec<PermissionRequest>) -> Vec<PermissionGate> {
+    requests
+        .into_iter()
+        .map(|request| PermissionGate {
+            correlation: request.id.clone(),
+            id: request.id,
+        })
+        .collect()
 }
 
 #[cfg(test)]

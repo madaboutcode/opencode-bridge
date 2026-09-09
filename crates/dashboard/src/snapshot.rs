@@ -135,10 +135,11 @@ pub enum AttentionState {
 }
 
 /// `NeedsYou`'s sub-state (widened from a `question: bool` flag): a plain
-/// nudge, an open question, or a permission prompt. The opencode adapter
-/// only ever produces `Nudge`/`Question` — `Permission` is Claude-only
-/// today (`claude/state.rs`'s `PermissionRequest`/`Notification
-/// { notification_type: "permission_prompt" }` mapping).
+/// nudge, an open question, or a permission prompt. Produced by both
+/// adapters: Claude's `claude/mapper.rs` (`PermissionRequest`/
+/// `Notification { notification_type: "permission_prompt" }`) and
+/// opencode's `opencode/mapper.rs` (`permission.asked`/`permission.replied`,
+/// via `PermissionLane`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum NeedsKind {
     Nudge,
