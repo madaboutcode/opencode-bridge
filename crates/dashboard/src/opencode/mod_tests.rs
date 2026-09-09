@@ -153,20 +153,19 @@ fn admit_route_completes_a_rest_proven_re_admission_with_a_fresh_key() {
     // Compute (but do not commit) a sweep that no longer lists ses_1: this
     // marks the fence entry tombstoned without removing it, modeling the
     // window between a tombstone decision and its own `publish_output`
-    // commit that a concurrent detail response could observe.
-    // `limit: 500, cursor: None` (this runtime's real, single-page request
-    // shape) is deliberately never trusted as a complete list by the sealed
-    // mapper (`opencode::mapper::map_sweep`'s `capped_without_cursor` rule) —
-    // a `cursor` here is a test-only stand-in for genuine pagination proof,
-    // needed to exercise the "complete sweep" branch this test targets.
+    // commit that a concurrent detail response could observe. Completeness
+    // (`opencode::mapper::map_sweep`'s `complete = sessions.len() < limit`,
+    // T09) is proven here by returning strictly fewer sessions than the
+    // requested page size — an empty list against `limit: 1` — not by any
+    // `cursor` value, which the completeness predicate does not consult.
     let sweep_token = runtime.mapper.begin_sweep();
     let tombstoning = runtime.mapper.map_rest_observation(RestObservation::Sweep {
         token: sweep_token,
         sessions: Ok(vec![]),
         messages: HashMap::new(),
         observed_at: Timestamp::now(),
-        limit: 0,
-        cursor: Some("test-cursor".to_string()),
+        limit: 1,
+        cursor: None,
     });
     assert_eq!(tombstoning.tombstones.len(), 1);
 
