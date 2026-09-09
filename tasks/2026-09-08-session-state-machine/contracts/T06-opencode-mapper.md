@@ -91,8 +91,11 @@ CLAUDE.md, "Testing").
     per-session watermarks. A route absent at sweep start, or whose key or
     generation changes before commit, is immune to that sweep's absence
     result; routes admitted or re-admitted after sweep start cannot be
-    tombstoned by it. `limit=500` with no cursor proof is capped/incomplete —
-    listed records are upserted, no absence tombstone emitted.
+    tombstoned by it. Completeness is proven by the returned count against
+    the requested page size (design doc line ~807-808's `len == 500`
+    wording): `sessions.len() < limit` is complete; `sessions.len() ==
+    limit` is capped/incomplete — listed records are upserted, no absence
+    tombstone emitted.
     An eligible tombstone transitions `Active` to `Quarantined` rather than
     deleting all route knowledge. Late SSE in quarantine may only trigger a
     fenced detail refresh and never directly re-admits or emits a canonical
@@ -120,8 +123,9 @@ CLAUDE.md, "Testing").
    identical duplicate starts and repeated terminals are idempotent, a
     conflicting duplicate start mutates nothing; rejected/failed/malformed
     responses emit nothing and preserve text on message-fetch failure while
-    preserving all fence state; a capped `limit=500` list upserts without a
-    tombstone; a sweep cannot tombstone a route admitted after it starts;
+    preserving all fence state; a capped list (`sessions.len() == limit`)
+    upserts without a tombstone; a sweep cannot tombstone a route admitted
+    after it starts;
     tombstone quarantine retains enough state for fenced late-SSE refresh;
     only current REST proof re-admits with a fresh key/generation; old
     generation detail/sweep responses are rejected; repeated question success,

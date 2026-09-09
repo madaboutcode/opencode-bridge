@@ -63,8 +63,9 @@
 //!   - An unmatched `called`, progress, or success produces no canonical
 //!     event.  A conflicting duplicate start does not replace the original
 //!     fragment or reopen a completed tool.
-//!   - A capped `limit=500` list without cursor proof upserts listed records
-//!     but never produces absence decisions.
+//!   - A sweep whose returned count reaches its requested limit
+//!     (`sessions.len() >= limit`) upserts listed records but never produces
+//!     absence decisions.
 //!   - A current successful detail response after a tombstone produces only a
 //!     re-admission decision; the caller must bind a fresh key and explicitly
 //!     complete re-admission before events can flow again.
@@ -245,10 +246,13 @@ pub(crate) enum RestObservation {
         sessions: Result<Vec<SessionInfo>, RestFailure>,
         messages: HashMap<String, MessageFetch>,
         observed_at: Timestamp,
-        /// The requested page size.  `500` without a cursor is explicitly
-        /// capped/incomplete by the contract, even if the server returned
-        /// exactly 500 records.
+        /// The requested page size.  Completeness is proven only when the
+        /// returned `sessions` length is strictly less than this value;
+        /// `sessions.len() >= limit` means the page may be capped and no
+        /// absence decision can be made from it (design doc line ~807-808).
         limit: usize,
+        /// Reserved forward hook for real cursor-based pagination proof; not
+        /// read by the completeness predicate today.
         cursor: Option<String>,
     },
 }
@@ -1242,7 +1246,7 @@ impl OpenCodeIngressMapper {
         mut messages: HashMap<String, MessageFetch>,
         observed_at: Timestamp,
         limit: usize,
-        cursor: Option<String>,
+        _cursor: Option<String>,
     ) -> MapperOutput {
         let baselines = self.fence.latest_sweep_baselines.clone();
         if !self.fence.can_commit_sweep(token) {
@@ -1257,8 +1261,12 @@ impl OpenCodeIngressMapper {
             return MapperOutput::default();
         }
 
-        let capped_without_cursor = limit == 500 && cursor.is_none();
-        let complete = !capped_without_cursor;
+        // design doc line ~807-808: completeness is proven by the returned
+        // count against the requested page size, not by the requested
+        // `limit` value alone.  `sessions.len() < limit` strictly proves the
+        // page is not capped; `sessions.len() >= limit` means it may be, so
+        // no absence decision can be made from it.
+        let complete = sessions.len() < limit;
         let mut output = MapperOutput::default();
         let mut listed = HashSet::with_capacity(sessions.len());
         let sweep_generation = self.fence.sweep_generation;
