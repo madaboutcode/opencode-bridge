@@ -55,10 +55,8 @@
 //!   - Claude parallel delivery ordering, question-tool failure/cancellation,
 //!     and resolution of an unprovable permission remain deferred by the
 //!     delivery profile.
-
-// T07 owns live adapter enrollment; until then this standalone mapper is
-// exercised through its module tests rather than called by production wiring.
-#![allow(dead_code)]
+//!   - Retired keys are retained for the life of the process to prevent
+//!     stale-reference aliasing; reclamation occurs only on process restart.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -66,16 +64,20 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::adapter::SessionEvent;
+use crate::adapter_identity::{materialize_publication, IdentityError, SessionIdentity};
 use crate::session_state::events::{
     AttentionDetail, CanonicalEvent, CanonicalEventKind, Descriptor, EventCause, SessionKey,
     ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
 };
+#[cfg(test)]
 use crate::session_state::machine::Transition;
+#[cfg(test)]
+use crate::session_state::publication::tool_started_receipt;
 use crate::session_state::publication::{
     ApplyReceipt, PublicationOutput, PublicationShell, PublicationSink, SinkClosed,
 };
 use crate::session_state::registry::{AdmissionError, SessionRegistry};
-use crate::snapshot::{NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp};
+use crate::snapshot::{NeedsKind, ProjectId, SessionId, Timestamp};
 use crate::text::looks_like_question;
 
 use super::action_line;
@@ -104,18 +106,6 @@ impl From<AdmissionError> for MapperError {
 struct NativeTarget {
     session_id: String,
     agent_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SessionIdentity {
-    pub(crate) session_id: SessionId,
-    pub(crate) parent_id: Option<SessionId>,
-    pub(crate) project_id: ProjectId,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IdentityError {
-    UnknownKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -796,31 +786,6 @@ impl ClaudeIngressMapper {
         }
     }
 
-    /// Materializes and publishes an adapter-owned Gone as one handoff. The
-    /// identity lookup occurs before enqueue; route/identity removal follows
-    /// only after the sink and registry both commit the tombstone.
-    pub(crate) fn publish_gone<S, F>(
-        &mut self,
-        registry: &mut SessionRegistry,
-        shell: &mut PublicationShell<S>,
-        target: SessionKey,
-        enqueue: &mut F,
-    ) -> Result<(), HandoffError>
-    where
-        S: PublicationSink,
-        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
-    {
-        let identities = &self.router.identities;
-        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
-            let event =
-                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
-            enqueue(event).map_err(HandoffError::Sink)
-        };
-        shell.publish_gone_with(registry, target, &mut identified_enqueue)?;
-        self.router.remove_session(target);
-        Ok(())
-    }
-
     pub(crate) fn heartbeat_tick<S, F>(
         &self,
         registry: &SessionRegistry,
@@ -863,49 +828,6 @@ impl ClaudeIngressMapper {
     }
 }
 
-fn materialize_publication(
-    identities: &HashMap<SessionKey, SessionIdentity>,
-    output: &PublicationOutput,
-) -> Result<SessionEvent, IdentityError> {
-    match output {
-        PublicationOutput::Snapshot {
-            target,
-            projection,
-            published_at,
-        } => {
-            let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
-            Ok(SessionEvent::Snapshot(Box::new(SessionSnapshot {
-                session_id: identity.session_id.clone(),
-                project_id: identity.project_id.clone(),
-                parent_id: identity.parent_id.clone(),
-                attention: projection.attention,
-                current_action: projection.current_action.clone(),
-                wire_title: projection.wire_title.clone(),
-                final_assistant_text: projection.final_assistant_text.clone(),
-                last_user_prompt: projection.last_user_prompt.clone(),
-                files_touched: projection.files_touched.clone(),
-                recent_actions: projection.recent_actions.clone(),
-                created_at: projection.created_at,
-                last_updated: *published_at,
-            })))
-        }
-        PublicationOutput::Gone { target } => {
-            let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
-            Ok(SessionEvent::Gone(identity.session_id.clone()))
-        }
-    }
-}
-
-/// Functional spelling retained for callers that keep the mapper object
-/// separate from their adapter loop.
-pub(crate) fn map_envelope(
-    mapper: &mut ClaudeIngressMapper,
-    registry: &mut SessionRegistry,
-    envelope: &ClaudeIpcEnvelope,
-) -> Result<Option<CanonicalEvent>, MapperError> {
-    mapper.map_envelope(registry, envelope)
-}
-
 fn canonical(
     target: SessionKey,
     observed_at: Timestamp,
@@ -919,23 +841,10 @@ fn canonical(
     }
 }
 
-fn tool_started_receipt(
-    event: &CanonicalEvent,
-    transition: &Transition,
-) -> Option<crate::session_state::ToolStartedReceipt> {
-    match &event.kind {
-        CanonicalEventKind::ToolStarted { id, .. }
-            if transition.semantic_change || transition.diagnostic.is_none() =>
-        {
-            Some(crate::session_state::ToolStartedReceipt {
-                target: event.target,
-                id: id.clone(),
-            })
-        }
-        _ => None,
-    }
-}
-
+// Test-only: production dispatch derives `PublicationOutcome` from
+// `ApplyReceipt` via `apply_and_publish`; only the pre-T07 `apply_event`
+// test helper below still needs to compute it directly.
+#[cfg(test)]
 fn publication_outcome(transition: &Transition) -> crate::session_state::PublicationOutcome {
     match transition.publication {
         crate::session_state::Publication::Silent => {

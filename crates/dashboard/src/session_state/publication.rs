@@ -174,7 +174,7 @@ pub struct ApplyReceipt {
     pub tool_started: Option<ToolStartedReceipt>,
 }
 
-fn tool_started_receipt(
+pub(crate) fn tool_started_receipt(
     event: &CanonicalEvent,
     transition: &Transition,
 ) -> Option<ToolStartedReceipt> {

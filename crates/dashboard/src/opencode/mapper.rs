@@ -90,11 +90,8 @@
 //!   - Completed call IDs are retained for the life of an admitted session so
 //!     a reconnect replay cannot reopen a completed tool.  Session removal is
 //!     the reclamation boundary for that history.
-
-// T07 owns the runtime call sites.  Keep this module enrolled now, as
-// contract v2 requires, without pretending that its private API is already
-// wired into the superseded adapter loop.
-#![allow(dead_code)]
+//!   - Retired keys are retained for the life of the process to prevent
+//!     stale-reference aliasing; reclamation occurs only on process restart.
 
 use std::collections::{HashMap, HashSet};
 
@@ -103,12 +100,13 @@ use opencode_client::{Message, SessionInfo};
 use serde_json::Value;
 
 use crate::adapter::SessionEvent;
+use crate::adapter_identity::{materialize_publication, IdentityError, SessionIdentity};
 use crate::session_state::events::{
     CanonicalEvent, CanonicalEventKind, ContentObservation, DescriptorObservation, EventCause,
     ObservedField, ObservedTurn, SessionKey, ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
 };
 use crate::session_state::publication::{PublicationOutput, PublicationSink, SinkClosed};
-use crate::snapshot::{NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp};
+use crate::snapshot::{NeedsKind, ProjectId, SessionId, Timestamp};
 use crate::text::{basename, collapse_newlines as collapse_text};
 
 const MAX_ID_BYTES: usize = 512;
@@ -124,6 +122,10 @@ pub(crate) const MAX_TOOL_NAME_FRAGMENTS_GLOBAL: usize = 8192;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RestFailure {
     Transport,
+    // Not yet constructed — opencode/mod.rs currently collapses every REST
+    // failure to Transport; distinguishing a malformed response is
+    // unimplemented, not deleted-on-purpose.
+    #[allow(dead_code)]
     Malformed,
 }
 
@@ -136,6 +138,11 @@ pub(crate) enum MessageFetch {
     Succeeded(Vec<Message>),
     /// The session response succeeded, but its dependent message request did
     /// not.  Text fields therefore remain `Keep`.
+    // The payload is not yet read anywhere — every match on this variant
+    // only checks for the Failed case itself (see RestFailure::Malformed's
+    // comment: the Transport/Malformed distinction is unimplemented, not
+    // deleted-on-purpose).
+    #[allow(dead_code)]
     Failed(RestFailure),
 }
 
@@ -150,12 +157,6 @@ pub(crate) struct DetailToken {
     key: SessionKey,
 }
 
-impl DetailToken {
-    pub(crate) fn operation_seq(self) -> u64 {
-        self.operation_seq
-    }
-}
-
 /// The token returned when a full session-list sweep is started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SweepToken {
@@ -164,6 +165,8 @@ pub(crate) struct SweepToken {
 }
 
 impl SweepToken {
+    // Test-only accessor: production code reads the private field directly.
+    #[cfg(test)]
     pub(crate) fn operation_seq(self) -> u64 {
         self.operation_seq
     }
@@ -278,18 +281,6 @@ struct ReAdmissionProof {
     last_detail_commit: u64,
     response_watermark: u64,
     sweep_generation: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SessionIdentity {
-    pub(crate) session_id: SessionId,
-    pub(crate) parent_id: Option<SessionId>,
-    pub(crate) project_id: ProjectId,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IdentityError {
-    UnknownKey,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,6 +579,10 @@ impl OpenCodeRefreshFence {
         self.sessions.get(native_id).map(|session| session.key)
     }
 
+    // Test-only: unlike Claude (which inherits a subagent's project identity
+    // from its parent route), OpenCode has no subagent concept, so
+    // production code never needs to resolve identity back from a key.
+    #[cfg(test)]
     fn identity_for_key(&self, key: SessionKey) -> Option<&SessionIdentity> {
         self.identities.get(&key)
     }
@@ -730,7 +725,6 @@ impl OpenCodeRefreshFence {
             && session.operation_watermark <= baseline.sweep_operation
             && session.input_watermark == baseline.input_watermark
             && session.detail_request_watermark == baseline.detail_request_watermark
-            && session.response_watermark >= baseline.response_watermark
             && session.response_watermark == baseline.response_watermark
     }
 }
@@ -789,6 +783,7 @@ impl OpenCodeIngressMapper {
         self.fence.key_for_native(native_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn identity_for_key(&self, key: SessionKey) -> Option<&SessionIdentity> {
         self.fence.identity_for_key(key)
     }
@@ -1383,39 +1378,6 @@ impl OpenCodeIngressMapper {
         self.fence.resolve_sweep(token);
         self.fence.last_sweep_commit = token.operation_seq;
         output
-    }
-}
-
-fn materialize_publication(
-    identities: &HashMap<SessionKey, SessionIdentity>,
-    output: &PublicationOutput,
-) -> Result<SessionEvent, IdentityError> {
-    match output {
-        PublicationOutput::Snapshot {
-            target,
-            projection,
-            published_at,
-        } => {
-            let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
-            Ok(SessionEvent::Snapshot(Box::new(SessionSnapshot {
-                session_id: identity.session_id.clone(),
-                project_id: identity.project_id.clone(),
-                parent_id: identity.parent_id.clone(),
-                attention: projection.attention,
-                current_action: projection.current_action.clone(),
-                wire_title: projection.wire_title.clone(),
-                final_assistant_text: projection.final_assistant_text.clone(),
-                last_user_prompt: projection.last_user_prompt.clone(),
-                files_touched: projection.files_touched.clone(),
-                recent_actions: projection.recent_actions.clone(),
-                created_at: projection.created_at,
-                last_updated: *published_at,
-            })))
-        }
-        PublicationOutput::Gone { target } => {
-            let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
-            Ok(SessionEvent::Gone(identity.session_id.clone()))
-        }
     }
 }
 

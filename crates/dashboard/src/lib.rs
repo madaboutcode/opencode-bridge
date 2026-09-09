@@ -18,6 +18,7 @@
 //! harness-agnostic and physically separate from `claude`/`opencode`.
 
 pub mod adapter;
+mod adapter_identity;
 pub mod claude;
 pub mod mosaic;
 pub mod naming;
