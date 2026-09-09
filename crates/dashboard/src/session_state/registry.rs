@@ -229,6 +229,11 @@ impl SessionRegistry {
     /// `publication.rs`'s heartbeat path to reuse.
     pub fn apply(&mut self, event: CanonicalEvent, now: Instant) -> Option<Transition> {
         let key = event.target;
+        // Captured before `event` moves into `machine.apply` below — Tier A
+        // debug logging (`logging/DESIGN.md`) needs the input kind after
+        // the transition is known, so it can log "kind X, transition Y" in
+        // one line rather than two.
+        let event_kind_for_log = event.kind.clone();
         let transition = {
             let entry = self.entries.get_mut(&key)?;
             if entry.gone_pending {
@@ -236,6 +241,7 @@ impl SessionRegistry {
             }
             entry.machine.apply(event, now)
         };
+        crate::logging::log_transition(&event_kind_for_log, &transition.publication);
 
         match &transition.publication {
             Publication::Snapshot(projection) => {

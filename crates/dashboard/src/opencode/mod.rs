@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc::UnboundedSender, watch};
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 
 use opencode_client::sse::{Event, EventStream};
 use opencode_client::{Client, SessionInfo};
@@ -348,6 +349,41 @@ async fn handle_sse_frame(
     event: &Event,
     sink: &UnboundedSender<SessionEvent>,
 ) -> bool {
+    // Tier A/B debug logging (`logging/DESIGN.md`): one `event_id` per raw
+    // ingested frame, carried on this span so every nested log call for
+    // this frame — the mapper decision, the state-machine transition — is
+    // correlated without threading an id parameter through their
+    // signatures. `.instrument` (not `.enter()`) because this span must
+    // stay live across the `.await` points below, and `Entered` guards are
+    // deliberately `!Send`, which `tokio::spawn`'s bound on this future
+    // would reject.
+    let event_id = crate::logging::next_event_id();
+    let span = tracing::info_span!(
+        "ingress",
+        event_id,
+        source = "opencode",
+        session_id = event.session_id.as_deref().unwrap_or("unknown"),
+    );
+    handle_sse_frame_inner(client, shared, event, sink)
+        .instrument(span)
+        .await
+}
+
+async fn handle_sse_frame_inner(
+    client: &Client,
+    shared: &Shared,
+    event: &Event,
+    sink: &UnboundedSender<SessionEvent>,
+) -> bool {
+    // `event.data` is the whole decoded SSE envelope (opencode-client's
+    // `sse::Event` doc comment), so its own byte size/keys stand in for the
+    // raw frame's — an approximation (re-serialized, not the original wire
+    // bytes) accepted for a debug log.
+    crate::logging::log_ingress(&event.kind, event.data.to_string().len(), &event.data);
+    if crate::logging::raw_capture_enabled() {
+        crate::logging::log_raw_payload(&event.kind, &event.data.to_string());
+    }
+
     let Some(native_id) = event.session_id.clone() else {
         return false;
     };

@@ -32,6 +32,14 @@ fn resolve_icon_mode() -> dashboard::mosaic::palette::IconMode {
 }
 
 fn main() -> ExitCode {
+    // Logging (`logging/DESIGN.md`) initializes before anything else,
+    // including the `claude-hook` dispatch below: the Claude raw-ingress
+    // point (`claude::hook::parse_hook_input`) runs inside that short-lived
+    // helper process, which returns before ever reaching the TUI-startup
+    // spot further down — initializing there only would leave the Claude
+    // source's Tier A/B logging unreachable.
+    dashboard::logging::init();
+
     // T04: the exact first argument `claude-hook` selects the hook helper
     // before icon-mode resolution, OpenCode pairing, or any TUI startup.
     // The helper runs in its own short-lived runtime (claude.md R11/R16).

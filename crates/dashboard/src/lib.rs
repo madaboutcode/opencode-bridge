@@ -16,10 +16,15 @@
 //! is a thin binary entry point on top of `shell::run`. `quota` owns the
 //! native provider registry and scheduler-backed quota snapshots —
 //! harness-agnostic and physically separate from `claude`/`opencode`.
+//! `logging` is the two-tier debug/observability log
+//! (`logging/DESIGN.md`) — file-only, never stdout/stderr, consumed by
+//! `main.rs` at startup and by ingress/mapper/state-machine call sites in
+//! `opencode`, `claude`, and `session_state`.
 
 pub mod adapter;
 mod adapter_identity;
 pub mod claude;
+pub mod logging;
 pub mod mosaic;
 pub mod naming;
 pub mod opencode;

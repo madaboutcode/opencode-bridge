@@ -40,6 +40,20 @@ chrono = "0.4"
 # without hand-written `Pin<Box<dyn Future<...>>>` boilerplate, which this
 # crate generates instead.
 async-trait = "0.1"
+# `logging` module (crates/dashboard/src/logging/DESIGN.md): the two-tier
+# debug log (event-ingress/mapper/state-machine trace, plus opt-in raw
+# payload capture) is built on `tracing`'s span/event model so the
+# event_id/source/session_id correlation set at ingress is inherited by
+# every nested log call automatically, without threading an id parameter
+# through business-logic function signatures.
+tracing = "0.1"
+# File-sink plumbing for the two-tier log (`logging/DESIGN.md`): `fmt`
+# layer + `env-filter` so a developer can also raise verbosity via
+# `RUST_LOG` for ad hoc debugging. Deliberately NOT `tracing-appender` —
+# the log writer is a hand-rolled synchronous `File`+rotation (see
+# `logging/writer.rs`), not routed through a background thread, so a
+# panic/abnormal exit can never lose buffered lines.
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dependencies.reqwest]
 # ClaudeProvider's `fetch()` (T02,

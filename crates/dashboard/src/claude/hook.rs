@@ -553,6 +553,13 @@ pub enum ParseOutcome {
 /// the record is built — the original JSON is never retained, stored, or
 /// forwarded (R14: "never retain the original `serde_json::Value`"). Values
 /// in rejected fields are never extracted at all.
+///
+/// Tier A/B debug logging (`logging/DESIGN.md`) for the raw payload this
+/// function receives is deliberately *not* wired in here: this module has
+/// no `crate::` dependencies (it is compiled standalone via `#[path]` in
+/// `tests/claude_ingress.rs`, which has no `dashboard::logging` to link
+/// against), so the caller — `command.rs::ClaudeHookCommand::run` — logs
+/// the raw ingress record immediately around this call instead.
 pub fn parse_hook_input(input: &str, received_at: ReceivedAt) -> ParseOutcome {
     if input.len() > MAX_HOOK_INPUT_BYTES {
         return dropped(DropReason::OversizedInput);

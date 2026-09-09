@@ -130,6 +130,41 @@ impl ClaudeHookCommand {
             }
         };
 
+        // Tier A/B debug logging (`logging/DESIGN.md`): this is the Claude
+        // raw ingress point (`hook.rs::parse_hook_input`'s own doc comment
+        // explains why the log call lives here rather than inside that
+        // module, which must stay `crate::`-free). A parse solely for
+        // logging, separate from `parse_hook_input`'s own real parse below
+        // — this module must not reach into `hook`'s internal
+        // `serde_json::Value` (R14: never retained, never shared out).
+        let event_id = crate::logging::next_event_id();
+        let raw_for_log = serde_json::from_str::<serde_json::Value>(input).ok();
+        let log_kind = raw_for_log
+            .as_ref()
+            .and_then(|raw| raw.get("hook_event_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let log_session_id = raw_for_log
+            .as_ref()
+            .and_then(|raw| raw.get("session_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let span = tracing::info_span!(
+            "ingress",
+            event_id,
+            source = "claude",
+            session_id = %log_session_id,
+        );
+        let _guard = span.enter();
+        if let Some(raw) = &raw_for_log {
+            crate::logging::log_ingress(&log_kind, input.len(), raw);
+        }
+        if crate::logging::raw_capture_enabled() {
+            crate::logging::log_raw_payload(&log_kind, input);
+        }
+
         match parse_hook_input(input, ReceivedAt::now()) {
             ParseOutcome::Accepted(record) => {
                 // Delivery needs a Tokio runtime; build it only after the

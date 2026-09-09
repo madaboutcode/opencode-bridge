@@ -1071,7 +1071,15 @@ impl OpenCodeIngressMapper {
                     outcome: ToolOutcome::Succeeded,
                 }
             }
-            _ => return None,
+            _ => {
+                // The single highest-value line in the whole two-tier debug
+                // log (`logging/DESIGN.md`): an opencode event kind with no
+                // canonical mapping at all is otherwise silently dropped
+                // here with no trace — this is exactly the gap that hid the
+                // opencode permission-required prompt from `agentgrid`.
+                crate::logging::log_unmapped_kind(kind);
+                return None;
+            }
         };
 
         Some(CanonicalEvent {
