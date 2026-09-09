@@ -575,3 +575,63 @@ an open escalation.
 
 Reversal: if T08 cannot consume the authoritative handoffs within its sealed
 boundary, stop and return to Decomposition; do not reopen T05/T06/T07 silently.
+
+## 2026-09-09 — T06 sweep-completeness defect: corrective T09 authorized
+
+Considered: ship T08 as-is with the defect noted only as a discovered
+limitation, versus treat it as deferrable (no matching item in `deferred.md`
+or the profile's deferral posture), versus a non-deferrable corrective task
+before T08's gate/M4 sign-off.
+
+Chosen: **Non-deferrable; corrective T09 authorized, T08 blocked on it.**
+T06's sealed `map_sweep` computed completeness from the *requested* `limit`
+value (`limit == 500 && cursor.is_none()`), which is a compile-time constant
+from the one real caller — `complete` was permanently `false` in production,
+so sweep-driven absence `Gone` could never fire. The legacy `reconcile.rs::
+sweep()` T08 deletes had no such gate and unconditionally tombstoned missing
+sessions, so this is a real regression against the release bar's "no
+regression in existing dashboard behavior" and supported workflow #2
+(OpenCode session lifecycle) — not one of the five approved deferrals, and
+per the delivery profile's own Finding Disposition, an evidenced defect
+against a supported workflow is Correct-now, not defer-with-trigger.
+
+Provenance correction: the escalation was first grounded in server-source
+evidence read from `/Users/ajeesh/projects/oss/opencode` — an unrelated
+open-source `opencode` v1 project. This product targets `opencode2`, a
+closed binary with no local source tree; that evidence was invalid and was
+retracted to the advisor before any contract was written on it. The actual
+basis is this run's own pre-existing design doc
+(`tasks/2026-09-08-session-state-machine.design.md` line ~807-808), which
+already specified `len == 500` (the *returned* count) as the capped/
+incomplete signal, predating T06. T06's sealed contract carried this forward
+only as the ambiguous shorthand "`limit=500` with no cursor proof is capped/
+incomplete," and the implementation checked the wrong field. This reclassifies
+the finding from an unverifiable design flaw resting on server internals to a
+plain implementation defect against T06's own already-correct contract
+intent — same severity and corrective-task requirement, sturdier evidence.
+
+T09 (new task number, not "T06 v4": M3 already signed off and its contracts
+are already committed on the run branch, so a corrective fix lands as new
+decomposition under M4 rather than rewriting committed history) is scoped to
+`opencode/mapper.rs`'s completeness predicate, its tests, and a wording-only
+correction to `contracts/T06-opencode-mapper.md` citing the design doc as
+source. T08's own diff is complete and independently reviewed clean (PASS,
+all 8 acceptance criteria) and does not need rework; it lands after T09,
+rebased and re-verified per the run's parallel-landing protocol.
+
+Why: T09 closes the exact predicate defect without reopening T06's fencing,
+quarantine, or re-admission internals, mirroring the T07-before-M3 precedent
+of a narrow corrective task ahead of a blocked gate rather than reworking
+green internals.
+
+Advisor verdict: `sol` ruled non-deferrable and authorized T09 on 2026-09-09,
+confirmed the reclassification after the provenance correction changed the
+diagnosis but not the disposition, and confirmed T09's contract and Review
+Frame as drafted. T09 passed its own gate the same day (`gates/T09-report.md`,
+pass 1 clean, no residuals).
+
+Reversal: if a future defect of this shape recurs (a completeness/fencing
+predicate that compiles but is unreachable against real caller values),
+promote "predicate reachability against real call sites" to a standing
+review check rather than treating each recurrence as a one-off corrective
+task.

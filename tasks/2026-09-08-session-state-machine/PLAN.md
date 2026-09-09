@@ -1,7 +1,8 @@
 # Session State Machine — Conductor Plan
 
-Status: **DECOMPOSITION M4** — M3 signed off after the corrective T07 seam;
-T08 contract and Review Frame are now authorized.
+Status: **MILESTONE M4** — T08 and corrective T09 both gated and landed on
+the run branch (`a66d201`); awaiting Sol's M4 sign-off, the run's final
+milestone.
 
 ## Goal
 
@@ -160,9 +161,24 @@ and milestone sign-off are recorded in `gates/M3-fit-review.md` and
 
 ## Decomposition — M4
 
-T08 remains a coarse planned task until its M4 contract is sealed; it owns live
-adapter migration, removal of superseded reducers, integrated regression
-coverage, and final spec sync.
+| id | task | gate | depends on |
+|---|---|---|---|
+| T08 | wire both adapters onto T05–T07, remove superseded reducers, regression, spec sync | reviewed, milestone-gate | T05, T06, T07 |
+| T09 | corrective: OpenCode sweep-completeness predicate fix | reviewed | T06; independent of T08 (disjoint files, lands first) |
+
+Both gated and landed: T09 `d5f972a`, T08 `a66d201` (original `64130e3` +
+post-T09-rebase test fix). See `gates/T09-report.md`, `gates/T08-report.md`.
+
+Contracts: `contracts/T08-live-adapter-migration.md`, sealed v1 with Review
+Frame (advisor `sol`, 2026-09-09). It owns live adapter migration, removal of
+superseded reducers, integrated regression coverage, and final spec sync.
+`contracts/T09-sweep-completeness-fix.md`, sealed v1 with Review Frame
+(advisor `sol`, 2026-09-09) — corrective task discovered while wiring T08:
+T06's sealed `map_sweep` checked the requested `limit` value instead of the
+returned `sessions.len()`, permanently disabling sweep-driven absence `Gone`
+in production. T08's own diff is complete and independently reviewed clean
+(PASS, all 8 acceptance criteria), but its gate and M4 sign-off wait on T09
+closing first (advisor ruling, 2026-09-09).
 
 ## Run Configuration
 
@@ -170,15 +186,19 @@ The user has explicitly overridden the earlier environment binding for the
 remaining run:
 
 - Advisor: `sol`, persistent for the run (spawned, named `advisor`) — judgment
-  role, not per-task loop mechanics.
+  role, not per-task loop mechanics. Agent type: `coder`.
 - Runner: the conductor session — reads and applies `refine-loop`, drives each
   implement/review pass, writes `gates/T##-report.md`, and commits at
   loop-pass. The harness limitation means no separate runner agent is used.
-- Implementer: `luna-high` for every remaining reviewed task.
-- Reviewer: a fresh `luna-high` agent, never the implementing agent, for every
-  remaining reviewed task.
+- Implementer: agent type `coder` for every remaining reviewed task.
+- Reviewer: a fresh Opus agent (`ask_opus`), never the implementing agent, for
+  every remaining reviewed task.
+- Bare/mechanical tasks: agent type `clerk`.
 - Per-task review mechanism: `refine-loop` only; the conductor preserves the
   independent reviewer boundary and the one-to-two-pass cap.
+- 2026-09-09 correction: prior agent names (`luna-high`) did not exist in this
+  session's environment. User-directed binding for the rest of the run:
+  reviewer is Opus, every other role is `coder` or `clerk` only.
 
 ## Git Policy
 
@@ -268,3 +288,19 @@ caller-supplied key lifecycle, and native/key/core-identity bindings. The fresh
 fit review found no residuals; Sol signed off M3 on 2026-09-09. T08
 decomposition is authorized with the boundary recorded in
 `gates/M3-fit-review.md` and `gates/M3-report.md`.
+
+T08's own diff gated clean (independent reviewer PASS, all 8 acceptance
+criteria), but while wiring it live the implementer surfaced a real
+production defect in T06's sealed `map_sweep`: it checked the requested
+`limit` value instead of the returned `sessions.len()`, permanently
+disabling sweep-driven absence `Gone`. Sol ruled it non-deferrable and
+authorized corrective T09 (scoped to `opencode/mapper.rs`'s completeness
+predicate and a T06 contract wording fix) ahead of T08's landing — see
+`decisions.md`'s 2026-09-09 entry for the full adjudication, including a
+provenance correction (an initial server-source claim was retracted; the
+actual basis is this run's own pre-existing design doc). T09 gated clean and
+landed first (`d5f972a`); merging it into T08's workspace before landing
+surfaced one more test that had gamed the old broken predicate
+(`admit_route_completes_a_rest_proven_re_admission_with_a_fresh_key`),
+fixed test-only (`a66d201`). Both are landed on the run branch. M4 is now
+ready for milestone review.
