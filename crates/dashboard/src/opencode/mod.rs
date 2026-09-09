@@ -206,12 +206,10 @@ impl HarnessAdapter for OpencodeAdapter {
 }
 
 /// One full reconcile sweep (R4): lists every current session, admits/binds
-/// any native route this runtime hasn't seen yet (T08's sweep pre-decision:
-/// admission happens *before* the sweep's fence token is minted, so a
-/// freshly bound route is stamped by [`mapper::OpenCodeIngressMapper::begin_sweep`]'s
-/// own watermark pass exactly like every already-known route, and its first
-/// observation publishes in this same pass rather than waiting a full
-/// interval), then maps and publishes the sweep's typed observation.
+/// any native route this runtime hasn't seen yet, conservatively fences a
+/// freshly bound route out of this in-flight sweep, then maps and publishes
+/// the sweep's typed observation. Its first observation is deferred until the
+/// next sweep when the route was absent from this pass's pre-fetch baseline.
 async fn run_reconcile_sweep(
     client: Arc<Client>,
     shared: Arc<Shared>,
@@ -224,6 +222,13 @@ async fn run_reconcile_sweep(
             return;
         }
 
+        let sweep_snapshot = {
+            let runtime = shared.lock();
+            if runtime.stopped {
+                return;
+            }
+            runtime.mapper.sweep_snapshot()
+        };
         match client.list_sessions().await {
             Ok(sessions) => {
                 health.note_sweep_ok(Instant::now());
@@ -261,7 +266,7 @@ async fn run_reconcile_sweep(
                         admit_route(&mut runtime, &info.id, info, false);
                     }
                 }
-                let token = runtime.mapper.begin_sweep();
+                let token = runtime.mapper.begin_sweep_at(sweep_snapshot.clone());
                 let observation = RestObservation::Sweep {
                     token,
                     sessions: Ok(sessions.clone()),
@@ -284,7 +289,12 @@ async fn run_reconcile_sweep(
                 // handling above, so each token reflects this pass's
                 // freshest route identity.
                 for info in &sessions {
-                    let Some(token) = runtime.mapper.begin_permission_reconcile(&info.id) else {
+                    let Some(token) = runtime.mapper.begin_permission_reconcile_at(
+                        &info.id,
+                        sweep_snapshot.permission_snapshot(&info.id),
+                    ) else {
+                        // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
+                        // routes without a pre-fetch permission snapshot are dropped this pass.
                         continue;
                     };
                     let Some(result) = permissions.remove(&info.id) else {
@@ -308,7 +318,7 @@ async fn run_reconcile_sweep(
                 if runtime.stopped {
                     return;
                 }
-                let token = runtime.mapper.begin_sweep();
+                let token = runtime.mapper.begin_sweep_at(sweep_snapshot.clone());
                 let observation = RestObservation::Sweep {
                     token,
                     sessions: Err(RestFailure::Transport),
@@ -329,7 +339,12 @@ async fn run_reconcile_sweep(
                 // sweep-paced failure bound still advances during a total
                 // outage instead of never reaching a per-session fetch.
                 for native_id in runtime.mapper.tracked_native_ids() {
-                    let Some(token) = runtime.mapper.begin_permission_reconcile(&native_id) else {
+                    let Some(token) = runtime.mapper.begin_permission_reconcile_at(
+                        &native_id,
+                        sweep_snapshot.permission_snapshot(&native_id),
+                    ) else {
+                        // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
+                        // routes without a pre-fetch permission snapshot are dropped this pass.
                         continue;
                     };
                     let output = runtime.mapper.apply_permission_reconcile(
@@ -509,6 +524,13 @@ async fn fetch_and_commit_detail(
     sink: &UnboundedSender<SessionEvent>,
     admit_if_unknown: bool,
 ) -> bool {
+    let detail_snapshot = {
+        let runtime = shared.lock();
+        if runtime.stopped {
+            return true;
+        }
+        runtime.mapper.detail_snapshot(native_id)
+    };
     let info: Result<SessionInfo, RestFailure> = client
         .get_session(native_id)
         .await
@@ -527,15 +549,24 @@ async fn fetch_and_commit_detail(
         return true;
     }
 
+    let mut admitted_here = false;
     if admit_if_unknown {
         match &info {
-            Ok(fresh) if runtime.mapper.key_for_native(native_id).is_none() => {
+            Ok(fresh)
+                if matches!(detail_snapshot, mapper::DetailSnapshot::Absent)
+                    && runtime.mapper.key_for_native(native_id).is_none() =>
+            {
                 admit_route(&mut runtime, native_id, fresh, false);
+                admitted_here = true;
             }
             // A transient failure fetching a never-seen route leaves it
             // unbound; the frame that triggered this fetch is simply
             // dropped — the sweep (or a later SSE frame) self-heals.
             Err(_) => return false,
+            // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
+            // a route admitted while this fetch was in flight belongs to newer
+            // state; drop this response without retrying it.
+            _ if matches!(detail_snapshot, mapper::DetailSnapshot::Absent) => return false,
             _ => {}
         }
     }
@@ -544,7 +575,10 @@ async fn fetch_and_commit_detail(
     // a gap storm), unlike the sweep's naturally rate-limited pass — a
     // `TransportFailed` here never counts toward the failure bound
     // (`permission_reconcile_fetch`'s `sweep_paced: false`).
-    if let Some(token) = runtime.mapper.begin_permission_reconcile(native_id) {
+    if let Some(token) = runtime
+        .mapper
+        .begin_permission_reconcile_at(native_id, Some(detail_snapshot))
+    {
         let fetch = permission_reconcile_fetch(permissions, false);
         let output =
             runtime
@@ -555,7 +589,14 @@ async fn fetch_and_commit_detail(
         }
     }
 
-    let Some(refresh) = runtime.mapper.begin_detail_refresh(native_id) else {
+    let refresh = if admitted_here {
+        runtime.mapper.begin_detail_refresh(native_id)
+    } else {
+        runtime
+            .mapper
+            .begin_detail_refresh_at(native_id, detail_snapshot)
+    };
+    let Some(refresh) = refresh else {
         // Still unbound: either the fetch above failed on a route this
         // caller wasn't asked to admit, or admission itself failed
         // (registry at capacity). Nothing further to do.
@@ -661,7 +702,6 @@ fn commit_and_signal(
         shell,
         normalized,
         Instant::now(),
-        Timestamp::now(),
         &mut enqueue,
     ) {
         Ok(_) => false,

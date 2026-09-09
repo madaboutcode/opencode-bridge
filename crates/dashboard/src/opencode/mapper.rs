@@ -172,6 +172,7 @@ pub(crate) struct DetailToken {
 pub(crate) struct SweepToken {
     operation_seq: u64,
     generation: u64,
+    route_operation_watermark: u64,
 }
 
 impl SweepToken {
@@ -194,6 +195,31 @@ pub(crate) struct PermissionReconcileToken {
     key: SessionKey,
     admission_generation: u64,
     permission_generation: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailSnapshot {
+    Known {
+        key: SessionKey,
+        admission_generation: u64,
+        input_watermark: u64,
+        sweep_watermark: u64,
+        permission_generation: u64,
+    },
+    Absent,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SweepSnapshot {
+    baselines: HashMap<String, SweepBaseline>,
+    route_operation_watermark: u64,
+    permissions: HashMap<String, DetailSnapshot>,
+}
+
+impl SweepSnapshot {
+    pub(crate) fn permission_snapshot(&self, native_id: &str) -> Option<DetailSnapshot> {
+        self.permissions.get(native_id).copied()
+    }
 }
 
 /// The typed outcome of one permission-list REST fetch (design §7's
@@ -659,8 +685,95 @@ impl OpenCodeRefreshFence {
         })
     }
 
+    fn detail_snapshot(&self, native_id: &str) -> DetailSnapshot {
+        let Some(session) = self.sessions.get(native_id) else {
+            return DetailSnapshot::Absent;
+        };
+        if session.tombstoned() {
+            return DetailSnapshot::Absent;
+        }
+        DetailSnapshot::Known {
+            key: session.key,
+            admission_generation: session.admission_generation,
+            input_watermark: session.input_watermark,
+            sweep_watermark: session.sweep_watermark,
+            permission_generation: session.permission.generation(),
+        }
+    }
+
+    fn detail_at(&mut self, native_id: &str, snapshot: DetailSnapshot) -> Option<DetailRefresh> {
+        let DetailSnapshot::Known {
+            key,
+            admission_generation,
+            input_watermark,
+            sweep_watermark,
+            ..
+        } = snapshot
+        else {
+            // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
+            // an absent pre-fetch route cannot mint a token; only the explicit
+            // unknown-route admission path may establish it.
+            return None;
+        };
+        let operation_seq = self.next_operation();
+        let session = self.sessions.get_mut(native_id)?;
+        session.detail_generation = session
+            .detail_generation
+            .checked_add(1)
+            .expect("OpenCode detail generation exhausted");
+        session.operation_watermark = operation_seq;
+        session.detail_request_watermark = operation_seq;
+        let token = DetailToken {
+            operation_seq,
+            generation: session.detail_generation,
+            input_watermark,
+            sweep_watermark,
+            admission_generation,
+            key,
+        };
+        session.latest_detail = Some(token);
+        Some(DetailRefresh {
+            native_id: native_id.to_string(),
+            token,
+        })
+    }
+
+    #[allow(dead_code)]
     fn sweep(&mut self) -> SweepToken {
-        let mut baselines = self.baselines();
+        self.sweep_at(self.sweep_snapshot())
+    }
+
+    fn sweep_snapshot(&self) -> SweepSnapshot {
+        let route_operation_watermark = self.operation_seq;
+        let baselines = self.baselines();
+        let permissions = self
+            .sessions
+            .iter()
+            .filter_map(|(id, s)| {
+                if s.tombstoned() {
+                    return None;
+                }
+                Some((
+                    id.clone(),
+                    DetailSnapshot::Known {
+                        key: s.key,
+                        admission_generation: s.admission_generation,
+                        input_watermark: s.input_watermark,
+                        sweep_watermark: s.sweep_watermark,
+                        permission_generation: s.permission.generation(),
+                    },
+                ))
+            })
+            .collect();
+        SweepSnapshot {
+            baselines,
+            route_operation_watermark,
+            permissions,
+        }
+    }
+
+    fn sweep_at(&mut self, snapshot: SweepSnapshot) -> SweepToken {
+        let mut baselines = snapshot.baselines;
         let operation_seq = self.next_operation();
         for session in self.sessions.values_mut() {
             session.operation_watermark = operation_seq;
@@ -676,6 +789,7 @@ impl OpenCodeRefreshFence {
         let token = SweepToken {
             operation_seq,
             generation: self.sweep_generation,
+            route_operation_watermark: snapshot.route_operation_watermark,
         };
         self.latest_sweep = Some(token);
         self.pending_sweep = Some(token);
@@ -860,7 +974,6 @@ impl OpenCodeIngressMapper {
         shell: &mut crate::session_state::PublicationShell<S>,
         output: MapperOutput,
         now: std::time::Instant,
-        published_at: Timestamp,
         enqueue: &mut F,
     ) -> Result<Vec<crate::session_state::ApplyReceipt>, HandoffError>
     where
@@ -880,17 +993,16 @@ impl OpenCodeIngressMapper {
         let mut receipts = Vec::new();
         while pending.next_event < pending.output.events.len() {
             let event = pending.output.events[pending.next_event].clone();
-            let receipt =
-                match self.apply_and_publish(registry, shell, event, now, published_at, enqueue) {
-                    Ok(Some(receipt)) => receipt,
-                    Ok(None) => {
-                        panic!("an emitted OpenCode event targets an admitted route")
-                    }
-                    Err(error) => {
-                        self.pending_output = Some(pending);
-                        return Err(error);
-                    }
-                };
+            let receipt = match self.apply_and_publish(registry, shell, event, now, enqueue) {
+                Ok(Some(receipt)) => receipt,
+                Ok(None) => {
+                    panic!("an emitted OpenCode event targets an admitted route")
+                }
+                Err(error) => {
+                    self.pending_output = Some(pending);
+                    return Err(error);
+                }
+            };
             receipts.push(receipt);
             pending.next_event += 1;
         }
@@ -913,7 +1025,6 @@ impl OpenCodeIngressMapper {
         shell: &mut crate::session_state::PublicationShell<S>,
         event: CanonicalEvent,
         now: std::time::Instant,
-        published_at: Timestamp,
         enqueue: &mut F,
     ) -> Result<Option<crate::session_state::ApplyReceipt>, HandoffError>
     where
@@ -926,7 +1037,7 @@ impl OpenCodeIngressMapper {
                 materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
             enqueue(event).map_err(HandoffError::Sink)
         };
-        shell.apply_and_publish_with(registry, event, now, published_at, &mut identified_enqueue)
+        shell.apply_and_publish_with(registry, event, now, &mut identified_enqueue)
     }
 
     pub(crate) fn heartbeat_tick<S, F>(
@@ -934,7 +1045,7 @@ impl OpenCodeIngressMapper {
         registry: &crate::session_state::SessionRegistry,
         shell: &mut crate::session_state::PublicationShell<S>,
         now: std::time::Instant,
-        published_at: Timestamp,
+        heartbeat_at: Timestamp,
         enqueue: &mut F,
     ) -> Result<Vec<SessionKey>, HandoffError>
     where
@@ -947,7 +1058,7 @@ impl OpenCodeIngressMapper {
                 materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
             enqueue(event).map_err(HandoffError::Sink)
         };
-        shell.heartbeat_tick_with(registry, now, published_at, &mut identified_enqueue)
+        shell.heartbeat_tick_with(registry, now, heartbeat_at, &mut identified_enqueue)
     }
 
     /// Materializes and publishes one absence tombstone as a single handoff.
@@ -978,13 +1089,34 @@ impl OpenCodeIngressMapper {
 
     /// Begins a detail request.  The returned token invalidates every older
     /// detail response for this native session.
+    #[allow(dead_code)]
     pub(crate) fn begin_detail_refresh(&mut self, native_id: &str) -> Option<DetailRefresh> {
         self.fence.detail(native_id)
     }
 
+    pub(crate) fn detail_snapshot(&self, native_id: &str) -> DetailSnapshot {
+        self.fence.detail_snapshot(native_id)
+    }
+
+    pub(crate) fn begin_detail_refresh_at(
+        &mut self,
+        native_id: &str,
+        snapshot: DetailSnapshot,
+    ) -> Option<DetailRefresh> {
+        self.fence.detail_at(native_id, snapshot)
+    }
+
     /// Begins a full list/sweep request.  A later sweep invalidates this one.
+    #[allow(dead_code)]
     pub(crate) fn begin_sweep(&mut self) -> SweepToken {
         self.fence.sweep()
+    }
+
+    pub(crate) fn sweep_snapshot(&self) -> SweepSnapshot {
+        self.fence.sweep_snapshot()
+    }
+    pub(crate) fn begin_sweep_at(&mut self, snapshot: SweepSnapshot) -> SweepToken {
+        self.fence.sweep_at(snapshot)
     }
 
     /// Maps one decoded SSE envelope.  The `Event` remains entirely inside
@@ -1336,6 +1468,17 @@ impl OpenCodeIngressMapper {
         }
     }
 
+    /// Test-only compatibility helper for beginning a permission-gate
+    /// reconciliation fetch without an explicit pre-fetch snapshot. Production
+    /// callers must use [`Self::begin_permission_reconcile_at`].
+    #[cfg(test)]
+    pub(crate) fn begin_permission_reconcile(
+        &self,
+        native_id: &str,
+    ) -> Option<PermissionReconcileToken> {
+        self.begin_permission_reconcile_at(native_id, Some(self.detail_snapshot(native_id)))
+    }
+
     /// Begins a permission-gate reconciliation fetch for `native_id`: the
     /// token captures this session's identity (`key`/`admission_generation`)
     /// and its `PermissionLane`'s own generation, so a response that arrives
@@ -1343,18 +1486,26 @@ impl OpenCodeIngressMapper {
     /// by [`Self::apply_permission_reconcile`]. `None` when the route is
     /// unknown or quarantined — no reconciliation for a route this mapper
     /// cannot currently trust.
-    pub(crate) fn begin_permission_reconcile(
+    pub(crate) fn begin_permission_reconcile_at(
         &self,
-        native_id: &str,
+        _native_id: &str,
+        snapshot: Option<DetailSnapshot>,
     ) -> Option<PermissionReconcileToken> {
-        let session = self.fence.sessions.get(native_id)?;
-        if session.tombstoned() {
+        let DetailSnapshot::Known {
+            key,
+            admission_generation,
+            permission_generation,
+            ..
+        } = snapshot?
+        else {
+            // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
+            // no permission reconcile may be minted without a trusted snapshot.
             return None;
-        }
+        };
         Some(PermissionReconcileToken {
-            key: session.key,
-            admission_generation: session.admission_generation,
-            permission_generation: session.permission.generation(),
+            key,
+            admission_generation,
+            permission_generation,
         })
     }
 
@@ -1378,6 +1529,12 @@ impl OpenCodeIngressMapper {
         };
         if session.key != token.key || session.admission_generation != token.admission_generation {
             crate::logging::log_dropped_frame("stale_route", "permission.reconcile");
+            return MapperOutput::default();
+        }
+        if session.permission.generation() != token.permission_generation {
+            // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
+            // reject every stale permission outcome, including gone and transport failures.
+            crate::logging::log_dropped_frame("stale_permission", "permission.reconcile");
             return MapperOutput::default();
         }
         let key = session.key;
@@ -1557,9 +1714,11 @@ impl OpenCodeIngressMapper {
             };
             let newer_route = self.fence.sessions.get(&info.id).is_some_and(|session| {
                 !baselines.contains_key(&info.id)
-                    && session.operation_watermark > token.operation_seq
+                    && session.operation_watermark > token.route_operation_watermark
             });
             if newer_route {
+                // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
+                // routes admitted or changed during the fetch are deferred to the next sweep.
                 continue;
             }
             let baseline_eligible = match baselines.get(&info.id) {
@@ -1567,6 +1726,8 @@ impl OpenCodeIngressMapper {
                 None => true,
             };
             if !baseline_eligible {
+                // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
+                // a baseline changed during the fetch is stale and is dropped without retry.
                 continue;
             }
             let Some(session) = self.fence.sessions.get_mut(&info.id) else {
@@ -1843,6 +2004,7 @@ fn observation_kind(
         }
     };
     CanonicalEventKind::SessionObserved {
+        source_updated_at: Timestamp::from_epoch_millis(info.time.updated),
         descriptor: DescriptorObservation {
             wire_title: observed_text(info.title.as_deref().map(bound_text)),
         },

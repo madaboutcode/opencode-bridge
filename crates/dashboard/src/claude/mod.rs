@@ -174,9 +174,6 @@ impl HarnessAdapter for ClaudeAdapter {
                             log_category("dropped (admission failed)");
                             continue;
                         }
-                        let observed_at = Timestamp::from_epoch_millis(
-                            envelope.record.received_at.epoch_millis() as i64,
-                        );
                         let mut enqueue =
                             |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
                         match mapper.map_and_publish(
@@ -184,7 +181,6 @@ impl HarnessAdapter for ClaudeAdapter {
                             &mut shell,
                             &envelope,
                             Instant::now(),
-                            observed_at,
                             &mut enqueue,
                         ) {
                             Ok(_) => {}

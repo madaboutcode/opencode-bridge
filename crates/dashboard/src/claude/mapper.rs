@@ -745,7 +745,6 @@ impl ClaudeIngressMapper {
         shell: &mut PublicationShell<S>,
         envelope: &ClaudeIpcEnvelope,
         now: Instant,
-        published_at: Timestamp,
         enqueue: &mut F,
     ) -> Result<Option<ApplyReceipt>, HandoffError>
     where
@@ -768,7 +767,6 @@ impl ClaudeIngressMapper {
             registry,
             event.clone(),
             now,
-            published_at,
             &mut identified_enqueue,
         ) {
             Ok(Some(receipt)) => {
@@ -791,7 +789,7 @@ impl ClaudeIngressMapper {
         registry: &SessionRegistry,
         shell: &mut PublicationShell<S>,
         now: Instant,
-        published_at: Timestamp,
+        heartbeat_at: Timestamp,
         enqueue: &mut F,
     ) -> Result<Vec<SessionKey>, HandoffError>
     where
@@ -804,7 +802,7 @@ impl ClaudeIngressMapper {
                 materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
             enqueue(event).map_err(HandoffError::Sink)
         };
-        shell.heartbeat_tick_with(registry, now, published_at, &mut identified_enqueue)
+        shell.heartbeat_tick_with(registry, now, heartbeat_at, &mut identified_enqueue)
     }
 
     /// Test-only compatibility helper for the pre-T07 standalone mapper
