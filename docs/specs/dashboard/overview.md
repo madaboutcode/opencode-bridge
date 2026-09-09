@@ -105,10 +105,12 @@ pointers below for detail this file doesn't carry.
 
 ## Data & active window
 
-- **R3** — A session counts as "active" based on how long ago agentgrid
-  last received an update for it, not on any single harness's own notion of
-  "last updated." A session is active if that time is within a configurable
-  window, `W`.
+- **R3** — A session counts as "active" from its latest evidenced freshness:
+  source-authoritative activity time for a state observation, local receipt
+  time for a real harness event, or firing time for an eligible synthetic
+  heartbeat. Merely listing, reconciling, or enqueueing an old session is not
+  activity and does not refresh it. A session is active if that freshness is
+  within a configurable window, `W`.
 
   Scenario: Given a session's last update arrived 5 minutes ago and `W` is
   10 minutes, when agentgrid evaluates that session, then it is
@@ -164,7 +166,8 @@ pointers below for detail this file doesn't carry.
   regardless of what its latest badge says. Nothing an adapter reports
   exempts a session from `W`.
 
-  While a turn or tool remains open, agentgrid publishes a complete synthetic
+  While a turn evidenced by a real start event or a tool remains open,
+  agentgrid publishes a complete synthetic
   snapshot every 30 seconds, at most once per eligible session per interval.
   The event that first makes the session eligible publishes normally; the
   first synthetic update is due 30 seconds after that actual publication.
@@ -172,6 +175,11 @@ pointers below for detail this file doesn't carry.
   state-derived lease, not a claim that the harness emitted new activity or
   proof that execution continues. They refresh the snapshot timestamp that
   `W` evaluates; they do not bypass `W`.
+
+  A REST observation that reports a turn open does not by itself establish a
+  heartbeat lease: it preserves the source's own update time until a real
+  turn/tool event arrives. This prevents old incomplete records from becoming
+  perpetually fresh on startup.
 
   A question or permission wait correlated to an open human-blocking tool is
   still an open tool and receives these updates while showing `NeedsYou`.

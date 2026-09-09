@@ -137,7 +137,7 @@ final on-screen form.
   A complete snapshot may be published because a real harness event was
   accepted, an external observation changed session semantics, or the fixed
   30-second open-turn/open-tool heartbeat in `overview.md` R3.4 became due.
-  Every snapshot carries both publication freshness (`last_updated`) and a
+  Every snapshot carries both active-window freshness (`last_updated`) and a
   monotonic per-session `activity_revision`. Real accepted harness events
   always advance the revision. Here “accepted” means a valid normalized event
   has reached an already-admitted session state machine—not merely that a raw
@@ -147,15 +147,16 @@ final on-screen form.
   when its semantic effect is a no-op or is refused by a safety bound. An external observation advances it only when
   the observation changes semantic or lifecycle state. A synthetic heartbeat
   and an unchanged observation do not advance it. This distinction lets the
-  core apply `W` to publication freshness while preserving dismissal across
+  core apply `W` to evidenced freshness while preserving dismissal across
   unchanged publications (`interactions.md` R7.2).
 
-  Publication freshness advances only when the complete snapshot is
-  successfully enqueued to the shared channel. Output capacity is obtained
-  before stamping it. If enqueue fails, the adapter stops rather than recording
-  a publication the core never received; already-accepted harness semantics
-  are not rolled back. The next heartbeat deadline is based on that successful
-  enqueue time.
+  For a real event, freshness is its local receipt time. For an external state
+  observation, freshness is the source-authoritative update time represented by
+  that observation; OpenCode REST uses `SessionInfo.time.updated`. An eligible
+  synthetic heartbeat uses its firing time. Enqueue time itself is not session
+  activity. If enqueue fails, the adapter stops rather than recording output
+  the core never received; already-accepted harness semantics are not rolled
+  back. The next heartbeat deadline is still based on successful enqueue time.
 
   **Why not a fine-grained event stream.** The rejected alternative was a
   normalized event stream (session created/updated, tool-call
@@ -183,8 +184,8 @@ final on-screen form.
   heartbeat event or incremental patch.
 
   Scenario: Given a heartbeat snapshot is prepared but its output enqueue
-  fails, when the adapter handles that failure, then publication freshness and
-  the next heartbeat deadline do not advance and the adapter runtime stops;
+  fails, when the adapter handles that failure, then no heartbeat freshness
+  reaches the core, the next heartbeat deadline does not advance, and the adapter runtime stops;
   no partial snapshot reaches the core.
 
   Scenario: Given an OpenCode `input.started` record has only stored a private
@@ -309,8 +310,8 @@ final on-screen form.
   currently treats long-quiet Claude sessions as idle; the adapter itself
   records receipt timestamps and removes nothing.
 
-  Publication freshness is not proof of new harness activity. Under R3.4, an
-  evidenced open turn or tool can generate synthetic complete snapshots until
+  Synthetic freshness is not proof of new harness activity. Under R3.4, a turn
+  evidenced by a real start event, or an open tool, can generate synthetic complete snapshots until
   its own terminal is received. If that terminal is dropped, those snapshots
   can continue indefinitely; agentgrid does not infer a terminal or expire the
   adapter-owned lifecycle. The user can dismiss the tile without affecting the
@@ -390,8 +391,8 @@ canonical project identity resolved through the same `ProjectIdentityCache`
 as the opencode adapter (R1.6, including the same documented degraded
   uncanonicalized fallback when a cwd cannot be resolved), and `created_at`
   and semantic timestamp bases from local hook receipt times
-  (`claude.md` R14). `last_updated` instead records the most recent complete
-  snapshot publication, including a synthetic heartbeat. Content and
+  (`claude.md` R14). `last_updated` records real-event receipt time or an
+  eligible synthetic heartbeat's firing time. Content and
 activity fields are populated only where an accepted event provides them and
 remain absent or unchanged otherwise. The adapter records receipt timestamps
 but implements no expiry or removal of its own: R3's active/idle window

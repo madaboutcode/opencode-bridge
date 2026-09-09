@@ -325,6 +325,7 @@ ObservedTurn =
   | ClosedNow { status_since, outcome, attention }
 
 SessionObserved {
+    source_updated_at: Timestamp,
     descriptor: DescriptorObservation<ObservedField<_>>,
     turn: ObservedTurn,
     content: ContentObservation<ObservedField<_>>,
@@ -527,23 +528,23 @@ The machine keeps:
    always increments it. An `ExternalObservation` increments it only when
    applying the observation changes semantic or lifecycle state. Heartbeats
    never increment it, and an unchanged observation never increments it.
-2. `last_semantic_change_at`: most recent event that changed facts/projection;
-   unchanged polls and heartbeats do not update it.
+2. `last_semantic_change_at`: most recent event that changed semantic facts;
+   source-freshness-only polls and heartbeats do not update it.
 3. `last_emitted_update_at`: last complete snapshot publication, real or
-   synthetic.
+   synthetic, retained as delivery bookkeeping rather than source activity.
 
-The proposed snapshot maps `SessionSnapshot::last_updated` to
-`last_emitted_update_at`, because W is about snapshot freshness, not a source
-clock. A complete snapshot also carries `activity_revision`. The core stores
+`SessionSnapshot::last_updated` maps to source-authoritative activity for an
+external observation, receipt time for a real event, or firing time for an
+eligible synthetic heartbeat. It does not map generic reconciliation/enqueue
+time to activity. A complete snapshot also carries `activity_revision`. The core stores
 `(SessionId, dismissed_activity_revision)` for a dismissed tile and reopens
 only when the snapshot revision is greater than the stored revision. `Gone`
 clears the stored dismissal. This exposes freshness and real-activity
 progression without exposing wire details.
 
-OpenCode `time.updated` and Claude receipt bases remain source/machine facts
-where needed. This deliberately differs from the current OpenCode projection,
-which fills `last_updated` from REST `time.updated`. **Parser type / Design
-choice.** Required spec amendments are in §10.
+OpenCode REST maps `time.updated` to `SessionObserved.source_updated_at`;
+Claude real events use their receipt bases. **Parser type / Design choice.**
+Required spec amendments are in §10.
 
 ### 5.5 Safety bounds and admission
 
@@ -595,9 +596,10 @@ The projection is complete whenever present. Every accepted `ExternalEvent`
 advances `activity_revision` exactly once and publishes a snapshot even when
 `semantic_change` is false or the semantic operation is refused by a bound or
 one-wait invariant. An `ExternalObservation` advances the revision and
-publishes when applying it changes semantic or lifecycle state; an unchanged
-observation never advances the revision and may be published only as an
-unchanged complete snapshot. “Rejected input” here means failure before
+publishes when applying it changes semantic/lifecycle state or advances
+authoritative source freshness. A freshness-only observation does not advance
+the revision; an observation with unchanged semantics and unchanged source
+freshness is silent. “Rejected input” here means failure before
 canonical commit—invalid canonical shape, unknown target, or failed machine
 admission—not a valid current external event whose semantic effect is a no-op
 or refused. Pre-commit rejection produces no transition and cannot mutate a
@@ -615,13 +617,13 @@ The shared scheduler asks machines whether a snapshot is due. It knows only
 ```text
 HEARTBEAT_INTERVAL = 30 seconds (fixed best effort)
 
-eligible if an open turn exists OR an open tool exists
+eligible if an event-started turn exists OR an open tool exists
 ```
 
 Publication is a two-step handoff. The machine prepares a complete projection;
-the publication shell first obtains output capacity, stamps the projection,
-and enqueues it. Only successful enqueue commits `last_emitted_update_at` and
-`next_due`. Semantic event state is already accepted and is not rolled back if
+the publication shell derives freshness from canonical source/event evidence
+(or heartbeat firing time) and enqueues it. Only successful enqueue commits
+`last_emitted_update_at` and `next_due`. Semantic event state is already accepted and is not rolled back if
 the output sink fails; sink failure terminates that adapter runtime instead of
 pretending a snapshot was published.
 
@@ -634,6 +636,8 @@ plus 30 seconds. Missed deadlines produce no catch-up bursts. A normal complete
 publication while still eligible likewise re-bases `next_due` from its
 committed publication time.
 
+An observed-open turn (`FirstObservedOpen`) does not establish a lease by
+itself: REST state at an old source timestamp is not proof of execution now.
 An active wait attached to an open human-blocking tool therefore keeps
 `NeedsYou` fresh. A human wait by itself never creates heartbeat eligibility;
 an uncorrelated wait ages through W only when no separate turn or tool remains
@@ -1192,7 +1196,7 @@ private fence are settled here.
    tool wait and document precedence `NeedsYou > open tool Running > open
    turn Running > terminal/Idle`. Do not add concurrent waits or UI.
 3. **`docs/specs/dashboard/client.md` R1.4/R1.7:** include synthetic whole
-   snapshots, define `last_updated` as publication freshness if retained, and
+   snapshots, define `last_updated` as source/event/heartbeat freshness, and
    document that a missing terminal may keep adapter-owned state fresh while
    `Gone` remains the only core removal message.
 4. **`docs/specs/dashboard/claude.md` R13/R14/R17:** correct the raw shapes
@@ -1205,7 +1209,7 @@ private fence are settled here.
    response commit, complete-sweep/`limit=500` tombstone eligibility, late-SSE
    re-admission rule, canonical ID-specific progress/success, REST's inability
    to fabricate per-tool outcomes, and captured ID-specific question success.
-6. **Snapshot/activity contract:** add generic publication freshness and the
+6. **Snapshot/activity contract:** add generic evidenced freshness and the
    machine-owned `activity_revision`; define dismissal as revision comparison;
    keep `last_semantic_change_at` exposure optional diagnostic work; treat
    `Running { turn_started }` naming as non-blocking; never call an external
