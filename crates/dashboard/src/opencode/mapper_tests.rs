@@ -1056,13 +1056,45 @@ fn rest_never_fabricates_a_tool_terminal() {
 }
 
 #[test]
-fn capped_limit_500_list_upserts_but_does_not_tombstone() {
+fn incomplete_sweep_below_limit_tombstones_a_missing_route() {
+    // Below the requested page size (sessions.len() < limit) strictly
+    // proves completeness, so a previously-known route absent from the
+    // page is genuinely gone.
     let mut mapper = OpenCodeIngressMapper::new();
     bind(&mut mapper, "ses_a", 1);
     let sweep = mapper.begin_sweep();
+    let sessions: Vec<SessionInfo> = (0..499)
+        .map(|i| info(&format!("extra_{i}"), None, None, 10))
+        .collect();
     let output = mapper.map_rest_observation(RestObservation::Sweep {
         token: sweep,
-        sessions: Ok(vec![info("ses_a", None, None, 10)]),
+        sessions: Ok(sessions),
+        messages: HashMap::new(),
+        observed_at: time(1),
+        limit: 500,
+        cursor: None,
+    });
+    assert_eq!(output.tombstones.len(), 1);
+    assert_eq!(output.tombstones[0].native_id, "ses_a");
+}
+
+#[test]
+fn capped_limit_500_list_upserts_but_does_not_tombstone() {
+    // sessions.len() == limit (the production page size) still cannot
+    // prove completeness: listed sessions upsert, but a previously-known
+    // route missing from the page must not be tombstoned.
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    bind(&mut mapper, "ses_missing", 2);
+    let sweep = mapper.begin_sweep();
+    let mut sessions: Vec<SessionInfo> = (0..499)
+        .map(|i| info(&format!("extra_{i}"), None, None, 10))
+        .collect();
+    sessions.push(info("ses_a", None, None, 10));
+    assert_eq!(sessions.len(), 500);
+    let output = mapper.map_rest_observation(RestObservation::Sweep {
+        token: sweep,
+        sessions: Ok(sessions),
         messages: HashMap::new(),
         observed_at: time(1),
         limit: 500,
@@ -1310,15 +1342,19 @@ fn malformed_sweep_preserves_a_quarantine_proof() {
 
 #[test]
 fn capped_incomplete_sweep_preserves_a_quarantine_proof() {
+    // The page hits its requested limit without ses_a in it, so
+    // sessions.len() >= limit keeps this sweep capped/incomplete; the
+    // pending re-admission proof must survive rather than being purged as
+    // if a complete sweep had proven the route genuinely absent.
     let mut mapper = quarantined_with_current_proof();
     let sweep = mapper.begin_sweep();
     assert!(!mapper.complete_re_admission("ses_a", key(2)));
     let output = mapper.map_rest_observation(RestObservation::Sweep {
         token: sweep,
-        sessions: Ok(vec![]),
+        sessions: Ok(vec![info("other_ses", None, None, 10)]),
         messages: HashMap::new(),
         observed_at: time(3),
-        limit: 500,
+        limit: 1,
         cursor: None,
     });
     assert!(output.events.is_empty());
