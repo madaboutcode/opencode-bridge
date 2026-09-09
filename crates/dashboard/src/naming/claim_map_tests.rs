@@ -300,6 +300,74 @@ fn freed_word_becomes_reclaimable_once_cooldown_condition_met() {
     );
 }
 
+// --- Revival: a returning session bypasses cooldown for its own word ---
+
+#[test]
+fn same_session_reclaims_its_own_word_immediately_despite_cooldown() {
+    let mut map = NamingClaimMap::new();
+    let proj = project("/tmp/revival-proj");
+
+    // Sentinel keeps the project/category alive across s1's release, same
+    // reasoning as the cooldown tests above.
+    let sentinel = session("sentinel");
+    map.claim_session(&proj, &sentinel, Timestamp::from_epoch_millis(0));
+
+    let s1 = session("s1");
+    let n1 = map.claim_session(&proj, &s1, Timestamp::from_epoch_millis(1));
+
+    // s1 goes away (e.g. SubagentStop) and comes right back under the same
+    // harness-native identity (a resumed/re-addressed session) — no other
+    // claim happens in between, so ordinarily the word would still be in
+    // cooldown.
+    map.release_session(&s1);
+    let n1_again = map.claim_session(&proj, &s1, Timestamp::from_epoch_millis(2));
+
+    assert_eq!(
+        n1.word, n1_again.word,
+        "a session returning under its own stable identity must get its previous word back, \
+         not be bumped to a different one by cooldown"
+    );
+}
+
+#[test]
+fn different_session_does_not_inherit_a_freed_word_during_cooldown() {
+    let mut map = NamingClaimMap::new();
+    let proj = project("/tmp/revival-proj-2");
+
+    let sentinel = session("sentinel");
+    map.claim_session(&proj, &sentinel, Timestamp::from_epoch_millis(0));
+
+    let s1 = session("s1");
+    let n1 = map.claim_session(&proj, &s1, Timestamp::from_epoch_millis(1));
+    map.release_session(&s1);
+
+    let category_index = map.category_of(&proj).unwrap().category_index;
+    let freed_idx = CATEGORIES[category_index]
+        .words
+        .iter()
+        .position(|&w| w == n1.word)
+        .unwrap();
+    let word_count = CATEGORIES[category_index].words.len();
+
+    // Force the actual collision case (a different identity whose own
+    // preferred index is exactly the freed one) rather than leaving it to
+    // chance — brute-force a candidate id, deterministic since
+    // preferred_index is a pure hash.
+    let colliding_id = (0..10_000u32)
+        .map(|i| format!("collider-{i}"))
+        .find(|candidate| preferred_index(candidate.as_bytes(), word_count) == freed_idx)
+        .expect("a colliding session id must exist within 10,000 tries");
+
+    let s2 = session(&colliding_id);
+    let n2 = map.claim_session(&proj, &s2, Timestamp::from_epoch_millis(2));
+
+    assert_ne!(
+        n2.word, n1.word,
+        "a different session must not receive a word still in cooldown from another identity, \
+         even when its own preferred index collides with the freed one"
+    );
+}
+
 // --- AC5: release on tombstone frees the claim ---
 
 #[test]

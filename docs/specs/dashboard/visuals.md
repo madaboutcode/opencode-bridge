@@ -265,11 +265,16 @@ action is `client.md`'s domain (R6.5).
   so it has to be pinned here rather than left to whichever order M3's
   adapter happens to deliver things in.
 
-  **Recycling (cooldown).** When a session ends, its word does not return
-  to the available pool immediately — enough *other* distinct words in that
-  category must be claimed first. This exists so a name doesn't start
-  pointing at a different session moments after the session that used to
-  hold it ends.
+  **Recycling (cooldown).** When a session ends, its word is withheld from
+  every *other* session for a while — enough other distinct words in that
+  category must be claimed first — so a name doesn't start pointing at a
+  different session moments after the session that used to hold it ends.
+  The session the word belonged to is not held to this: if it becomes live
+  again before any other session has claimed that word, it keeps its
+  previous name directly; if another session has already claimed it by
+  then, the returning session receives a new name instead, the same as any
+  other session would. Both hard guarantees below hold regardless, because
+  either way a session only ever takes a name nobody currently holds.
 
   **Guarantees — both hard, not just low-probability:**
   - No two sessions in the same live project ever show the same name.
@@ -316,7 +321,12 @@ action is `client.md`'s domain (R6.5).
   tombstone keeps its claim (and its seat) forever, leaking it out of the
   pool permanently. R1.7's exact threshold and treatment aren't decided
   yet; this coupling is recorded here so it's visible once R1.7 is
-  designed, rather than discovered later.
+  designed, rather than discovered later. Whatever that design settles on,
+  releasing a session for staleness must not forfeit its name: the
+  same-session-returns-first rule this section already states for an
+  explicit tombstone applies equally to a staleness release, or a session
+  absent long enough to be judged stale reopens this exact problem the
+  moment it comes back.
 
   [REVIEW: OPEN — capacity edge case] What happens when a capacity
   assumption above breaks — more live projects than curated categories, or
@@ -354,6 +364,13 @@ action is `client.md`'s domain (R6.5).
   forward to the next word that is both free and off cooldown; "Apollo"
   only becomes claimable again once enough other distinct words in that
   category have since been claimed and freed.
+
+  Scenario: Given a session holding "Apollo" ends and no other session in
+  its project has claimed "Apollo" since, when that same session becomes
+  live again, then it receives "Apollo" back directly, not a probed
+  substitute; given instead a different session already claimed "Apollo" in
+  the meantime, then the returning session receives a new name instead, the
+  same as it would if it had never held "Apollo" at all.
 
   Scenario: Given a project currently has two live sessions with different
   harness-native ids, when both have completed their word claims, then

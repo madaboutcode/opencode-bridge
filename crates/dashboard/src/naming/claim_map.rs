@@ -44,6 +44,17 @@
 //! jump straight back to a different session the moment the old one ends,
 //! without needing much of the list to cycle first.
 //!
+//! **Revival.** Cooldown gates a *different* session from inheriting a
+//! freed word; it was never meant to gate the session the word was freed
+//! from. A session whose harness-native identity is stable across a
+//! pause/resume (the ordinary case — see `client.md` R1.5) reclaims its own
+//! prior word directly the moment it's live again, skipping cooldown for
+//! that one word, as long as no one else has since taken it. Each
+//! `CooldownEntry` records `prev_owner` for exactly this check
+//! (`claim_word`). This can never weaken either hard guarantee: revival
+//! only ever claims a currently-unheld slot, and it can't cross categories,
+//! because cooldown state is itself category-scoped.
+//!
 //! # Capacity edge case — implementation choice, documented here
 //!
 //! Both hard guarantees assume live project count never exceeds the 10
@@ -133,6 +144,20 @@ enum WordSlot {
     Overflow(usize, u32),
 }
 
+/// A freed word's cooldown bookkeeping, plus who it was freed from. The
+/// `prev_owner` is what lets that exact session reclaim the word directly
+/// (see `claim_word`'s revival check) — cooldown exists to stop a
+/// *different* session from inheriting a name that used to mean someone
+/// else, never to stop the original session returning to its own name.
+struct CooldownEntry {
+    /// Distinct word indices newly claimed since this one was freed. Once
+    /// this set reaches `COOLDOWN_OTHER_WORDS`, the entry is removed and
+    /// the word is open to anyone.
+    others: HashSet<usize>,
+    /// The session this word belonged to when it was freed.
+    prev_owner: SessionId,
+}
+
 /// One category's live claim state. Lives independently of which
 /// project(s) currently hold the category, so cooldown bookkeeping for a
 /// word survives a project's claim ending and a different project taking
@@ -145,10 +170,8 @@ struct CategoryState {
     holders: Vec<ProjectId>,
     /// `word_holder[i]` is the session currently holding word `i`, if any.
     word_holder: Vec<Option<SessionId>>,
-    /// Freed word index -> distinct word indices newly claimed since it was
-    /// freed. A word is off cooldown once this set reaches
-    /// `COOLDOWN_OTHER_WORDS`; entries are removed once that happens.
-    cooldown: HashMap<usize, HashSet<usize>>,
+    /// Freed word index -> cooldown bookkeeping. See `CooldownEntry`.
+    cooldown: HashMap<usize, CooldownEntry>,
     /// Overflow (degrade-path) claims: `(word_index, suffix) -> session`.
     overflow_holder: HashMap<(usize, u32), SessionId>,
 }
@@ -294,6 +317,13 @@ impl NamingClaimMap {
     /// `project_id`. Returns the word index, the slot it was recorded in
     /// (for release bookkeeping), and the degrade suffix if the overflow
     /// path was used.
+    ///
+    /// A word currently in cooldown is still claimable by the exact session
+    /// it was freed from (`CooldownEntry::prev_owner`) — a session returning
+    /// to its own prior name is never the case cooldown exists to block.
+    /// This falls out of probing the same category-scoped table cooldown
+    /// already lives in, so it can never hand a session a word index that
+    /// meant something else in a different category.
     fn claim_word(
         &mut self,
         category_index: usize,
@@ -307,14 +337,27 @@ impl NamingClaimMap {
         let mut chosen = None;
         for offset in 0..word_count {
             let idx = (preferred + offset) % word_count;
-            if state.word_holder[idx].is_none() && !state.cooldown.contains_key(&idx) {
-                chosen = Some(idx);
-                break;
+            if state.word_holder[idx].is_some() {
+                continue;
+            }
+            match state.cooldown.get(&idx) {
+                None => {
+                    chosen = Some(idx);
+                    break;
+                }
+                Some(entry) if entry.prev_owner == *session_id => {
+                    chosen = Some(idx);
+                    break;
+                }
+                Some(_) => continue,
             }
         }
 
         if let Some(idx) = chosen {
             state.word_holder[idx] = Some(session_id.clone());
+            // No-op when `idx` had no cooldown entry; clears it when this
+            // was a same-session revival, since the word is live again.
+            state.cooldown.remove(&idx);
             note_new_claim(state, idx);
             return (idx, WordSlot::Normal(idx), None);
         }
@@ -357,7 +400,13 @@ impl NamingClaimMap {
             match slot {
                 WordSlot::Normal(idx) => {
                     state.word_holder[idx] = None;
-                    state.cooldown.insert(idx, HashSet::new());
+                    state.cooldown.insert(
+                        idx,
+                        CooldownEntry {
+                            others: HashSet::new(),
+                            prev_owner: session_id.clone(),
+                        },
+                    );
                 }
                 WordSlot::Overflow(idx, suffix) => {
                     // Synthetic overflow slots aren't part of the curated
@@ -425,9 +474,9 @@ impl NamingClaimMap {
 /// releasing any that just crossed `COOLDOWN_OTHER_WORDS`.
 fn note_new_claim(state: &mut CategoryState, claimed_idx: usize) {
     let mut ready = Vec::new();
-    for (&frozen_idx, others) in state.cooldown.iter_mut() {
-        others.insert(claimed_idx);
-        if others.len() >= COOLDOWN_OTHER_WORDS {
+    for (&frozen_idx, entry) in state.cooldown.iter_mut() {
+        entry.others.insert(claimed_idx);
+        if entry.others.len() >= COOLDOWN_OTHER_WORDS {
             ready.push(frozen_idx);
         }
     }
