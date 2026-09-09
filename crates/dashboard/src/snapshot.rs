@@ -187,11 +187,10 @@ pub struct SessionSnapshot {
     /// When the session itself was created — T10's claim-order resolution
     /// reads this (`visuals.md` R6.8, "claim order is pinned").
     pub created_at: Timestamp,
-    /// Refreshed on every snapshot this adapter emits for this session,
-    /// SSE- or reconcile-driven alike. This is deliberately a *different*
-    /// field from the per-state timestamp inside `attention` — it's what
-    /// `overview.md` R3's active/idle window filter reads (T12 computes
-    /// "active" from time-since-this-field, never from `attention`'s own
-    /// basis or any opencode-native "updated" value).
+    /// The latest timestamp that is allowed to keep this session inside the
+    /// active window: source-authoritative activity for a state observation,
+    /// receipt time for a real event, or firing time for an event-evidenced
+    /// synthetic heartbeat. This is deliberately different from both generic
+    /// enqueue time and the per-state display basis inside `attention`.
     pub last_updated: Timestamp,
 }

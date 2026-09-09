@@ -18,7 +18,8 @@
 //! guarantees that every `Publication::Snapshot(projection)` it returns is
 //! fresh as of that call, and every `ExternalEvent` always produces one
 //! (even on a semantic no-op or refusal) while an `ExternalObservation`
-//! produces one exactly when it changes state. So this registry caches the
+//! produces one when it changes state or advances authoritative source
+//! freshness. So this registry caches the
 //! most recent `SessionProjection` from each session's last
 //! `Publication::Snapshot` alongside that session's machine
 //! ([`cached_projection`](SessionRegistry::cached_projection)), and
@@ -26,15 +27,13 @@
 //! asking `machine.rs` for a fresh one. The cache is guaranteed non-stale by
 //! the time any session is heartbeat-due because every reducer path that
 //! flips `heartbeat_eligible()` from false to true also sets
-//! `semantic_change: true` — `on_turn_started` (always `ReduceOutcome::
-//! changed()`), `on_tool_started`'s successful-insert path (always
-//! `semantic_change: true`), and `apply_observed_turn`'s `OpenNow` arm when
-//! no turn was open (returns `true`, which `on_session_observed` folds into
-//! `ReduceOutcome::changed()`) are the only places eligibility can begin.
+//! `semantic_change: true` — `on_turn_started` and `on_tool_started`'s
+//! successful-insert path are the only places eligibility can begin. A
+//! REST-only observed-open turn does not create heartbeat eligibility.
 //! And `semantic_change: true` always yields `Publication::Snapshot`
 //! regardless of `EventCause`: an `ExternalEvent` snapshots unconditionally,
-//! and an `ExternalObservation` snapshots exactly when `semantic_change` is
-//! true (`machine.rs::apply`). So the same `apply` call that makes a session
+//! and an `ExternalObservation` snapshots when semantic state or source
+//! freshness advances (`machine.rs::apply`). So the same `apply` call that makes a session
 //! newly eligible always also refreshes this cache — there is no window
 //! where a session is eligible but its cached projection predates that
 //! eligibility.

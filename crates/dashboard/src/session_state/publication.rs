@@ -9,7 +9,7 @@
 //! ([`heartbeat_tick`](PublicationShell::heartbeat_tick)). Both funnel
 //! through the same enqueue-then-commit rule (design §6.2): a
 //! [`PublicationSink`] is asked to enqueue first, and only a successful
-//! enqueue commits this shell's own publication-freshness bookkeeping
+//! enqueue commits this shell's own heartbeat-scheduling bookkeeping
 //! (`next_due`). A failed enqueue commits nothing and is returned to the
 //! caller as [`SinkClosed`] — the future adapter runtime (T05/T06) is
 //! expected to stop itself on that error, since an unbounded sink only ever
@@ -22,8 +22,8 @@
 //! This module never constructs `adapter.rs::SessionEvent` or
 //! `snapshot::SessionSnapshot` — [`PublicationOutput`] is the generic,
 //! wire/layout-free shape design §8.6 calls for; converting it into the
-//! existing core boundary (resolving `SessionKey` to `SessionId`, stamping
-//! `last_updated`, boxing into `SessionEvent`) remains adapter-private and is
+//! existing core boundary (resolving `SessionKey` to `SessionId`, carrying
+//! active-window freshness, boxing into `SessionEvent`) remains adapter-private and is
 //! supplied to the `*_with` variants by the mapper handoff.
 //!
 //! # Why `next_due` lives here, not in `machine.rs`
@@ -62,9 +62,9 @@
 //!     [`PublicationOutput::Snapshot`]) or removal advice
 //!     ([`PublicationOutput::Gone`]) — no layout, dismissal, or wire/display
 //!     knowledge.
-//!   - A human wait alone never creates heartbeat eligibility (inherited
-//!     from `machine.rs`/`registry.rs`); a separate open turn or open tool
-//!     on the same session still heartbeats the complete projection,
+//!   - A human wait or REST-only observed-open turn alone never creates
+//!     heartbeat eligibility (inherited from `machine.rs`/`registry.rs`);
+//!     a real turn-start event or open tool still heartbeats the projection,
 //!     including that wait.
 //!
 //! EXPECTS:
@@ -79,7 +79,7 @@
 //!     burst — the next `heartbeat_tick` call simply re-bases from its own
 //!     `now`.
 //!   - A failed sink enqueue returns `Err(SinkClosed)` immediately, without
-//!     advancing `next_due` or publication freshness for the session that
+//!     advancing `next_due` or delivering heartbeat freshness for the session that
 //!     failed, and without attempting further due sessions in the same
 //!     `heartbeat_tick` call. Already-applied semantic state (the
 //!     `Transition` a `publish_event` call already committed to the
@@ -116,17 +116,17 @@ pub struct SinkClosed;
 /// What `PublicationShell` ever hands to a [`PublicationSink`] (design
 /// §8.6's "complete generic projection or removal advice"). No `SessionId`,
 /// no `last_updated`, no wire/layout field — resolving `target` to core
-/// identity and stamping publication freshness at the core boundary is the
+/// identity and carrying active-window freshness at the core boundary is the
 /// adapter-private publication shell's job, not this module's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicationOutput {
     Snapshot {
         target: SessionKey,
         projection: SessionProjection,
-        /// The wall-clock moment this shell stamped/committed the
-        /// publication (design §6.2's "stamps the projection, and enqueues
-        /// it"). A future adapter shell uses this as `last_updated`'s basis.
-        published_at: Timestamp,
+        /// Source activity for an external observation, receipt time for a
+        /// real event, or firing time for an eligible synthetic heartbeat.
+        /// This is the timestamp `SessionSnapshot::last_updated` exposes to W.
+        freshness_at: Timestamp,
     },
     Gone {
         target: SessionKey,
@@ -281,7 +281,6 @@ impl<S: PublicationSink> PublicationShell<S> {
         registry: &mut SessionRegistry,
         event: CanonicalEvent,
         now: Instant,
-        published_at: Timestamp,
     ) -> Result<Option<ApplyReceipt>, SinkClosed> {
         let sink = &mut self.sink;
         apply_and_publish_inner(
@@ -290,7 +289,6 @@ impl<S: PublicationSink> PublicationShell<S> {
             registry,
             event,
             now,
-            published_at,
             &mut |output| sink.enqueue(output),
         )
     }
@@ -304,7 +302,6 @@ impl<S: PublicationSink> PublicationShell<S> {
         registry: &mut SessionRegistry,
         event: CanonicalEvent,
         now: Instant,
-        published_at: Timestamp,
         enqueue: &mut F,
     ) -> Result<Option<ApplyReceipt>, E>
     where
@@ -316,7 +313,6 @@ impl<S: PublicationSink> PublicationShell<S> {
             registry,
             event,
             now,
-            published_at,
             enqueue,
         )
     }
@@ -329,10 +325,9 @@ impl<S: PublicationSink> PublicationShell<S> {
         registry: &mut SessionRegistry,
         event: CanonicalEvent,
         now: Instant,
-        published_at: Timestamp,
     ) -> Result<Option<Transition>, SinkClosed> {
         Ok(self
-            .apply_and_publish(registry, event, now, published_at)?
+            .apply_and_publish(registry, event, now)?
             .map(|receipt| receipt.transition))
     }
 
@@ -372,14 +367,14 @@ impl<S: PublicationSink> PublicationShell<S> {
         &mut self,
         registry: &SessionRegistry,
         now: Instant,
-        published_at: Timestamp,
+        heartbeat_at: Timestamp,
     ) -> Result<Vec<SessionKey>, SinkClosed> {
         let sink = &mut self.sink;
         heartbeat_tick_inner(
             &mut self.heartbeats,
             registry,
             now,
-            published_at,
+            heartbeat_at,
             &mut |output| sink.enqueue(output),
         )
     }
@@ -389,13 +384,13 @@ impl<S: PublicationSink> PublicationShell<S> {
         &mut self,
         registry: &SessionRegistry,
         now: Instant,
-        published_at: Timestamp,
+        heartbeat_at: Timestamp,
         enqueue: &mut F,
     ) -> Result<Vec<SessionKey>, E>
     where
         F: FnMut(PublicationOutput) -> Result<(), E>,
     {
-        heartbeat_tick_inner(&mut self.heartbeats, registry, now, published_at, enqueue)
+        heartbeat_tick_inner(&mut self.heartbeats, registry, now, heartbeat_at, enqueue)
     }
 }
 
@@ -405,7 +400,6 @@ fn apply_and_publish_inner<E, F>(
     registry: &mut SessionRegistry,
     event: CanonicalEvent,
     now: Instant,
-    published_at: Timestamp,
     enqueue: &mut F,
 ) -> Result<Option<ApplyReceipt>, E>
 where
@@ -416,16 +410,7 @@ where
             pending.event, event,
             "a pending publication must be retried with the same canonical event"
         );
-        let output = match pending.output {
-            PublicationOutput::Snapshot {
-                target, projection, ..
-            } => PublicationOutput::Snapshot {
-                target,
-                projection,
-                published_at,
-            },
-            PublicationOutput::Gone { target } => PublicationOutput::Gone { target },
-        };
+        let output = pending.output.clone();
         if let Err(error) = enqueue(output.clone()) {
             *pending_slot = Some(PendingPublication { output, ..pending });
             return Err(error);
@@ -456,7 +441,7 @@ where
             let output = PublicationOutput::Snapshot {
                 target,
                 projection: projection.clone(),
-                published_at,
+                freshness_at: projection.freshness_at,
             };
             (Some(output), PublicationOutcome::Snapshot)
         }
@@ -535,7 +520,7 @@ fn heartbeat_tick_inner<E, F>(
     heartbeats: &mut HeartbeatScheduler,
     registry: &SessionRegistry,
     now: Instant,
-    published_at: Timestamp,
+    heartbeat_at: Timestamp,
     enqueue: &mut F,
 ) -> Result<Vec<SessionKey>, E>
 where
@@ -558,7 +543,7 @@ where
         enqueue(PublicationOutput::Snapshot {
             target: key,
             projection,
-            published_at,
+            freshness_at: heartbeat_at,
         })?;
         heartbeats.record_publication(key, now, true);
         fired.push(key);

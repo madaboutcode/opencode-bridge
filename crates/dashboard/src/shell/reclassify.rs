@@ -6,7 +6,8 @@
 //! visibility into. This module is that core-side computation: it turns a
 //! stale `Running`/`NeedsYou` session into `Idle`, based on
 //! `SessionSnapshot::last_updated` — never `attention`'s own timestamp
-//! basis (turn-start/turn-end), never any opencode-native "updated" field.
+//! basis (turn-start/turn-end). Adapters populate that field from their
+//! authoritative source activity or an eligible synthetic heartbeat.
 
 use std::collections::HashMap;
 

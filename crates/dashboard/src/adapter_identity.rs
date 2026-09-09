@@ -35,7 +35,7 @@ pub(crate) fn materialize_publication(
         PublicationOutput::Snapshot {
             target,
             projection,
-            published_at,
+            freshness_at,
         } => {
             let identity = identities.get(target).ok_or(IdentityError::UnknownKey)?;
             Ok(SessionEvent::Snapshot(Box::new(SessionSnapshot {
@@ -50,7 +50,7 @@ pub(crate) fn materialize_publication(
                 files_touched: projection.files_touched.clone(),
                 recent_actions: projection.recent_actions.clone(),
                 created_at: projection.created_at,
-                last_updated: *published_at,
+                last_updated: *freshness_at,
             })))
         }
         PublicationOutput::Gone { target } => {

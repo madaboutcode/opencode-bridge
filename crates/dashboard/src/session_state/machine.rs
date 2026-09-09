@@ -73,7 +73,8 @@
 //!     `activity_revision` exactly once even when semantically refused or a
 //!     no-op; an `ExternalObservation` advances it only when application
 //!     changes state; only a real semantic/lifecycle change updates
-//!     `last_semantic_change_at`.
+//!     `last_semantic_change_at`. A newer authoritative source timestamp can
+//!     publish freshness without advancing either marker.
 //!
 //! EXPECTS:
 //!   - Serialized canonical events (one `apply` call per event, in receipt
@@ -199,6 +200,7 @@ struct SessionState {
     final_assistant_text: Option<String>,
     activity_revision: u64,
     last_semantic_change_at: Timestamp,
+    freshness_at: Timestamp,
     #[allow(dead_code)]
     // Bookkept for future diagnostic exposure (design §12, deferred item 4); not read yet.
     last_emitted_update_at: Timestamp,
@@ -207,9 +209,16 @@ struct SessionState {
 }
 
 impl SessionState {
-    /// §6.2: "eligible if an open turn exists OR an open tool exists."
+    /// A real turn-start event or open tool establishes a synthetic freshness
+    /// lease. A REST-only `FirstObservedOpen` turn does not: the observation
+    /// proves state at its source timestamp, not continuing execution now.
     fn heartbeat_eligible(&self) -> bool {
-        matches!(self.turn, Turn::OpenTurn { .. }) || !self.open_tools.is_empty()
+        matches!(
+            self.turn,
+            Turn::OpenTurn {
+                basis: TurnBasis::EventStarted(_)
+            }
+        ) || !self.open_tools.is_empty()
     }
 }
 
@@ -235,9 +244,7 @@ pub enum Diagnostic {
 /// The complete generic projection a publication shell (T04) later converts
 /// into the existing `SessionSnapshot` (design §5.1/§7). Contains every
 /// field the core boundary needs except identity (`SessionId`/`parent_id`,
-/// owned by the adapter-private publication shell, design §4.2) and
-/// publication freshness (`last_updated`, stamped by that shell only on
-/// successful enqueue, design §6.1 — never by this reducer).
+/// owned by the adapter-private publication shell, design §4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionProjection {
     pub attention: AttentionState,
@@ -248,13 +255,17 @@ pub struct SessionProjection {
     pub final_assistant_text: Option<String>,
     pub wire_title: Option<String>,
     pub created_at: Timestamp,
+    /// Latest source/event evidence allowed to refresh the active window.
+    /// A synthetic heartbeat overrides this only on its emitted snapshot.
+    pub freshness_at: Timestamp,
     pub activity_revision: u64,
 }
 
 /// What `apply` decided to publish (design §6.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Publication {
-    /// Nothing crossed the boundary — an unchanged `ExternalObservation`.
+    /// Nothing crossed the boundary — an `ExternalObservation` changed
+    /// neither semantic state nor authoritative source freshness.
     Silent,
     Snapshot(SessionProjection),
     /// `SessionEnded`: the adapter publication shell emits
@@ -353,6 +364,7 @@ impl SessionMachine {
                 final_assistant_text: None,
                 activity_revision: 0,
                 last_semantic_change_at: created_at,
+                freshness_at: created_at,
                 last_emitted_update_at: created_at,
                 next_heartbeat_due: None,
                 created_at,
@@ -391,6 +403,11 @@ impl SessionMachine {
             "SessionMachine::apply called with an event targeting a different session key"
         );
 
+        let incoming_freshness = event.freshness_at();
+        let freshness_advanced = incoming_freshness > self.state.freshness_at;
+        if freshness_advanced {
+            self.state.freshness_at = incoming_freshness;
+        }
         let was_eligible = self.state.heartbeat_eligible();
         let outcome = self.reduce(event.kind, event.observed_at);
         let is_eligible = self.state.heartbeat_eligible();
@@ -420,7 +437,7 @@ impl SessionMachine {
             match event.cause {
                 EventCause::ExternalEvent => Publication::Snapshot(self.project()),
                 EventCause::ExternalObservation => {
-                    if outcome.semantic_change {
+                    if outcome.semantic_change || freshness_advanced {
                         Publication::Snapshot(self.project())
                     } else {
                         Publication::Silent
@@ -449,6 +466,7 @@ impl SessionMachine {
                 self.on_session_started(descriptor)
             }
             CanonicalEventKind::SessionObserved {
+                source_updated_at: _,
                 descriptor,
                 turn,
                 content,
@@ -877,6 +895,7 @@ impl SessionMachine {
             final_assistant_text: self.state.final_assistant_text.clone(),
             wire_title: self.state.descriptor.wire_title.clone(),
             created_at: self.state.created_at,
+            freshness_at: self.state.freshness_at,
             activity_revision: self.state.activity_revision,
         }
     }
