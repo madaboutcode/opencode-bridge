@@ -737,7 +737,6 @@ fn claude_binding_is_committed_only_from_a_successful_handoff_receipt() {
             &mut shell,
             &start,
             Instant::now(),
-            Timestamp::from_epoch_millis(10),
             &mut |event| event_sink.enqueue(event),
         ),
         Err(super::HandoffError::Sink(SinkClosed))
@@ -751,7 +750,6 @@ fn claude_binding_is_committed_only_from_a_successful_handoff_receipt() {
             &mut shell,
             &start,
             Instant::now(),
-            Timestamp::from_epoch_millis(11),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap()
@@ -793,7 +791,6 @@ fn claude_identity_binding_resolves_child_snapshot_and_heartbeat_targets() {
             &mut shell,
             &pre("Bash", "child-tool", None, Some("worker"), "{}", 1),
             Instant::now(),
-            Timestamp::from_epoch_millis(2),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap();
@@ -838,7 +835,6 @@ fn map_and_publish_receipts_distinguish_overlapping_and_capacity_rejected_starts
             &mut shell,
             &pre("AskUserQuestion", "question-1", Some("p1"), None, "{}", 1),
             now,
-            Timestamp::from_epoch_millis(1),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap()
@@ -851,7 +847,6 @@ fn map_and_publish_receipts_distinguish_overlapping_and_capacity_rejected_starts
             &mut shell,
             &pre("AskUserQuestion", "question-2", Some("p2"), None, "{}", 2),
             now,
-            Timestamp::from_epoch_millis(2),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap()
@@ -876,7 +871,6 @@ fn map_and_publish_receipts_distinguish_overlapping_and_capacity_rejected_starts
                     10 + index as u64,
                 ),
                 now,
-                Timestamp::from_epoch_millis(10 + index as i64),
                 &mut |event| event_sink.enqueue(event),
             )
             .unwrap();
@@ -887,7 +881,6 @@ fn map_and_publish_receipts_distinguish_overlapping_and_capacity_rejected_starts
             &mut shell,
             &pre("Bash", "rejected", Some("rejected-prompt"), None, "{}", 100),
             now,
-            Timestamp::from_epoch_millis(100),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap()
@@ -944,7 +937,6 @@ fn child_no_id_attention_and_gone_use_the_child_identity_lifecycle() {
                 1,
             ),
             now,
-            Timestamp::from_epoch_millis(1),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap()
@@ -956,7 +948,6 @@ fn child_no_id_attention_and_gone_use_the_child_identity_lifecycle() {
             &mut shell,
             &permission(Some("child-prompt"), "Bash", 2),
             now,
-            Timestamp::from_epoch_millis(2),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap()
@@ -974,28 +965,18 @@ fn child_no_id_attention_and_gone_use_the_child_identity_lifecycle() {
     );
     event_sink.fail = true;
     assert!(matches!(
-        mapper.map_and_publish(
-            &mut registry,
-            &mut shell,
-            &gone,
-            now,
-            Timestamp::from_epoch_millis(3),
-            &mut |event| event_sink.enqueue(event),
-        ),
+        mapper.map_and_publish(&mut registry, &mut shell, &gone, now, &mut |event| {
+            event_sink.enqueue(event)
+        },),
         Err(HandoffError::Sink(SinkClosed))
     ));
     assert!(registry.contains(child));
     assert!(mapper.identity_for_key(child).is_some());
     event_sink.fail = false;
     mapper
-        .map_and_publish(
-            &mut registry,
-            &mut shell,
-            &gone,
-            now,
-            Timestamp::from_epoch_millis(4),
-            &mut |event| event_sink.enqueue(event),
-        )
+        .map_and_publish(&mut registry, &mut shell, &gone, now, &mut |event| {
+            event_sink.enqueue(event)
+        })
         .unwrap();
     assert!(!registry.contains(child));
     assert!(mapper.identity_for_key(child).is_none());
@@ -1031,7 +1012,6 @@ fn successful_gone_retires_claude_key_and_requires_a_fresh_admission_key() {
             &mut shell,
             &envelope(ClaudeEvent::SessionEnd { reason: None }, 1),
             Instant::now(),
-            Timestamp::from_epoch_millis(1),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap();

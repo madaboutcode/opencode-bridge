@@ -518,6 +518,7 @@ fn no_op_observation(at: i64, turn: ObservedTurn) -> CanonicalEvent {
     observation(
         at,
         CanonicalEventKind::SessionObserved {
+            source_updated_at: ts(at),
             descriptor: DescriptorObservation {
                 wire_title: ObservedField::Keep,
             },
@@ -552,7 +553,9 @@ fn observed_open_turn_preserves_event_start_basis_and_does_not_restart() {
         !t.semantic_change,
         "an OpenNow poll while already open must not restart the basis"
     );
-    assert!(matches!(t.publication, Publication::Silent));
+    let refreshed = expect_snapshot(t.publication);
+    assert_eq!(refreshed.freshness_at, ts(10));
+    assert_eq!(refreshed.activity_revision, 1);
 
     // Attention still reflects the original event-started basis (t=5), not
     // the later observation's timestamp (t=10).
@@ -564,6 +567,30 @@ fn observed_open_turn_preserves_event_start_basis_and_does_not_restart() {
             turn_started: ts(5)
         }
     );
+}
+
+#[test]
+fn rest_only_observed_open_turn_does_not_create_a_heartbeat_lease() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+
+    let transition = m.apply(
+        no_op_observation(
+            10,
+            ObservedTurn::OpenNow {
+                observed_open_at: ts(10),
+            },
+        ),
+        now,
+    );
+
+    assert!(transition.semantic_change);
+    assert_eq!(m.next_heartbeat_due(), None);
+    let projection = expect_snapshot(transition.publication);
+    assert!(matches!(
+        projection.attention,
+        AttentionState::Running { .. }
+    ));
 }
 
 /// Scenario 7b: an observed terminal closes only the turn, leaving any open
@@ -604,6 +631,7 @@ fn failed_observed_field_keeps_prior_state_and_explicit_absence_clears_it() {
     let set = observation(
         0,
         CanonicalEventKind::SessionObserved {
+            source_updated_at: ts(0),
             descriptor: DescriptorObservation {
                 wire_title: ObservedField::Keep,
             },
@@ -618,16 +646,21 @@ fn failed_observed_field_keeps_prior_state_and_explicit_absence_clears_it() {
     let p1 = expect_snapshot(t1.publication);
     assert_eq!(p1.last_user_prompt.as_deref(), Some("hi"));
 
-    // A failed dependent fetch maps to Keep — prior value survives, and the
-    // observation is a semantic no-op.
+    // A failed dependent fetch maps to Keep — prior value survives and the
+    // observation is a semantic no-op, while its newer authoritative source
+    // timestamp still refreshes W without advancing activity revision.
     let t2 = m.apply(no_op_observation(1, ObservedTurn::NoTurnFact), now);
     assert!(!t2.semantic_change);
-    assert!(matches!(t2.publication, Publication::Silent));
+    let p2 = expect_snapshot(t2.publication);
+    assert_eq!(p2.last_user_prompt.as_deref(), Some("hi"));
+    assert_eq!(p2.freshness_at, ts(1));
+    assert_eq!(p2.activity_revision, 1);
 
     // Explicit absence clears it.
     let clear = observation(
         2,
         CanonicalEventKind::SessionObserved {
+            source_updated_at: ts(2),
             descriptor: DescriptorObservation {
                 wire_title: ObservedField::Keep,
             },
@@ -782,6 +815,7 @@ fn activity_revision_and_semantic_change_are_independent_of_each_other() {
         observation(
             4,
             CanonicalEventKind::SessionObserved {
+                source_updated_at: ts(4),
                 descriptor: DescriptorObservation {
                     wire_title: ObservedField::Set("title".to_string()),
                 },

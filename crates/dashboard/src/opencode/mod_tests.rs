@@ -1,20 +1,25 @@
 //! Shared-machine runtime coverage (T08). These tests drive the real
 //! runtime helpers (`admit_route`, `commit_and_signal`, `run_heartbeat_loop`)
-//! against the sealed T06 `OpenCodeIngressMapper` and the shared
-//! `session_state` registry/publication seam — no network I/O (per the T08
-//! plan's testing strategy, real REST/SSE stay outside unit tests; the
-//! sweep/SSE loops' own `Client`-driven glue is exercised manually/in the
-//! live app, the same way the pre-T08 adapter's `run_reconcile_sweep`/
-//! `run_sse_loop` never had direct unit coverage either — only their pure
-//! per-event/per-response logic did).
+//! against the sealed T06 `OpenCodeIngressMapper` and shared
+//! `session_state` registry/publication seam. The detail-refresh regression
+//! below also drives `handle_sse_frame_inner` through a controlled local HTTP
+//! fixture, so the real Client and REST ordering are covered without an
+//! external OpenCode service.
 
 use super::*;
 use crate::health::{derive_opencode, health_channel, OpencodeState, SWEEP_FRESH};
 use crate::project_identity::{DirResolver, GitDirResolver};
+use crate::shell::{reclassify::reclassify, window::Window};
 use crate::snapshot::{AttentionState, SessionId};
 use opencode_client::{SessionLocation, SessionTime};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 fn dir() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -51,6 +56,209 @@ fn info(
         subpath: None,
         parent_id: None,
     }
+}
+
+fn wire_info(session: &SessionInfo) -> serde_json::Value {
+    serde_json::json!({
+        "id": session.id,
+        "outcome": session.outcome,
+        "time": {
+            "created": session.time.created,
+            "updated": session.time.updated,
+            "idle": session.time.idle,
+        },
+        "cost": session.cost,
+        "tokens": session.tokens,
+        "title": session.title,
+        "location": session.location.as_ref().map(|location| {
+            serde_json::json!({"directory": location.directory})
+        }),
+        "projectID": session.project_id,
+        "subpath": session.subpath,
+        "parentID": session.parent_id,
+    })
+}
+
+fn event(session: &str, seq: i64, kind: &str) -> opencode_client::sse::Event {
+    opencode_client::sse::Event {
+        kind: kind.to_string(),
+        session_id: Some(session.to_string()),
+        seq: Some(seq),
+        data: serde_json::json!({"data": {"sessionID": session}}),
+    }
+}
+
+async fn controlled_detail_server(
+    stale: SessionInfo,
+    fresh: SessionInfo,
+) -> (
+    String,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let first = Arc::new(AtomicBool::new(true));
+    let reached_tx = Arc::new(std::sync::Mutex::new(Some(reached_tx)));
+    let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let stale = stale.clone();
+            let fresh = fresh.clone();
+            let first = Arc::clone(&first);
+            let reached_tx = Arc::clone(&reached_tx);
+            let release_rx = Arc::clone(&release_rx);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let Ok(read) = stream.read(&mut buffer).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let path = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let is_first_detail = path == "/api/session/ses_1"
+                    && first
+                        .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok();
+                if is_first_detail {
+                    reached_tx
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("single blocked detail")
+                        .send(())
+                        .expect("test still waiting for blocked detail");
+                    let receiver = release_rx.lock().unwrap().take().expect("single release");
+                    receiver.await.expect("release detail");
+                }
+                let body = match path.as_str() {
+                    "/api/session/ses_1" => {
+                        serde_json::json!({
+                            "data": wire_info(if is_first_detail { &stale } else { &fresh })
+                        })
+                    }
+                    "/api/session/ses_1/message" => serde_json::json!({"data": []}),
+                    "/api/session/ses_1/permission" => serde_json::json!({"data": []}),
+                    _ => serde_json::json!({"data": []}),
+                };
+                let body = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (
+        format!("http://{address}/api"),
+        reached_rx,
+        release_tx,
+        task,
+    )
+}
+
+/// The detail request started by the first live turn must not be allowed to
+/// close a newer live turn merely because its response arrives later.
+#[tokio::test]
+async fn stale_detail_response_cannot_close_newer_live_turn() {
+    let stale = info("ses_1", Some("success"), Some(10), 10, 1);
+    let fresh = info("ses_1", None, None, 20, 1);
+    let (base_url, reached, release, server) = controlled_detail_server(stale, fresh).await;
+    let client = Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ));
+    let shared = Arc::new(Shared::new());
+    let (sink, mut events) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+
+    {
+        let mut runtime = shared.lock();
+        assert!(admit_route(
+            &mut runtime,
+            "ses_1",
+            &info("ses_1", None, None, 1, 1),
+            false
+        ));
+    }
+
+    let first_event = event("ses_1", 1, "session.execution.started");
+    let first_client = Arc::clone(&client);
+    let first_shared = Arc::clone(&shared);
+    let first_sink = sink.clone();
+    let first = tokio::spawn(async move {
+        handle_sse_frame_inner(&first_client, &first_shared, &first_event, &first_sink).await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), reached)
+        .await
+        .expect("timed out waiting for the fixture to receive the original detail request")
+        .expect("fixture dropped the original detail handshake");
+
+    // These are newer live boundaries, and must commit while the original
+    // detail request is still in flight.
+    handle_sse_frame_inner(
+        &client,
+        &shared,
+        &event("ses_1", 2, "session.execution.succeeded"),
+        &sink,
+    )
+    .await;
+    handle_sse_frame_inner(
+        &client,
+        &shared,
+        &event("ses_1", 3, "session.execution.started"),
+        &sink,
+    )
+    .await;
+
+    release.send(()).expect("release original detail request");
+    tokio::time::timeout(std::time::Duration::from_secs(2), first)
+        .await
+        .expect("timed out waiting for the original SSE handler after releasing detail")
+        .expect("original SSE handler panicked");
+
+    let mut latest_snapshot = None;
+    while let Ok(event) = events.try_recv() {
+        if let SessionEvent::Snapshot(snapshot) = event {
+            latest_snapshot = Some(snapshot);
+        }
+    }
+    let snapshot = latest_snapshot.expect("final published snapshot");
+    assert!(
+        matches!(snapshot.attention, AttentionState::Running { .. }),
+        "newer live turn must remain visibly running: {:?}",
+        snapshot.attention
+    );
+
+    let runtime = shared.lock();
+    let key = runtime.mapper.key_for_native("ses_1").expect("bound route");
+    assert!(
+        runtime.registry.heartbeat_eligible(key),
+        "stale REST detail must not close the newer live turn"
+    );
+    server.abort();
 }
 
 #[test]
@@ -112,13 +320,18 @@ async fn admit_route_then_sweep_observation_publishes_first_snapshot() {
     assert_eq!(snapshot.session_id, SessionId::new(KIND, "ses_1"));
     assert_eq!(snapshot.project_id.as_path(), repo_root());
     assert_eq!(
-        snapshot.attention,
-        AttentionState::Running {
-            // A running session with no prior tracked turn basis first
-            // observes its turn open at this observation's own timestamp
-            // (`session_state::machine.rs`'s `FirstObservedOpen`).
-            turn_started: observed_at
-        }
+        snapshot.last_updated,
+        Timestamp::from_epoch_millis(running.time.updated),
+        "cold-start publication must preserve OpenCode's source activity time"
+    );
+    let classified = reclassify(
+        vec![*snapshot],
+        Timestamp::from_epoch_millis(running.time.updated + 16 * 60_000),
+        Window::Minutes(15),
+    );
+    assert!(
+        matches!(classified[0].attention, AttentionState::Idle { .. }),
+        "an old session must be outside W immediately after cold-start reconciliation"
     );
 }
 
@@ -205,17 +418,13 @@ fn admit_route_completes_a_rest_proven_re_admission_with_a_fresh_key() {
     assert_ne!(old_key, new_key, "re-admission must bind a fresh key");
 }
 
-/// Proves the 30-second heartbeat lane is wired to the same serialized
-/// mapper/registry/publication state `run_reconcile_sweep`/`run_sse_loop`
-/// share: an open turn is heartbeat-eligible, so once the fixed
-/// `HEARTBEAT_INTERVAL` elapses the runtime must publish one synthetic
-/// complete snapshot with no further input. This waits slightly over the
-/// real, fixed interval — it cannot be sped up without mocking
-/// `std::time::Instant`, which the sealed `session_state` module does not
-/// support.
+/// A REST-only open observation is not proof that an old incomplete session
+/// is executing now. It publishes with source freshness but acquires no
+/// synthetic heartbeat lease; otherwise the first heartbeat would resurrect
+/// it forever after W correctly hid the cold-start snapshot.
 #[tokio::test]
-async fn open_turn_heartbeats_through_the_runtime() {
-    let shared = std::sync::Arc::new(Shared::new());
+async fn rest_observed_open_turn_does_not_acquire_a_heartbeat_lease() {
+    let shared = Shared::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
 
     let running = info("ses_1", None, None, 1_000, 1_000);
@@ -233,28 +442,18 @@ async fn open_turn_heartbeats_through_the_runtime() {
             cursor: None,
         });
         assert!(!commit_and_signal(&shared, &mut runtime, &output, &tx));
+        let key = runtime.mapper.key_for_native("ses_1").expect("bound route");
+        assert!(
+            !runtime.registry.heartbeat_eligible(key),
+            "OpenNow from REST must not create an event-evidenced lease"
+        );
     }
-    let _first = rx.recv().await.expect("first observation publishes");
-
-    let heartbeat_handle = tokio::spawn(run_heartbeat_loop(shared.clone(), tx.clone()));
-
-    // A generous margin over the fixed 30s interval: this test shares a CI
-    // machine with hundreds of other parallel tests, so wall-clock jitter of
-    // a few seconds is expected and must not make this flaky.
-    let heartbeat = tokio::time::timeout(Duration::from_secs(55), rx.recv())
-        .await
-        .expect("a heartbeat snapshot must publish within 55s of an eligible open turn")
-        .expect("sink still open");
-    let SessionEvent::Snapshot(snapshot) = heartbeat else {
+    let first = rx.recv().await.expect("first observation publishes");
+    let SessionEvent::Snapshot(snapshot) = first else {
         panic!("expected a heartbeat snapshot");
     };
     assert_eq!(
-        snapshot.attention,
-        AttentionState::Running {
-            turn_started: observed_at
-        },
-        "a heartbeat republishes the complete current projection, unchanged"
+        snapshot.last_updated,
+        Timestamp::from_epoch_millis(running.time.updated)
     );
-
-    heartbeat_handle.abort();
 }

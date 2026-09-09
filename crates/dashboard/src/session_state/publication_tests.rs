@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::session_state::events::{
-    AttentionDetail, CanonicalEventKind, Descriptor, EventCause, ToolBehavior, ToolId, ToolOutcome,
+    AttentionDetail, CanonicalEventKind, ContentObservation, Descriptor, DescriptorObservation,
+    EventCause, ObservedField, ObservedTurn, ToolBehavior, ToolId, ToolOutcome,
 };
 use crate::snapshot::{AttentionState, NeedsKind};
 
@@ -104,6 +105,64 @@ fn question_started(target: SessionKey, id: &str, at: i64) -> CanonicalEvent {
     )
 }
 
+fn observation(target: SessionKey, receipt_at: i64, source_updated_at: i64) -> CanonicalEvent {
+    CanonicalEvent {
+        target,
+        observed_at: ts(receipt_at),
+        cause: EventCause::ExternalObservation,
+        kind: CanonicalEventKind::SessionObserved {
+            source_updated_at: ts(source_updated_at),
+            descriptor: DescriptorObservation {
+                wire_title: ObservedField::Set("same title".to_owned()),
+            },
+            turn: ObservedTurn::NoTurnFact,
+            content: ContentObservation {
+                last_user_prompt: ObservedField::Keep,
+                final_assistant_text: ObservedField::Keep,
+            },
+        },
+    }
+}
+
+#[test]
+fn observation_source_freshness_advances_without_semantic_revision_or_receipt_time() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let now = Instant::now();
+
+    let first = shell
+        .apply_and_publish(&mut registry, observation(key, 100, 10), now)
+        .unwrap()
+        .unwrap();
+    assert!(first.transition.semantic_change);
+    assert_eq!(first.transition.activity_revision, 1);
+
+    let refresh = shell
+        .apply_and_publish(&mut registry, observation(key, 200, 20), now)
+        .unwrap()
+        .unwrap();
+    assert!(!refresh.transition.semantic_change);
+    assert_eq!(refresh.transition.activity_revision, 1);
+    let PublicationOutput::Snapshot {
+        freshness_at,
+        projection,
+        ..
+    } = shell.sink.outputs.last().unwrap()
+    else {
+        panic!("expected source-freshness snapshot");
+    };
+    assert_eq!(*freshness_at, ts(20));
+    assert_eq!(projection.freshness_at, ts(20));
+
+    let unchanged = shell
+        .apply_and_publish(&mut registry, observation(key, 300, 20), now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.publication, PublicationOutcome::Silent);
+    assert_eq!(shell.sink.outputs.len(), 2);
+}
+
 #[test]
 fn apply_and_publish_applies_once_and_returns_retained_tool_receipts() {
     let mut registry = SessionRegistry::new();
@@ -112,14 +171,14 @@ fn apply_and_publish_applies_once_and_returns_retained_tool_receipts() {
     let now = Instant::now();
 
     let first = shell
-        .apply_and_publish(&mut registry, question_started(key, "q1", 1), now, ts(1))
+        .apply_and_publish(&mut registry, question_started(key, "q1", 1), now)
         .unwrap()
         .unwrap();
     assert!(first.tool_started.is_some());
     assert_eq!(first.transition.activity_revision, 1);
 
     let overlapping = shell
-        .apply_and_publish(&mut registry, question_started(key, "q2", 2), now, ts(2))
+        .apply_and_publish(&mut registry, question_started(key, "q2", 2), now)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -130,7 +189,7 @@ fn apply_and_publish_applies_once_and_returns_retained_tool_receipts() {
     assert_eq!(overlapping.transition.activity_revision, 2);
 
     let duplicate = shell
-        .apply_and_publish(&mut registry, question_started(key, "q2", 2), now, ts(3))
+        .apply_and_publish(&mut registry, question_started(key, "q2", 2), now)
         .unwrap()
         .unwrap();
     assert!(duplicate.tool_started.is_some());
@@ -150,7 +209,6 @@ fn apply_and_publish_applies_once_and_returns_retained_tool_receipts() {
                 4,
             ),
             now,
-            ts(4),
         )
         .unwrap()
         .unwrap();
@@ -174,7 +232,7 @@ fn failed_event_enqueue_can_retry_without_reapplying_the_canonical_event() {
     let event = tool_started(key, "retry", 1);
 
     assert_eq!(
-        shell.apply_and_publish(&mut registry, event.clone(), now, ts(1)),
+        shell.apply_and_publish(&mut registry, event.clone(), now),
         Err(SinkClosed)
     );
     assert_eq!(
@@ -184,7 +242,7 @@ fn failed_event_enqueue_can_retry_without_reapplying_the_canonical_event() {
 
     shell.sink.fail = false;
     let receipt = shell
-        .apply_and_publish(&mut registry, event, now, ts(2))
+        .apply_and_publish(&mut registry, event, now)
         .unwrap()
         .unwrap();
     assert_eq!(receipt.transition.activity_revision, 1);
@@ -203,17 +261,11 @@ fn capacity_rejected_tool_start_has_no_retained_receipt() {
                 &mut registry,
                 tool_started(key, &format!("tool-{index}"), index as i64),
                 now,
-                ts(index as i64),
             )
             .unwrap();
     }
     let rejected = shell
-        .apply_and_publish(
-            &mut registry,
-            tool_started(key, "tool-rejected", 100),
-            now,
-            ts(100),
-        )
+        .apply_and_publish(&mut registry, tool_started(key, "tool-rejected", 100), now)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -234,7 +286,7 @@ fn heartbeat_returns_complete_snapshot_with_no_canonical_event() {
     let t0 = Instant::now();
 
     shell
-        .publish_event(&mut registry, turn_started(key, 1), t0, ts(1))
+        .publish_event(&mut registry, turn_started(key, 1), t0)
         .unwrap();
     let before_revision = registry.cached_projection(key).unwrap().activity_revision;
 
@@ -253,11 +305,11 @@ fn heartbeat_returns_complete_snapshot_with_no_canonical_event() {
         PublicationOutput::Snapshot {
             target,
             projection,
-            published_at,
+            freshness_at,
         } => {
             assert_eq!(*target, key);
             assert_eq!(projection, registry.cached_projection(key).unwrap());
-            assert_eq!(*published_at, ts(2));
+            assert_eq!(*freshness_at, ts(2));
         }
         other => panic!("expected a heartbeat Snapshot, got {other:?}"),
     }
@@ -275,10 +327,10 @@ fn one_scheduler_pass_emits_at_most_one_heartbeat_per_due_session() {
     let a = registry.admit(descriptor(), ts(0)).unwrap();
     let b = registry.admit(descriptor(), ts(0)).unwrap();
     shell
-        .publish_event(&mut registry, turn_started(a, 1), t0, ts(1))
+        .publish_event(&mut registry, turn_started(a, 1), t0)
         .unwrap();
     shell
-        .publish_event(&mut registry, turn_started(b, 1), t0, ts(1))
+        .publish_event(&mut registry, turn_started(b, 1), t0)
         .unwrap();
 
     // Long overdue: ten intervals past the original deadline.
@@ -305,9 +357,8 @@ fn one_scheduler_pass_emits_at_most_one_heartbeat_per_due_session() {
     assert_eq!(shell.sink.outputs.len(), 4);
 }
 
-/// Scenario: a failed sink enqueue does not advance publication freshness
-/// or `next_due`, and is surfaced to the caller (who is expected to stop
-/// the adapter runtime); a subsequent successful enqueue at the same
+/// Scenario: a failed heartbeat enqueue delivers no heartbeat freshness and
+/// does not advance `next_due`; a subsequent successful enqueue at the same
 /// deadline commits both.
 #[test]
 fn failed_sink_enqueue_commits_nothing_successful_enqueue_commits_both() {
@@ -316,7 +367,7 @@ fn failed_sink_enqueue_commits_nothing_successful_enqueue_commits_both() {
     let key = registry.admit(descriptor(), ts(0)).unwrap();
     let t0 = Instant::now();
     shell
-        .publish_event(&mut registry, turn_started(key, 1), t0, ts(1))
+        .publish_event(&mut registry, turn_started(key, 1), t0)
         .unwrap();
 
     let due_at = t0 + HEARTBEAT_INTERVAL;
@@ -351,7 +402,7 @@ fn failed_sink_enqueue_on_publish_event_does_not_roll_back_registry_state() {
     let t0 = Instant::now();
 
     shell.sink.fail = true;
-    let err = shell.publish_event(&mut registry, turn_started(key, 1), t0, ts(1));
+    let err = shell.publish_event(&mut registry, turn_started(key, 1), t0);
     assert_eq!(err, Err(SinkClosed));
 
     // The turn-start was already applied to the registry's machine even
@@ -371,14 +422,14 @@ fn failed_sink_enqueue_on_session_ended_does_not_roll_back_registry_removal() {
     let t0 = Instant::now();
 
     shell.sink.fail = true;
-    let err = shell.publish_event(&mut registry, session_ended(key, 1), t0, ts(1));
+    let err = shell.publish_event(&mut registry, session_ended(key, 1), t0);
     assert_eq!(err, Err(SinkClosed));
 
     assert!(registry.contains(key));
 
     shell.sink.fail = false;
     shell
-        .publish_event(&mut registry, session_ended(key, 1), t0, ts(2))
+        .publish_event(&mut registry, session_ended(key, 1), t0)
         .unwrap();
     assert!(!registry.contains(key));
 }
@@ -394,7 +445,7 @@ fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
     let t0 = Instant::now();
 
     shell
-        .publish_event(&mut registry, uncorrelated_wait(key, 1), t0, ts(1))
+        .publish_event(&mut registry, uncorrelated_wait(key, 1), t0)
         .unwrap();
     assert!(!registry.heartbeat_eligible(key));
     let far_future = t0 + HEARTBEAT_INTERVAL * 100;
@@ -404,7 +455,7 @@ fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
         .is_empty());
 
     shell
-        .publish_event(&mut registry, tool_started(key, "t1", 3), t0, ts(3))
+        .publish_event(&mut registry, tool_started(key, "t1", 3), t0)
         .unwrap();
     assert!(registry.heartbeat_eligible(key));
     let due = t0 + HEARTBEAT_INTERVAL;
@@ -432,13 +483,13 @@ fn terminal_removing_final_eligibility_cancels_next_due() {
     let t0 = Instant::now();
 
     shell
-        .publish_event(&mut registry, tool_started(key, "t1", 1), t0, ts(1))
+        .publish_event(&mut registry, tool_started(key, "t1", 1), t0)
         .unwrap();
     assert!(registry.heartbeat_eligible(key));
     let original_due = t0 + HEARTBEAT_INTERVAL;
 
     shell
-        .publish_event(&mut registry, tool_finished(key, "t1", 2), t0, ts(2))
+        .publish_event(&mut registry, tool_finished(key, "t1", 2), t0)
         .unwrap();
     assert!(!registry.heartbeat_eligible(key));
 
@@ -461,12 +512,12 @@ fn session_end_forgets_the_session_and_never_heartbeats_again() {
     let t0 = Instant::now();
 
     shell
-        .publish_event(&mut registry, turn_started(key, 1), t0, ts(1))
+        .publish_event(&mut registry, turn_started(key, 1), t0)
         .unwrap();
     let original_due = t0 + HEARTBEAT_INTERVAL;
 
     let transition = shell
-        .publish_event(&mut registry, session_ended(key, 2), t0, ts(2))
+        .publish_event(&mut registry, session_ended(key, 2), t0)
         .unwrap()
         .unwrap();
     assert_eq!(transition.publication, Publication::Gone);

@@ -442,7 +442,7 @@ async fn duplicate_session_start_does_not_reset_idle_basis_like_the_old_reducer_
     assert_eq!(
         second.last_updated,
         Timestamp::from_epoch_millis(R2 as i64),
-        "publication freshness still advances on every accepted event"
+        "real-event freshness still advances on every accepted event"
     );
 
     handle.await.expect("adapter task must end cleanly");

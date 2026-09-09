@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use super::{
-    HandoffError, MapperOutput, MessageFetch, OpenCodeIngressMapper, PermissionGate,
-    PermissionReconcileFetch, RestFailure, RestObservation, MAX_TOOL_NAME_FRAGMENTS_GLOBAL,
-    MAX_TOOL_NAME_FRAGMENTS_PER_SESSION,
+    DetailSnapshot, HandoffError, MapperOutput, MessageFetch, OpenCodeIngressMapper,
+    PermissionGate, PermissionReconcileFetch, RestFailure, RestObservation,
+    MAX_TOOL_NAME_FRAGMENTS_GLOBAL, MAX_TOOL_NAME_FRAGMENTS_PER_SESSION,
 };
 use crate::session_state::events::{AttentionDetail, SessionKey, ToolId};
 
@@ -217,7 +217,6 @@ fn caller_supplied_routes_are_bidirectional_and_readmission_requires_a_fresh_key
                 ..super::MapperOutput::default()
             },
             Instant::now(),
-            time(2),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap();
@@ -305,7 +304,6 @@ fn failed_partial_gone_retry_skips_successful_events_and_retains_identity() {
             &mut shell,
             output.clone(),
             now,
-            time(1),
             &mut |event| event_sink.enqueue(event),
         ),
         Err(HandoffError::Sink(SinkClosed))
@@ -319,14 +317,9 @@ fn failed_partial_gone_retry_skips_successful_events_and_retains_identity() {
     assert!(mapper.identity_for_key(old).is_some());
 
     let receipts = mapper
-        .publish_output(
-            &mut registry,
-            &mut shell,
-            output,
-            now,
-            time(2),
-            &mut |event| event_sink.enqueue(event),
-        )
+        .publish_output(&mut registry, &mut shell, output, now, &mut |event| {
+            event_sink.enqueue(event)
+        })
         .unwrap();
     assert!(receipts.is_empty(), "the successful event must not replay");
     assert_eq!(event_sink.events.len(), 2);
@@ -373,7 +366,6 @@ fn opencode_heartbeat_uses_the_bound_core_identity() {
                 ..super::MapperOutput::default()
             },
             now,
-            time(1),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap();
@@ -425,7 +417,6 @@ fn successful_gone_retires_opencode_key_and_fresh_binding_succeeds() {
                 ..super::MapperOutput::default()
             },
             Instant::now(),
-            time(1),
             &mut |event| event_sink.enqueue(event),
         )
         .unwrap();
@@ -607,8 +598,11 @@ fn every_valid_frame_advances_source_watermark_even_when_unsupported() {
 fn newer_sse_invalidates_older_detail_response() {
     let mut mapper = OpenCodeIngressMapper::new();
     bind(&mut mapper, "ses_a", 1);
-    let detail = mapper.begin_detail_refresh("ses_a").expect("detail token");
+    let detail_snapshot = mapper.detail_snapshot("ses_a");
     mapper.map_sse_fragment(&input_started("ses_a", 1, "call", "shell"), time(1));
+    let detail = mapper
+        .begin_detail_refresh_at("ses_a", detail_snapshot)
+        .expect("detail token");
 
     let output = mapper.map_rest_observation(RestObservation::Detail {
         native_id: "ses_a".to_string(),
@@ -618,6 +612,21 @@ fn newer_sse_invalidates_older_detail_response() {
         observed_at: time(2),
     });
     assert!(output.events.is_empty());
+}
+
+#[test]
+fn detail_started_for_unknown_route_is_dropped_after_concurrent_admission() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    let snapshot = mapper.detail_snapshot("ses_late");
+    assert!(matches!(snapshot, DetailSnapshot::Absent));
+
+    // A sweep (or another ingress path) wins the route admission while the
+    // original REST response is still in flight. That response may not
+    // establish state for the newly admitted route.
+    bind(&mut mapper, "ses_late", 1);
+    assert!(mapper
+        .begin_detail_refresh_at("ses_late", snapshot)
+        .is_none());
 }
 
 #[test]
@@ -701,7 +710,7 @@ fn newer_detail_response_blocks_absence_from_an_older_sweep() {
 fn newer_sse_invalidates_sweep_absence() {
     let mut mapper = OpenCodeIngressMapper::new();
     bind(&mut mapper, "ses_a", 1);
-    let sweep = mapper.begin_sweep();
+    let sweep_snapshot = mapper.sweep_snapshot();
 
     let input = mapper.map_sse_fragment(
         &raw_event(
@@ -713,6 +722,7 @@ fn newer_sse_invalidates_sweep_absence() {
         time(1),
     );
     assert!(input.events.is_empty());
+    let sweep = mapper.begin_sweep_at(sweep_snapshot);
 
     let output = mapper.map_rest_observation(RestObservation::Sweep {
         token: sweep,
@@ -805,18 +815,20 @@ fn newer_sweep_rejects_older_detail_without_regressing_watermarks() {
 #[test]
 fn route_admitted_after_sweep_start_is_not_tombstoned() {
     let mut mapper = OpenCodeIngressMapper::new();
-    let sweep = mapper.begin_sweep();
+    let sweep_snapshot = mapper.sweep_snapshot();
     bind(&mut mapper, "ses_late", 1);
+    let sweep = mapper.begin_sweep_at(sweep_snapshot);
 
     let output = mapper.map_rest_observation(RestObservation::Sweep {
         token: sweep,
-        sessions: Ok(vec![]),
+        sessions: Ok(vec![info("ses_late", None, None, 10)]),
         messages: HashMap::new(),
         observed_at: time(1),
         limit: 1,
         cursor: Some("done".to_string()),
     });
     assert!(output.tombstones.is_empty());
+    assert!(output.events.is_empty());
 
     let detail = mapper.begin_detail_refresh("ses_late").expect("detail");
     let accepted = mapper.map_rest_observation(RestObservation::Detail {
@@ -938,6 +950,31 @@ fn message_fetch_failure_maps_keep_for_existing_text() {
             },
             ..
         }
+    ));
+}
+
+#[test]
+fn rest_observation_preserves_source_updated_time_separately_from_receipt_time() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let detail = mapper.begin_detail_refresh("ses_a").expect("detail");
+    let output = mapper.map_rest_observation(RestObservation::Detail {
+        native_id: "ses_a".to_string(),
+        token: detail.token,
+        info: Ok(info("ses_a", Some("success"), Some(10), 10)),
+        messages: MessageFetch::NotRequested,
+        observed_at: time(999),
+    });
+
+    let event = output.events.first().expect("observation event");
+    assert_eq!(event.observed_at, time(999));
+    assert_eq!(event.freshness_at(), time(10));
+    assert!(matches!(
+        event.kind,
+        CanonicalEventKind::SessionObserved {
+            source_updated_at,
+            ..
+        } if source_updated_at == time(10)
     ));
 }
 
@@ -1771,10 +1808,13 @@ fn permission_reconcile_session_gone_tombstones_via_the_existing_removal_path() 
 fn permission_reconcile_stale_after_a_local_mutation_is_discarded() {
     let mut mapper = OpenCodeIngressMapper::new();
     bind(&mut mapper, "ses_a", 1);
-    let token = mapper.begin_permission_reconcile("ses_a").unwrap();
+    let snapshot = mapper.detail_snapshot("ses_a");
     // A live event lands after the token was captured but before the
     // response arrives.
     mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    let token = mapper
+        .begin_permission_reconcile_at("ses_a", Some(snapshot))
+        .unwrap();
     let output = mapper.apply_permission_reconcile(
         "ses_a",
         token,
@@ -1791,6 +1831,69 @@ fn permission_reconcile_stale_after_a_local_mutation_is_discarded() {
             related_tool: ToolId::new("per_1"),
         }
     );
+}
+
+#[test]
+fn permission_reconcile_stale_session_gone_does_not_tombstone_after_live_mutation() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let snapshot = mapper.detail_snapshot("ses_a");
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    let token = mapper
+        .begin_permission_reconcile_at("ses_a", Some(snapshot))
+        .unwrap();
+
+    let output = mapper.apply_permission_reconcile(
+        "ses_a",
+        token,
+        PermissionReconcileFetch::SessionGone,
+        time(2),
+    );
+    assert!(output.tombstones.is_empty());
+    assert!(output.events.is_empty());
+    let replied = mapper.map_sse_fragment(&permission_replied("ses_a", "per_1", "once"), time(3));
+    assert_eq!(replied.events.len(), 1);
+}
+
+#[test]
+fn permission_reconcile_stale_transport_failure_does_not_mutate_after_live_mutation() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    for _ in 0..(super::PERMISSION_RECONCILE_FAILURE_BOUND - 1) {
+        let token = mapper.begin_permission_reconcile("ses_a").unwrap();
+        let output = mapper.apply_permission_reconcile(
+            "ses_a",
+            token,
+            PermissionReconcileFetch::TransportFailed { sweep_paced: true },
+            time(1),
+        );
+        assert!(output.events.is_empty());
+    }
+
+    // Capture the stale response while the live gate is still present and
+    // the next failure would visibly clear it if the generation fence were
+    // removed.
+    let snapshot = mapper.detail_snapshot("ses_a");
+    let token = mapper
+        .begin_permission_reconcile_at("ses_a", Some(snapshot))
+        .unwrap();
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_2", "call_2"), time(2));
+
+    let output = mapper.apply_permission_reconcile(
+        "ses_a",
+        token,
+        PermissionReconcileFetch::TransportFailed { sweep_paced: true },
+        time(2),
+    );
+    assert!(output.tombstones.is_empty());
+    assert!(output.events.is_empty());
+    let first_replied =
+        mapper.map_sse_fragment(&permission_replied("ses_a", "per_1", "once"), time(3));
+    assert!(first_replied.events.is_empty());
+    let last_replied =
+        mapper.map_sse_fragment(&permission_replied("ses_a", "per_2", "once"), time(4));
+    assert_eq!(last_replied.events.len(), 1);
 }
 
 #[test]

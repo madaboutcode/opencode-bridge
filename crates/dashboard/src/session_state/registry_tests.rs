@@ -35,6 +35,7 @@ fn unchanged_observation(target: SessionKey) -> CanonicalEvent {
         observed_at: ts(0),
         cause: EventCause::ExternalObservation,
         kind: CanonicalEventKind::SessionObserved {
+            source_updated_at: ts(0),
             descriptor: DescriptorObservation {
                 wire_title: ObservedField::Keep,
             },
