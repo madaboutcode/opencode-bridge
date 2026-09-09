@@ -229,9 +229,12 @@ passed straight to snapshot construction.
   or tool event — or on `Stop`. **Known limitation:** if the user rejects
   or aborts a permission prompt whose only observed event was `Notification`
   (no `PermissionRequest`/`PermissionDenied` ever arrived for it) and no
-  further event of any kind ever arrives for that session afterward, the
-  permission badge persists indefinitely — there is nothing left to clear
-  it against. This falls inside the adapter-side staleness/expiry domain
+  further event of any kind ever arrives for that session afterward, that
+  pending state stays in adapter memory indefinitely — there is nothing
+  left to clear it against. This is adapter-internal only and invisible: it
+  cannot keep the session's tile on screen, since screen presence is
+  core-owned and `W`-bounded (`overview.md` R3.4). Closing the underlying
+  retention falls inside the adapter-side staleness/expiry domain
   `claude.md` R17 already defers, not a bug in this mapping; it is not
   fixed here.
 - `wire_title`/`files_touched` have no evidence-backed source field on any
@@ -249,19 +252,19 @@ passed straight to snapshot construction.
   `Elicitation` already use (2026-09-07). This list is not audited against
   Claude Code's full tool set — it reflects only what has been directly
   observed or reasoned about for tools that hand the whole turn to a human
-  directly with no permission gate ever firing for them. A future tool
+  directly. The captured `AskUserQuestion` flow also emits a no-ID
+  `PermissionRequest` and a generic notification; those are duplicate
+  attention signals, not evidence that the question tool lacks its own stable
+  ID. A future tool
   found to have the same shape belongs in the list, not a new `PreToolUse`
   match arm.
-- **Tracked follow-up (advisor-required):** today the tile shows the
+- **Tracked implementation gap:** today the tile shows the
   `NeedsYou { kind: Question }` badge from the mapping above next to
   `current_action = "running: AskUserQuestion"` text — `action_line.rs`'s
-  generic fallback, since `AskUserQuestion`'s `tool_input` schema has not
-  been confirmed by a real capture. Badge and text disagree, which will
-  read as inconsistent to a user. This is not fixed here: guessing the
-  schema would violate this module's own no-inference discipline. The
-  follow-up is to capture a real `AskUserQuestion` `PreToolUse` event,
-  confirm its `tool_input` field shape, and add an `action_line.rs` case
-  rendering something like `"asking: {question text}"`.
+  generic fallback. The real `AskUserQuestion` capture now confirms
+  `tool_input.questions[].question`; implementation still needs an
+  `action_line.rs` case rendering `"asking: {question text}"`. Badge and text
+  disagree until that capture-backed case is implemented.
 
 ## Validation Scenarios (all covered by tests)
 
