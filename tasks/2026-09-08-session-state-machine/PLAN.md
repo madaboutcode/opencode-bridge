@@ -1,6 +1,7 @@
 # Session State Machine — Conductor Plan
 
-Status: **DECOMPOSITION M3** — M2 signed off (`gates/M2-report.md`); T03 `7895e50`, T04 `779532f`
+Status: **DECOMPOSITION M4** — M3 signed off after the corrective T07 seam;
+T08 contract and Review Frame are now authorized.
 
 ## Goal
 
@@ -96,13 +97,20 @@ scenario in design §11.1–§11.2. No adapter wiring yet.
 Exit: both mappers convert wire records to `CanonicalEvent` and produce
 correct session state under the supported workflows in the delivery profile;
 adapter-private ordering fences (OpenCode `durable.seq`, operation/detail/
-sweep tokens) pass their private tests.
+sweep tokens) pass their private tests; the corrective T07 runtime handoff
+seam passes independent review; and a fresh M3 fit review signs off the
+integrated T05/T06/T07 boundary. T05/T06 remain individually green and closed.
 
 - T05: `claude/mapper.rs` — ID/no-ID tool correlation, duplicate-signal
   coalescing, question-tool completion — reviewed, depends on T02 + T03/T04.
 - T06: `opencode/mapper.rs` — SSE fence, REST fence, typed observations —
   reviewed, depends on T03/T04. Independent write surface from T05; may run
   in parallel with it once T03/T04 land.
+- T07: corrective adapter-runtime handoff — exactly-once canonical
+  apply/publication, receipt-driven Claude binding, caller-supplied key
+  lifecycle, and bidirectional identity bindings — reviewed, high depth,
+  depends on T04 + T05 + T06. M3 fit review signed off after T07; it is not a
+  migration task.
 
 ### M4 — Integration, migration, regression
 
@@ -110,11 +118,12 @@ Exit: both adapters run on the shared machine end-to-end; old per-adapter
 state logic is removed; `docs/specs/` reflects final behavior; no regression
 in W, naming, parent/child projection, layout, or rendering.
 
-- T07: wire both adapters into the shared machine, remove superseded
+- T08: wire both adapters into the shared machine, remove superseded
   per-adapter state code, integrated regression pass, spec sync — reviewed,
-  milestone-gate task; depends on T05 + T06.
+  milestone-gate task; depends on the fresh M3 sign-off and T07.
 
-No task decomposition or contracts are authorized until the Scoping gate.
+No later milestone's implementation is authorized until its own contract is
+sealed; T08 decomposition is now authorized by the M3 sign-off.
 
 ## Decomposition — M1
 
@@ -134,35 +143,42 @@ Contracts: `contracts/T01-spec-amendments.md`, `contracts/T02-claude-decoder-cor
 
 Contracts: `contracts/T03-events-and-machine.md`, `contracts/T04-registry-and-publication.md`. Both sealed with Review Frame (advisor, 2026-09-08).
 
+## Decomposition — M3
+
+| id | task | gate | depends on |
+|---|---|---|---|
+| T05 | `claude/mapper.rs` (+ narrow prompt_id/module/state compatibility additions) | reviewed v4 | T03, T04 |
+| T06 | `opencode/mapper.rs` (+ route/quarantine fence refinements) | reviewed v3 | T03, T04 |
+| T07 | corrective adapter-runtime handoff seam | reviewed, high depth | T04, T05, T06 |
+
+T05 and T06 have independent write surfaces and run in parallel. Contracts:
+`contracts/T05-claude-mapper.md`, `contracts/T06-opencode-mapper.md`. Both
+sealed with Review Frame (advisor, 2026-09-08). T07 was serial after both were
+landed; its contract was sealed before implementation. The fresh M3 fit review
+and milestone sign-off are recorded in `gates/M3-fit-review.md` and
+`gates/M3-report.md`.
+
+## Decomposition — M4
+
+T08 remains a coarse planned task until its M4 contract is sealed; it owns live
+adapter migration, removal of superseded reducers, integrated regression
+coverage, and final spec sync.
+
 ## Run Configuration
 
-This environment's Agent tool offers `ask_haiku`/`ask_sonnet`/`ask_opus`
-(model-tier askers), `coder` (Sonnet, implementation-focused), and other
-named specialists — no `luna`/`luna-high` tiers exist here, so roles bind to
-concrete agent types instead:
+The user has explicitly overridden the earlier environment binding for the
+remaining run:
 
-- Advisor: `ask_opus`, persistent for the run (spawned, named `advisor`) —
-  judgment role, not per-task loop mechanics; unaffected by the T04+ cost
-  correction below.
-- Runner: `coder`, **from T04 onward** — reads the `refine-loop` skill and
-  the task contract, spawns and drives the implementer/reviewer loop for
-  that task, writes the gate report to `gates/T##-report.md`, and commits at
-  loop-pass per the git policy below. One fresh runner spawn per reviewed
-  task; it does not implement or review itself. T03's runner was already
-  running as `ask_opus` when this correction landed and finished the task
-  under that binding (user's explicit choice, see `decisions.md`); T04
-  onward uses `coder`.
-- Implementer: `coder` by default; `ask_opus` for a task the contract flags
-  as unusually hard to get right on one pass — the runner's call, stated in
-  the gate report if it deviates from `coder`.
-- Reviewer: a fresh `coder` agent, **from T04 onward**, never the
-  implementing agent — reviews inside the runner's refine-loop per that
-  task's Review Frame. T03's reviewer was already spawned as `ask_opus`
-  under the prior binding.
-- Per-task review mechanism: `refine-loop` only.
-
-The new conductor must show these bindings to the user during Scoping and
-record any change in `decisions.md`.
+- Advisor: `sol`, persistent for the run (spawned, named `advisor`) — judgment
+  role, not per-task loop mechanics.
+- Runner: the conductor session — reads and applies `refine-loop`, drives each
+  implement/review pass, writes `gates/T##-report.md`, and commits at
+  loop-pass. The harness limitation means no separate runner agent is used.
+- Implementer: `luna-high` for every remaining reviewed task.
+- Reviewer: a fresh `luna-high` agent, never the implementing agent, for every
+  remaining reviewed task.
+- Per-task review mechanism: `refine-loop` only; the conductor preserves the
+  independent reviewer boundary and the one-to-two-pass cap.
 
 ## Git Policy
 
@@ -193,18 +209,62 @@ record any change in `decisions.md`.
   The runner's spawn brief must include the worktree path and confirm the
   runner integrates back to `feature/session-state-machine` as a
   fast-forward at loop-pass, per `workspace-manager`'s own protocol.
-- Merge expectation: the branch merges to `main` by fast-forward or ordinary
-  merge once M4 (the final milestone) receives its sign-off; no merge before
-  then. The user performs or explicitly authorizes the merge — it is not a
-  task runner action.
+ - Merge expectation: the branch merges to `main` by fast-forward or ordinary
+   merge once M4 (the final milestone) receives its sign-off; no merge before
+   then. The user performs or explicitly authorizes the merge — it is not a
+   task runner action.
+ - **Parallel-task landing:** T05 and T06 may implement in parallel, but their
+   workspaces share the M2 base and cannot both fast-forward the run branch.
+   After the first task passes its gate, land that workspace. Before the other
+   task's final gate/landing, merge the updated run branch into its isolated
+   workspace, resolve only task-local integration effects, rerun the full
+   required verification, and obtain the fresh independent review against the
+   corrected contract. Only then fast-forward the run branch with the second
+   task. If the second workspace cannot fast-forward, send it back to its
+   owner for rebase/merge and retest; the conductor does not hand-resolve its
+   task branch.
 
 ## Current Gate
 
 M2 signed off by the advisor (2026-09-08) — see `gates/M2-report.md`. T03
 `7895e50`, T04 `779532f` both verified on the run branch in correct
-dependency order. Entering Decomposition for M3 (T05 claude/mapper.rs, T06
-opencode/mapper.rs). T05's contract must state two constraints confirmed at
-M2 sign-off: (1) `hook.rs` must decode `prompt_id` for the `prompt_id +
+dependency order. M3 execution is authorized after the advisor's v2
+correction: T05/T06 contracts and Review Frames are version 2, each owns only
+its narrow module declaration for compilation enrollment, and parallel work
+lands serially with rebase/merge and full verification before the second
+fast-forward. T05's contract must state two constraints confirmed at M2
+sign-off: (1) `hook.rs` must decode `prompt_id` for the `prompt_id +
 tool_name` correlation join; (2) the mapper must not emit
 `ToolFinished(Succeeded)` for a failed `AskUserQuestion` — T03's reducer
 clears a human wait only on `Succeeded`, not `Failed`.
+
+T05 v2 was blocked before implementation: adding the required `prompt_id`
+fields makes the still-compiled legacy `state.rs` exhaustive matches fail.
+The advisor adjudicated this as a decomposition flaw and authorized T05 v3
+to make only semantic-no-op compatibility pattern/test updates in
+`state.rs`/`state_tests.rs`; legacy behavior and the deferred clobber gap
+remain T07/out of scope.
+
+T06 v2 review found non-deferrable fence/lifecycle ambiguity. The advisor
+re-cut T06 to contract/Review Frame v3: one operation order spans SSE,
+detail, sweep, and route generations; sweep baselines are admission- and
+generation-bound; tombstones retain quarantine state; only current REST proof
+re-admits with fresh identity/watermarks/fragments; old tokens cannot cross
+the boundary.
+
+T05 v3 review's profile challenge is resolved by correcting the question-tool
+spike: raw 2026-09-08 receipts contain the same prompt_id across PreToolUse,
+no-ID PermissionRequest, Notification, and PostToolUse. No delivery-profile
+change or user approval is required. T05 is recut to v4 for two correct-now
+items: accepted retained tools keep bindings even when OverlappingHumanWait
+rejects a second wait, and successful AskUserQuestion completion must be
+proven through the local reducer with binding cleanup. Concurrent-wait UI and
+multiple-wait representation remain deferred.
+
+M3's initial fit review was withheld by `gates/M3-escalation.md`, not because
+either individual mapper gate failed. Corrective T07 established the
+exactly-once apply/publication handoff, receipt-driven Claude binding,
+caller-supplied key lifecycle, and native/key/core-identity bindings. The fresh
+fit review found no residuals; Sol signed off M3 on 2026-09-09. T08
+decomposition is authorized with the boundary recorded in
+`gates/M3-fit-review.md` and `gates/M3-report.md`.

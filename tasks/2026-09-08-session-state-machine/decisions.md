@@ -203,3 +203,375 @@ Chosen: deleted the stray untracked file (harmless — never staged, identical c
 Why: the actual commit came from the correctly isolated branch and the gate report's content was verified identical; correcting a stray doc file and reinforcing the instruction is proportionate, a full escalation adjudication is not.
 Limitations: confirms worktree-isolation compliance still needs active verification even after making it a standing rule — a runner brief saying "work only in the workspace" does not guarantee every agent in its chain honors it. No root-cause account requested from runner-t04 (unlike T02's full account) since containment was immediate and complete.
 Reversal: if a future task's chain writes actual code changes (not just a doc) into the shared tree, or this recurs on the same runner, treat it as a repeat failure and escalate.
+
+## 2026-09-09 — Advisor correction before M3 execution
+
+Considered: begin T05/T06 execution against contract/Review Frame v1 and
+land both parallel branches directly, versus addressing the advisor's
+document-level gaps before accepting implementation evidence.
+
+Chosen: pause the initial implementer attempts; bump both contracts and
+Review Frames to v2; explicitly own the narrow `claude/mod.rs` and
+`opencode/mod.rs` module declarations; strengthen T05's private-binding
+lifecycle frame and T06's post-tombstone quarantine/re-admission frame; and
+record serial landing with rebase/merge plus full verification before the
+second fast-forward.
+
+Why: new mapper modules otherwise have no documented compilation enrollment,
+and a parallel branch cannot fast-forward after its sibling advances the run
+branch. The frame additions make the load-bearing stale-correlation and
+post-tombstone invariants visible to independent reviewers.
+
+Advisor verdict: `sol` approved the corrected v2 execution posture on
+2026-09-09, based on the updated run documents; implementation correctness
+remains the independent reviewer and task-gate responsibility.
+
+Limitations: the initial implementer prompts referenced v1; their work was
+paused before any edits or checks and must not be treated as evidence. Fresh
+implementation and review prompts must reference v2.
+
+Reversal: if module declarations are already present in a task workspace,
+remove the added ownership rather than duplicating them; if a task cannot
+rebase and pass the full check after the first landing, enter Escalation.
+
+## 2026-09-09 — Remaining-run role binding and conductor runner
+
+Considered: resume the prior plan's `coder` runner/implementer/reviewer
+binding, versus the user's explicit request to use `luna-high` for task
+implementation and review, `sol` for advisor judgment, and the conductor
+session as runner because this harness cannot provide a separate runner.
+
+Chosen: for T05 onward, the conductor drives the refine-loop directly;
+implementation and review use separate fresh `luna-high` agents per task;
+the persistent advisor uses `sol`.
+
+Why: this is the user's explicit model choice and preserves the required
+independent implementer/reviewer boundary without introducing an unsupported
+runner tier.
+
+Limitations: the conductor must carry the runner's bookkeeping duties itself,
+including report writing, deferral reconciliation, and task commits.
+
+Reversal: if the harness cannot maintain isolated task workspaces or a fresh
+reviewer cannot inspect the implementer's committed/working result, stop and
+re-cut the execution protocol before proceeding.
+
+## 2026-09-09 — T05 decomposition flaw: legacy enum consumer compatibility
+
+Considered: redesign the Claude decoder/mapper seam to avoid changing the
+still-compiled legacy reducer, versus allowing a narrow compatibility repair
+while T07 still owns legacy-state removal and rewiring.
+
+Chosen: **Decomposition flaw / Correct now.** Re-cut T05 as contract and
+Review Frame v3. T05 may adjust only exhaustive patterns in
+`claude/state.rs` to ignore the new `prompt_id` field, plus constructor/pattern
+compatibility updates and unchanged-semantics regression assertions in
+`state_tests.rs`. It must not store, interpret, or correlate `prompt_id` in
+legacy state, alter legacy transitions, or fix the deferred clobber behavior.
+Any other production consumer failure is a stop-and-report, not scope
+expansion.
+
+Why: the captured `prompt_id` fields are required for the supported Claude
+no-ID attention workflow, while the old enum consumer remains compiled until
+T07. The v2 contract was unsatisfiable because it required the enum-shape
+change and forbade the known compatibility consumer update. A semantic-no-op
+pattern repair is narrow, reversible, and does not transfer T07's migration
+ownership.
+
+Advisor verdict: `sol` adjudicated this as a decomposition flaw on 2026-09-09
+and required the v3 recut before a fresh implementation attempt.
+
+Reversal: if another production consumer needs modification, stop and
+re-escalate; do not widen T05 locally.
+
+## 2026-09-09 — T06 pass-2 residuals: targeted third fix authorized
+
+Considered: withhold T06 after its two-pass refine-loop budget, versus a
+narrow third correction for the two precise, local fence defects found by the
+fresh v3 reviewer.
+
+Chosen: **Correct now.** `sol` authorized one targeted third pass in
+`opencode/mapper.rs` and `mapper_tests.rs`; no T06 v4 recut is needed. Sweep
+validity may be global, but route effects are per-session: newer activity in A
+suppresses only A's absence decision and cannot suppress an unaffected B.
+A quarantine re-admission proof remains valid only until newer authoritative
+evidence contradicts it: a newer current complete sweep omitting the route
+invalidates older proof, while failed, malformed, superseded, capped, or
+incomplete sweeps do not. Re-admission then requires newer current REST proof.
+Required two-session and proof-freshness regressions are part of the targeted
+pass.
+
+Why: both findings are v3 conformance defects in the supported ordering and
+quarantine workflows, with unchanged ownership and precise local repairs.
+They are not deferrable. This is an explicit exception to the normal
+two-pass budget; no fourth pass is authorized automatically.
+
+Advisor verdict: `sol` authorized the targeted third pass on 2026-09-09.
+
+Reversal: any remaining above-line finding after the fresh review returns to
+Escalation; do not start a fourth pass without a new explicit ruling.
+
+## 2026-09-09 — T06 final residual: proof freshness fourth pass authorized
+
+Considered: withhold T06 after its targeted third pass, versus one final
+targeted correction for the stale quarantine-proof race found by the fresh
+final reviewer.
+
+Chosen: **Correct now.** `sol` authorized one final targeted fourth pass in
+`opencode/mapper.rs` and `mapper_tests.rs`; no T06 v4 recut is needed. A
+quarantine re-admission proof is a generation- and operation-bound freshness
+credential, not a boolean. New detail or accepted quarantined-SSE refresh
+activity invalidates older proof; a newer sweep blocks admission while
+unresolved, and a current complete omission invalidates older proof until
+newer REST existence evidence arrives. Failed, malformed, superseded, capped,
+or incomplete sweeps do not permanently invalidate otherwise-current proof.
+Required tests must attempt re-admission before and after each newer
+operation. No fifth pass is authorized.
+
+Why: the finding is a supported-workflow silent-corruption defect, local to
+unchanged T06 ownership, and v3 already requires current proof/stale-token
+exclusion. This is the final explicit exception to the refine-loop budget.
+
+Advisor verdict: `sol` authorized the final targeted fourth pass on
+2026-09-09.
+
+Reversal: any above-line finding after the fresh review withholds T06 and
+returns it for decomposition/design review or user direction; do not start a
+fifth pass.
+
+## 2026-09-09 — T05 pass-2 residuals: targeted third fix authorized
+
+Considered: withhold T05 after its two-pass refine-loop budget, versus a
+narrow third correction for the two precise v4 conformance defects found by
+the fresh reviewer.
+
+Chosen: **Correct now.** `sol` authorized one targeted third pass in
+`claude/mapper.rs` and `mapper_tests.rs`; no T05 v5 recut is needed. An
+ID-bearing attention event may correlate only through the exact native binding;
+if that lookup fails it remains top-level and uncorrelated, with no prompt
+fallback or child guess. Prompt correlation applies only when `tool_use_id`
+is absent. Terminal binding cleanup is keyed by native
+`(session_id, tool_use_id)`, independently of canonical target routing, so
+differing `agent_id` metadata cannot leave a closed binding stale. Add the
+unknown-ID/prompt-fallback and route-mismatch cleanup regressions.
+
+Why: both findings are supported-workflow conformance defects, already
+settled by v4, with unchanged ownership and precise local fixes. They are not
+deferrable. This is an explicit exception to the normal two-pass budget; no
+fourth pass is authorized automatically.
+
+Advisor verdict: `sol` authorized the targeted third pass on 2026-09-09.
+
+Reversal: any remaining above-line finding after the fresh review returns to
+Escalation; do not start a fourth pass without a new explicit ruling.
+
+## 2026-09-09 — T05 v3 review: accepted-tool binding and evidence repair
+
+Considered: treat an `OverlappingHumanWait` diagnostic as rejecting the
+whole tool start, and waive the missing successful-question integration proof,
+versus separating tool admission from wait admission and proving the
+supported completion path directly.
+
+Chosen: **Correct now.** Re-cut T05 to contract and Review Frame v4. Every
+accepted and retained `ToolStarted` receives a private binding, including a
+second human tool whose wait is rejected with `OverlappingHumanWait`; only a
+genuinely rejected/unretained start receives no binding. Concurrent-wait UI
+and multiple-wait representation remain deferred, but accepted-tool routing,
+ID isolation, terminal cleanup, and session cleanup do not. Add the local
+T03/T04 reducer integration test proving successful AskUserQuestion completion
+closes the tool and correlated wait and removes the binding.
+
+Why: a diagnostic about wait admission is not evidence that the open tool was
+rejected. The binding guarantee and supported successful completion are
+non-deferrable independently of the deferred concurrent-wait UI posture.
+
+## 2026-09-09 — T05 prompt_id provenance challenge resolved
+
+Considered: amend the delivery profile because the concise spike summary did
+not mention `prompt_id`, versus verify the raw receipt evidence and repair the
+summary citation.
+
+Chosen: correct the evidence document, with no profile change or user
+approval. The raw receipts in
+`tmp/2026-09-08-question-tool-capture/claude-hook-stdin/` contain the same
+bounded `prompt_id` on `PreToolUse`, no-ID `PermissionRequest`, `Notification`,
+and `PostToolUse`. The spike now records that fact and clarifies that the
+no-ID PermissionRequest is correlatable by unique prompt_id+tool_name, while
+absent/ambiguous matches remain uncorrelated.
+
+Why: this is factual provenance repair, not a change to supported workflows,
+risk posture, or requirements. The advisor confirmed the profile challenge was
+resolved without user approval on 2026-09-09.
+
+Reversal: if later evidence contradicts the raw receipts, reopen the profile
+with the user rather than silently narrowing the workflow.
+
+## 2026-09-09 — T06 contract ambiguity: cross-kind fences and quarantine
+
+Considered: choose an undocumented precedence between detail and sweep, or
+retain immediate route deletion after a tombstone, versus making the private
+operation order and active-to-quarantine lifecycle explicit before a fix pass.
+
+Chosen: **Contract ambiguous / Correct now.** Re-cut T06 to contract and
+Review Frame v3. One per-session operation order governs SSE, detail, sweep,
+and route-generation transitions: a newer sweep invalidates an older detail,
+while newer detail/SSE/route activity invalidates an older sweep's per-session
+absence decision; watermarks never regress. Sweep absence is bound to the
+active admission set and each route's key/generation at sweep start. An
+eligible tombstone transitions Active to Quarantined rather than deleting all
+route knowledge; late SSE only triggers fenced refresh, and current REST proof
+alone re-admits with fresh key, generation, source watermark, and fragment
+state. Old-generation detail/sweep tokens remain ineligible.
+
+Why: the v2 contract's literal invalidation bullets and shared operation
+sequence description did not settle cross-kind ordering, and its required
+post-tombstone re-admission path was impossible after route deletion. These
+are supported-workflow silent-corruption risks, not deferrable hardening.
+All corresponding race, lifecycle, idempotency, and fence-preservation tests
+are now acceptance criteria.
+
+Advisor verdict: `sol` adjudicated the contract ambiguity on 2026-09-09 and
+required v3 before T06's fix pass or commit. The implementation owns remain
+unchanged: only `opencode/mapper.rs`, `mapper_tests.rs`, and the already
+authorized `opencode/mod.rs` module declaration.
+
+Reversal: if the v3 semantics require any file outside that owns list, stop
+and re-escalate rather than widen T06.
+
+## 2026-09-09 — M3 seam ruling: corrective T07 before migration
+
+Considered: sign off M3 because T05 and T06 are individually green and let the
+former migration task discover the application/publication and identity gaps,
+versus treating the fresh fit finding as a decomposition flaw and sealing a
+small corrective seam task before migration.
+
+Chosen: **M3 remains withheld.** Add corrective reviewed task T07, depending on
+T04/T05/T06, for the runtime handoff seam. T07 must provide one authoritative
+exactly-once canonical apply/publication path; a typed receipt proving an
+accepted and retained `ToolStarted` so Claude commits its private binding only
+from that receipt; caller-supplied, freshly allocated opaque `SessionKey`
+lifecycles for both adapters; and bidirectional native-route ↔ key plus key →
+`SessionId`/parent/project identity bindings. Gone must resolve and publish
+through the existing identity before machine and identity removal. The former
+migration task becomes T08 and is not decomposed until T07 passes and a fresh
+M3 fit review signs off.
+
+Why: T04's current publication entry point applies events internally while T05
+also needs post-acceptance binding state, and both adapters lack a common
+identity/publication lifecycle. Starting T08 without these contracts would
+force double application, guessed binding acceptance, or duplicated routing
+state. The smallest coherent correction is shared registry/publication API and
+test work plus mapper integration-facing API/test work; adapter-specific wire
+semantics, reducer behavior, and the green T05/T06 internals remain closed.
+
+Limitations: T07 does not remove the old adapter reducers or complete live
+runtime migration; those remain T08. The shared session-state layer continues
+to traffic only in opaque keys and provider-neutral projections; identity
+translation stays at the adapter handoff boundary. Sink failure stops the
+runtime and does not roll back already-applied semantic state, but it must not
+produce a successful Claude binding receipt.
+
+Advisor verdict: `sol` confirmed this ruling on 2026-09-09. T07 acceptance must
+cover exactly-once activity revision, receipt-driven Claude binding, rejected
+starts, heartbeat identity resolution, child routing, Gone ordering, sink
+failure, and the common caller-supplied admission lifecycle. After T07 passes,
+the advisor requires a fresh M3 fit review before M3 sign-off.
+
+Reversal: if the sealed T07 contract requires reducer changes, wire-order
+changes, or files outside its explicit ownership boundary, stop and return to
+Decomposition rather than widening T07 during implementation.
+
+## 2026-09-09 — T07 pass-1 seam defects: bounded second pass
+
+Considered: withhold T07 after the independent first review, versus correcting
+the active-key alias, retry/Gone handoff, retired-key lifecycle, and missing
+integration evidence inside the sealed T07 ownership boundary.
+
+Chosen: **Correct now; second refine-loop pass authorized.** Sol ruled all
+findings bounded Correct-now defects under T07 contract v1. Active-key
+admission/re-admission must reject keys already active for another route
+atomically; a key successfully removed by Gone is permanently retired and only
+a fresh key may be used. Gone identity conversion, materialization, enqueue,
+and post-enqueue cleanup must be one structural handoff: identity and machine
+remain available until enqueue succeeds; a failed enqueue retains pending Gone
+state and retry resumes at the first uncommitted output without reapplying
+events or replaying successful outputs.
+
+Required second-pass evidence covers active-key alias rejection, retired-key
+rejection/fresh-key success, partial-output Gone retry, identity availability
+during Gone, OpenCode heartbeat identity, Claude child/no-ID routing, real
+map-and-publish rejected/overlapping starts, and common caller-supplied key
+lifecycle for both adapters.
+
+Why: these are direct violations of T07's non-deferrable lifecycle and
+corruption guarantees, with unchanged file ownership. They do not require
+reopening T03 reducer semantics, T05 correlation, T06 fencing, or adapter run
+loops. The first reviewer remains the independent reviewer for pass 2, per the
+refine-loop protocol; no third pass is automatic.
+
+Advisor verdict: `sol` authorized the second pass on 2026-09-09. If any
+above-line defect remains after pass 2, withhold T07 and return to Escalation;
+do not start a third pass without a new explicit ruling.
+
+## 2026-09-09 — T07 pass-2 residuals: final targeted pass authorized
+
+Considered: withhold T07 after pass 2, versus one final targeted correction for
+the remaining Gone-boundary and OpenCode key-retirement defects plus their
+authoritative-path evidence.
+
+Chosen: **Correct now; one final targeted pass authorized.** The authoritative
+handoff itself must materialize and enqueue a self-contained `SessionEvent::Gone`
+with resolved identity; callers may not separately resolve and discard a
+generic `PublicationOutput`. Identity and registry state remain available until
+that enqueue succeeds, failed Gone retains pending output for retry without
+reapplying or replaying prior successful output, and successful enqueue then
+cleans up. Successful OpenCode fresh-key re-admission must atomically bind the
+new lifecycle and permanently retire the previous key; failed re-admission must
+leave both routes unchanged.
+
+Required tests must use the authoritative map-and-publish path for identified
+Gone delivery, identity availability/removal ordering, failed-Gone retry,
+old-key retirement, rejected/overlapping starts, and remaining common mapper
+lifecycle obligations. No T03/T05/T06 or live run-loop changes are authorized.
+
+Why: these are explicit T07 acceptance §§3–5, 7–8 violations within unchanged
+ownership. They are not deferrable and do not require a contract or
+decomposition re-cut.
+
+Advisor verdict: `sol` authorized exactly one final targeted pass on 2026-09-09.
+Any above-line defect after the fresh final review withholds T07 and returns to
+Decomposition or user direction. No further pass is authorized.
+
+## 2026-09-09 — M3 fit sign-off and T08 authorization
+
+Considered: keep M3 withheld after the initial seam escalation, versus accept
+the fresh fit review after T07's gated correction and authorize the planned
+migration milestone.
+
+Chosen: **M3 signed off.** T05 `7885caf`, T06 `25027ba`, and T07 `d4fda6a`
+form a coherent foundation under delivery profile v1. T05 owns Claude mapping
+and correlation; T06 owns OpenCode decoding, fencing, and quarantine; T07 owns
+exactly-once application/publication, typed receipts, and identity lifecycle.
+The fresh fit review found no above-line findings, and the five approved
+deferrals remain unchanged. Authorize T08 decomposition.
+
+T08 must use only Claude `map_and_publish` and OpenCode `publish_output`; never
+separately apply events, materialize generic outputs, or infer acceptance from
+diagnostics. Admission remains runtime-owned, OpenCode admission/re-admission
+is serialized with pending publication, sink failure stops the runtime without
+letting later output overtake pending output, heartbeats use the identity
+handoff, and legacy reducers are removed only as part of the sealed migration
+contract.
+
+Why: T07 closed the exact seam that initially withheld M3 without reopening
+green task internals. The fresh milestone reviewer independently confirmed that
+responsibilities are non-duplicated and that the migration boundary is now
+sound.
+
+Advisor verdict: `sol` signed off M3 on 2026-09-09 against
+`gates/M3-fit-review.md` and authorized T08 decomposition. The initial
+`gates/M3-escalation.md` remains historical evidence of the corrected seam, not
+an open escalation.
+
+Reversal: if T08 cannot consume the authoritative handoffs within its sealed
+boundary, stop and return to Decomposition; do not reopen T05/T06/T07 silently.
