@@ -48,23 +48,17 @@ fn groups_by_project_in_first_appearance_order() {
         base_snapshot(
             sid("s1"),
             pid("/tmp/proj-b"),
-            AttentionState::Running {
-                turn_started: Timestamp::from_epoch_millis(0),
-            },
+            AttentionState::running_at(Timestamp::from_epoch_millis(0)),
         ),
         base_snapshot(
             sid("s2"),
             pid("/tmp/proj-a"),
-            AttentionState::Running {
-                turn_started: Timestamp::from_epoch_millis(0),
-            },
+            AttentionState::running_at(Timestamp::from_epoch_millis(0)),
         ),
         base_snapshot(
             sid("s3"),
             pid("/tmp/proj-b"),
-            AttentionState::Running {
-                turn_started: Timestamp::from_epoch_millis(0),
-            },
+            AttentionState::running_at(Timestamp::from_epoch_millis(0)),
         ),
     ];
     naming.claim_batch(vec![
@@ -100,16 +94,12 @@ fn subagents_fold_into_parent_not_a_separate_project_entry() {
     let parent = base_snapshot(
         sid("parent"),
         pid("/tmp/proj"),
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     let mut child = base_snapshot(
         sid("child"),
         pid("/tmp/proj"),
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     child.parent_id = Some(sid("parent"));
     child.current_action = Some("editing: foo.rs".into());
@@ -131,9 +121,7 @@ fn elapsed_time_is_computed_at_call_time_from_stored_timestamp() {
     let snap = base_snapshot(
         sid("s1"),
         pid("/tmp/proj"),
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
 
     let projects_early = build_projects(
@@ -160,9 +148,7 @@ fn idle_subagents_are_excluded_from_the_parent_subs_list() {
     let parent = base_snapshot(
         sid("parent"),
         pid("/tmp/proj"),
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     let mut finished_child = base_snapshot(
         sid("finished"),
@@ -175,9 +161,7 @@ fn idle_subagents_are_excluded_from_the_parent_subs_list() {
     let mut live_child = base_snapshot(
         sid("live"),
         pid("/tmp/proj"),
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     live_child.parent_id = Some(sid("parent"));
 

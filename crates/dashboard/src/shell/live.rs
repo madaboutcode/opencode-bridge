@@ -122,9 +122,7 @@ mod tests {
             session_id: SessionId::new(KIND, session),
             project_id: ProjectId::from_canonical(PathBuf::from(project)),
             parent_id: parent.map(|p| SessionId::new(KIND, p)),
-            attention: AttentionState::Running {
-                turn_started: Timestamp::from_epoch_millis(created_at_ms),
-            },
+            attention: AttentionState::running_at(Timestamp::from_epoch_millis(created_at_ms)),
             current_action: None,
             wire_title: None,
             final_assistant_text: None,

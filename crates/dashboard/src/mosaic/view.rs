@@ -155,7 +155,11 @@ fn project_display_name(id: &ProjectId) -> String {
 /// (`client.md` R1.5: a subagent is an ordinary session).
 fn resolve_state(attention: AttentionState, now: Timestamp) -> (State, Timestamp, Option<u32>) {
     match attention {
-        AttentionState::Running { turn_started } => (State::Running, turn_started, None),
+        // `liveness` is T01c's opaque carrier for `shell::reclassify`'s
+        // render-time demotion, already resolved before a snapshot reaches
+        // this module (`shell::app::render` calls `reclassify` first) — this
+        // function only ever needs the display-elapsed-time basis.
+        AttentionState::Running { turn_started, .. } => (State::Running, turn_started, None),
         AttentionState::NeedsYou { kind, turn_ended } => {
             let state = match kind {
                 NeedsKind::Question => State::Question,

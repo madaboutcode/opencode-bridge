@@ -558,14 +558,16 @@ fn observed_open_turn_preserves_event_start_basis_and_does_not_restart() {
     assert_eq!(refreshed.activity_revision, 1);
 
     // Attention still reflects the original event-started basis (t=5), not
-    // the later observation's timestamp (t=10).
+    // the later observation's timestamp (t=10) or the tool's own start (t=11)
+    // — the liveness basis legitimately does track the fresher activity
+    // (T01c), but `turn_started`, the display basis under test here, does
+    // not move off the turn's own original event-start time.
     let t2 = m.apply(ev(ordinary_tool("x"), 11), now);
     let p2 = expect_snapshot(t2.publication);
-    assert_eq!(
-        p2.attention,
-        AttentionState::Running {
-            turn_started: ts(5)
-        }
+    assert!(
+        matches!(p2.attention, AttentionState::Running { turn_started, .. } if turn_started == ts(5)),
+        "expected Running with turn_started == ts(5), got {:?}",
+        p2.attention
     );
 }
 
@@ -1577,6 +1579,111 @@ fn claude_t9_duplicate_event_renews_activity_not_semantic_change_or_tool_clock()
         m.state.open_tools[&ToolId::new("x")].started_at,
         ts(1),
         "the duplicate must not restart the tool's own lease clock either"
+    );
+}
+
+/// T01c: the production counterpart to CLAUDE-T9 — CLAUDE-T9's own scenario
+/// (a second `ToolStarted`/`PreToolUse` for an already-open id, identical
+/// facts, `ReduceOutcome::unchanged()`), through the real `apply()` ->
+/// publish path, proving all three of its claims: `last_activity_at` renews,
+/// `last_semantic_change_at` does not, and the duplicated tool's *own* lease
+/// clock (`started_at`) does not restart. The first two are corroborated
+/// directly against `SessionState` (as this test's `_not_semantic_change_
+/// or_tool_clock` sibling above already does for the machine-level claim);
+/// what this test adds is the *published*-basis proof for the first claim,
+/// through `LivenessBasis::category` alone (its fields are private, so this
+/// is necessarily black-box) — isolated from the duplicated tool's own
+/// clock by querying at a time past where *that* clock (proven unrenewed by
+/// the direct assertion) would already have expired on its own, so `Running`
+/// at that point cannot be explained by anything other than the turn's own
+/// `last_activity_at` having renewed.
+#[test]
+fn claude_t9_production_counterpart_published_liveness_basis_is_renewed_by_a_duplicate_tool_start()
+{
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("x"), 1), now); // genuine open: started_at = 1
+
+    let renew_at = MAX_LIFETIME_MILLIS - 100; // still within the ORIGINAL t=0/t=1 lease
+    let t2 = m.apply(ev(ordinary_tool("x"), renew_at), now); // DUPLICATE: same id, matching facts
+    assert!(
+        !t2.semantic_change,
+        "a matching duplicate ToolStarted is a semantic no-op"
+    );
+    assert_eq!(
+        m.state.last_semantic_change_at,
+        ts(1),
+        "CLAUDE-T9: must NOT renew on a duplicate/idempotent event"
+    );
+    assert_eq!(
+        m.state.open_tools[&ToolId::new("x")].started_at,
+        ts(1),
+        "CLAUDE-T9: the duplicate must not restart the tool's own lease clock"
+    );
+
+    let projection = expect_snapshot(t2.publication);
+    let AttentionState::Running { liveness, .. } = projection.attention else {
+        panic!("expected Running, got {:?}", projection.attention);
+    };
+
+    // Past where "x"'s own (proven-unrenewed, still ts(1)) clock independently
+    // expires, but within MAX_LIFETIME of the duplicate's own renew_at -- so
+    // Running here can only be explained by last_activity_at (the turn's
+    // broad lease) having renewed to renew_at, not by the tool.
+    let query_at = ts(renew_at + MAX_LIFETIME_MILLIS - 50);
+    assert!(
+        query_at.epoch_millis() - 1 > MAX_LIFETIME_MILLIS,
+        "sanity: query_at must be past \"x\"'s own unrenewed t=1 basis expiry"
+    );
+    assert_eq!(
+        liveness.category(query_at),
+        Category::Running,
+        "the duplicate ToolStarted must have renewed last_activity_at in the PUBLISHED basis -- \
+         \"x\"'s own clock is independently proven unrenewed above, so this can only be the \
+         turn's last_activity_at"
+    );
+}
+
+/// T01c acceptance: `attention()` must decide its published `Running` value
+/// through the same shared `LivenessBasis::category` judgment `category()`
+/// uses, not merely by checking whether a turn/tool is structurally open.
+/// Regression for the gap the T01c contract names explicitly: since
+/// `apply()` unconditionally renews `last_activity_at` on every call
+/// regardless of event kind, the OLD unconditional check
+/// (`turn_open || !open_tools.is_empty()`) could keep publishing `Running`
+/// for a long-expired orphan tool forever, as long as *some* unrelated event
+/// kept arriving to trigger a fresh publish.
+#[test]
+fn attention_does_not_publish_running_for_a_lease_expired_orphan_masked_by_an_unrelated_event() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("orphan"), 1), now);
+    m.apply(ev(turn_ended_ok(), 2), now); // turn closes; "orphan" never gets a matching finish
+
+    let far_future = 2 + MAX_LIFETIME_MILLIS + 100;
+    let t = m.apply(
+        ev(
+            CanonicalEventKind::ToolProgressed {
+                id: ToolId::new("ghost"),
+            },
+            far_future,
+        ),
+        now,
+    );
+    let projection = expect_snapshot(t.publication);
+    assert!(
+        !matches!(projection.attention, AttentionState::Running { .. }),
+        "attention() must not publish Running for an orphan tool whose own lease already \
+         expired, even though a totally unrelated event just arrived and open_tools still \
+         (honestly) contains the orphan -- got {:?}",
+        projection.attention
+    );
+    assert_eq!(
+        m.state.category(ts(far_future)),
+        Category::Stale,
+        "sanity: the underlying category is honestly Stale, not Unknown/Idle"
     );
 }
 

@@ -12,9 +12,7 @@ fn snap(session: &str, project: &str) -> SessionSnapshot {
         session_id: SessionId::new(HarnessKind("test"), session),
         project_id: ProjectId::from_canonical(PathBuf::from(project)),
         parent_id: None,
-        attention: AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        attention: AttentionState::running_at(Timestamp::from_epoch_millis(0)),
         current_action: None,
         wire_title: None,
         final_assistant_text: None,
@@ -327,6 +325,38 @@ fn a_dismissed_session_reappears_on_its_next_snapshot_change() {
         "a snapshot change must bring the dismissed tile back"
     );
     assert_eq!(app.last_order.len(), 2);
+}
+
+// --- T01c dismissal non-regression (`tasks/2026-09-10-liveness-lease/
+// contracts/T01c-attention-honesty.md`'s required acceptance item): unlike
+// T01b's corrective-publication shape (a real `apply_events` call carrying a
+// republished snapshot), T01c's `MAX_LIFETIME`-driven demotion produces NO
+// publication at all -- it is a pure render-time transform inside
+// `shell::reclassify`, called from `App::render`, never touching `self.live`
+// or `differs_ignoring_last_updated` (private to `apply_events`).
+
+#[test]
+fn a_dismissed_session_stays_dismissed_through_its_lease_expiry() {
+    let (mut app, mut term, closed) = two_tiles_selected_first();
+    app.handle_action(Action::CloseSelected);
+    term.draw(|f| app.render(f, Timestamp::from_epoch_millis(0)))
+        .unwrap();
+    assert!(!app.last_order.contains(&closed), "dismissed right after x");
+
+    // Advance far past MAX_LIFETIME_MILLIS (45 min) and render again -- no
+    // `apply_events` call happens in between (the only call in this whole
+    // test is the one inside `two_tiles_selected_first`, before dismissal),
+    // so `differs_ignoring_last_updated` is structurally never invoked for
+    // this expiry: only the render-time `reclassify` lease demotion
+    // (Running -> Idle) fires, and it never writes back to `self.live`.
+    let far_future = Timestamp::from_epoch_millis(8 * 3_600_000); // 8 hours
+    term.draw(|f| app.render(f, far_future)).unwrap();
+    assert!(
+        !app.last_order.contains(&closed),
+        "a dismissed tile must stay dismissed through its own lease's render-time expiry -- \
+         reclassify's MAX_LIFETIME demotion must never un-dismiss a tile, since it never calls \
+         apply_events/differs_ignoring_last_updated at all"
+    );
 }
 
 #[test]

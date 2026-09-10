@@ -55,17 +55,22 @@
 //!   silently swallowed) for the 65th-tool-start, conflicting-duplicate, and
 //!   overlapping-wait cases, and nothing in §6.1 provides another channel
 //!   for it.
-//! - **`Category` (Unknown/Running/Stale/Idle) is a module-private
-//!   mechanism, not surfaced through the public [`AttentionState`] enum in
-//!   this task** (liveness-lease T01). `AttentionState` has exactly three
-//!   variants (`Running`/`NeedsYou`/`Idle`) and is consumed exhaustively
-//!   across the crate (renderers, palette, shell reclassification); adding
-//!   Stale/Unknown there would force every one of those consumers to
-//!   change, all outside this task's boundary. `category()` stays
-//!   module-private and test-only until T01c decides how, or whether, to
-//!   surface honest Stale/Unknown through each harness's own display path.
-//!   `displayed_last_updated()` is different: it is a pure, `now`-
-//!   parameterized query on `SessionState`, and T01b (this task's sibling,
+//! - **`Category` (Unknown/Running/Stale/Idle, now [`crate::snapshot::
+//!   Category`]) is never a published field, and `AttentionState` still has
+//!   exactly three variants (`Running`/`NeedsYou`/`Idle`)** — T01c
+//!   (`tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`)
+//!   decided its display-side fate: `AttentionState::Running` carries an
+//!   opaque [`crate::snapshot::LivenessBasis`] instead, and the honest
+//!   Stale/Idle distinction lives only in [`crate::snapshot::LivenessBasis::
+//!   category`]'s return value and the tests that exercise it (both here and
+//!   in `shell::reclassify`'s render-time demotion) — never a second
+//!   `mosaic::State`/published field, per the user's Stale-renders-as-Idle
+//!   decision. `category()` (this module, thin delegate to `liveness_basis().
+//!   category(now)`) and `attention()` (below) both decide through that one
+//!   shared function now — `attention()` no longer has its own separate
+//!   "turn or tool structurally open" check. `displayed_last_updated()` is
+//!   different: it is a pure, `now`-parameterized query on `SessionState`,
+//!   unrelated to `Category`, and T01b (this task's sibling,
 //!   scoped in `registry.rs`/`publication.rs`) added
 //!   [`SessionMachine::heartbeat_eligible_now`]/[`SessionMachine::
 //!   displayed_last_updated`] — thin `pub(crate)` read-only wrappers with no
@@ -130,6 +135,18 @@
 //!     (CLAUDE-SCN1/SCN2: an orphaned entry that never sees another
 //!     turn-boundary event still self-corrects via time-based expiry
 //!     alone).
+//!   - T01c: `attention()` publishes `Running` only when `liveness_basis().
+//!     category(now) == Category::Running` — never merely because a turn or
+//!     tool is structurally open. This closes a real gap the old
+//!     unconditional check had: since `apply()` unconditionally renews
+//!     `last_activity_at` on *every* call, a long-expired orphan tool/turn
+//!     could otherwise keep publishing `Running` forever as long as *some*
+//!     unrelated event kept arriving, never itself expiring. The render-time
+//!     counterpart — `shell::reclassify`'s `MAX_LIFETIME`-driven demotion —
+//!     re-decides through the identical `LivenessBasis::category` at a later
+//!     `now`, using the basis this module captured at publish time, and
+//!     never publishes anything itself (delivery-profile v3: "no expiry path
+//!     can publish `Idle`").
 //!
 //! EXPECTS:
 //!   - Serialized canonical events (one `apply` call per event, in receipt
@@ -171,11 +188,12 @@
 //!     `publication` territory (T04) — this module only computes and
 //!     exposes `next_heartbeat_due` (set when eligibility begins, cancelled
 //!     when it ends) via [`SessionMachine::next_heartbeat_due`].
-//!   - `category()` is a pure, time-parameterized query, only ever evaluated
-//!     synchronously inside `apply()` (at the triggering event's own
-//!     `observed_at`, per CLAUDE-T3's event-time basis) or directly by this
-//!     module's own tests — unchanged by T01b: `category()` stays unwired
-//!     outside this module (T01c decides its display-side fate).
+//!   - `category()` is a pure, time-parameterized query, evaluated
+//!     synchronously inside `apply()` (via `attention()`, at the triggering
+//!     event's own `observed_at`, per CLAUDE-T3's event-time basis), by this
+//!     module's own tests directly, and — through the identical
+//!     `LivenessBasis::category` function, never a second implementation —
+//!     by `shell::reclassify`'s render-time demotion at a later `now` (T01c).
 //!     `displayed_last_updated()` no longer carries this limitation: T01b
 //!     added [`SessionMachine::displayed_last_updated`]/[`SessionMachine::
 //!     heartbeat_eligible_now`] (`pub(crate)`, pure reads, no mutation), so
@@ -187,19 +205,28 @@
 //!     `heartbeat_tick_inner` for where the corrective publication actually
 //!     fires.
 //!   - `idle_via_event` (the signal `category()` uses to distinguish
-//!     honest `Idle` from `Unknown`) is only updated by the four event
-//!     kinds with a direct Claude-spike analog (`TurnStarted`,
+//!     honest `Idle` from `Unknown`/`Stale`) is only updated by the four
+//!     event kinds with a direct Claude-spike analog (`TurnStarted`,
 //!     `ToolStarted`'s genuine-new-open branch, `ToolFinished`,
 //!     `TurnEnded`). A REST-observed turn transition
-//!     (`apply_observed_turn`) does not yet update it — extending
-//!     `Category` coverage to REST-observed facts is left to whichever
-//!     future milestone wires this mechanism into a harness-specific
-//!     degrade path.
+//!     (`apply_observed_turn`'s `ObservedTurn::OpenNow` branch) does not
+//!     update it — so a turn already `idle_via_event`-true that a later
+//!     observation reopens (`Turn::NoTurn` → `FirstObservedOpen`, without
+//!     going through `on_turn_started`'s reset) carries that stale `true`
+//!     forward into the freshly published `Running`'s basis. This is now
+//!     display-reachable (T01c): once that `FirstObservedOpen` basis's own
+//!     lease later expires, `LivenessBasis::category` reads it as `Idle`,
+//!     not `Stale` — the CLAUDE-INV2 `Running`↔`Idle`-via-`idle_via_event`
+//!     branch (see `shell::reclassify_lease_tests`). Extending `Category`
+//!     coverage so `apply_observed_turn` resets `idle_via_event` like the
+//!     other four kinds do is left to whichever future milestone wires this
+//!     mechanism into a harness-specific degrade path — not a T01c defect,
+//!     since the current behavior is honest (never a false `Running`).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::snapshot::{AttentionState, NeedsKind, Timestamp};
+use crate::snapshot::{AttentionState, Category, LivenessBasis, NeedsKind, Timestamp};
 
 pub use super::events::SessionKey;
 use super::events::{
@@ -231,7 +258,7 @@ const RECENT_ACTIONS_CAP: usize = 16;
 /// Hypothesis trials) — every property below is stated and ported
 /// generically in terms of this constant, not the spike's literal seconds,
 /// so the properties transfer to 45 minutes without re-deriving new tests.
-const MAX_LIFETIME_MILLIS: i64 = 45 * 60 * 1000;
+pub(crate) const MAX_LIFETIME_MILLIS: i64 = 45 * 60 * 1000;
 
 /// A turn's display-basis timestamp (design §4.1): either this machine's own
 /// event-observed start, or the first time an external observation reported
@@ -376,24 +403,28 @@ impl SessionState {
         });
     }
 
+    /// Captures this state's current raw liveness inputs into the opaque
+    /// carrier `AttentionState::Running` stores (T01c) — the freshest
+    /// open-tool `started_at` stands in for "is any tool still blocking"
+    /// (whichever tool is freshest determines `blocking_tool_exists` for
+    /// any future query time, since older tools can only expire sooner).
+    fn liveness_basis(&self) -> LivenessBasis {
+        LivenessBasis::new(
+            matches!(self.turn, Turn::OpenTurn { .. }),
+            self.last_activity_at,
+            self.open_tools.values().map(|t| t.started_at).max(),
+            self.idle_via_event,
+        )
+    }
+
     /// The honest, non-mutating category mirroring the Claude spike's
-    /// `category(now)` (`spike_claude_invariants.py:109-120`). See the
-    /// module doc's judgment-call note: not surfaced through the public
-    /// `AttentionState` in this task, and omits `Category::Ended` (no
-    /// reachable real-code equivalent — see `DOES NOT`).
-    #[allow(dead_code)] // exercised directly by this module's M1 property tests; not yet wired into attention()/AttentionState (T01c).
+    /// `category(now)` (`spike_claude_invariants.py:109-120`) — a thin
+    /// delegate to [`LivenessBasis::category`] (T01c), the one place this
+    /// comparison is implemented. See the module doc's judgment-call note:
+    /// omits `Category::Ended` (no reachable real-code equivalent — see
+    /// `DOES NOT`).
     fn category(&self, now: Timestamp) -> Category {
-        if self.blocking_turn(now) || self.blocking_tool_exists(now) {
-            return Category::Running;
-        }
-        if self.idle_via_event {
-            return Category::Idle;
-        }
-        let turn_open = matches!(self.turn, Turn::OpenTurn { .. });
-        if turn_open || !self.open_tools.is_empty() {
-            return Category::Stale;
-        }
-        Category::Unknown
+        self.liveness_basis().category(now)
     }
 
     /// Rule 5 / CLAUDE-T7: while either lease blocks, report the normal
@@ -411,18 +442,6 @@ impl SessionState {
             self.last_semantic_change_at
         }
     }
-}
-
-/// Mirrors the Claude spike's `Category` (`spike_claude_invariants.py:49-54`)
-/// — see the module doc's judgment-call note on why this is not
-/// `AttentionState` and omits `Ended`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // exercised directly by this module's M1 property tests; not yet wired into attention()/AttentionState (T01c).
-enum Category {
-    Unknown,
-    Running,
-    Stale,
-    Idle,
 }
 
 /// A bounded, non-panicking notice that an accepted event's semantic effect
@@ -675,10 +694,10 @@ impl SessionMachine {
             Publication::Gone
         } else {
             match event.cause {
-                EventCause::ExternalEvent => Publication::Snapshot(self.project()),
+                EventCause::ExternalEvent => Publication::Snapshot(self.project(event.observed_at)),
                 EventCause::ExternalObservation => {
                     if outcome.semantic_change || freshness_advanced {
-                        Publication::Snapshot(self.project())
+                        Publication::Snapshot(self.project(event.observed_at))
                     } else {
                         Publication::Silent
                     }
@@ -1123,24 +1142,34 @@ impl SessionMachine {
     }
 
     /// Design §5.2's attention precedence, collapsing rules 2-3 into one
-    /// branch (see the module doc's judgment-call note).
-    fn attention(&self) -> AttentionState {
+    /// branch (see the module doc's judgment-call note). T01c: decides the
+    /// `Running` branch through the same [`LivenessBasis::category`]
+    /// judgment `category()` uses, rather than the old unconditional
+    /// "turn or tool structurally open" check — closing the gap where a
+    /// long-expired orphan tool/turn (residue past `MAX_LIFETIME_MILLIS`, or
+    /// `idle_via_event` already true) could otherwise still publish
+    /// `Running` forever as long as *some* unrelated event kept arriving
+    /// (every `apply()` call unconditionally renews `last_activity_at`, so
+    /// the old check alone never expired). `now` is the triggering event's
+    /// own `observed_at` (CLAUDE-T3), passed down from [`Self::apply`].
+    fn attention(&self, now: Timestamp) -> AttentionState {
         if let Some(wait) = &self.state.active_human_wait {
             return AttentionState::NeedsYou {
                 kind: wait.kind,
                 turn_ended: wait.since,
             };
         }
-        let turn_open = matches!(self.state.turn, Turn::OpenTurn { .. });
-        if turn_open || !self.state.open_tools.is_empty() {
-            let basis = match self.state.turn {
+        let liveness = self.state.liveness_basis();
+        if self.state.category(now) == Category::Running {
+            let turn_started = match self.state.turn {
                 Turn::OpenTurn { basis } => basis.timestamp(),
                 Turn::NoTurn => self
                     .earliest_open_tool_start()
-                    .expect("open_tools is non-empty on this branch"),
+                    .expect("Category::Running implies an open turn or a blocking open tool"),
             };
             return AttentionState::Running {
-                turn_started: basis,
+                turn_started,
+                liveness,
             };
         }
         if let Some((kind, turn_ended)) = self.state.terminal_attention {
@@ -1151,9 +1180,9 @@ impl SessionMachine {
         }
     }
 
-    fn project(&self) -> SessionProjection {
+    fn project(&self, now: Timestamp) -> SessionProjection {
         SessionProjection {
-            attention: self.attention(),
+            attention: self.attention(now),
             current_action: self.state.current_action.clone(),
             recent_actions: self.state.recent_actions.iter().cloned().collect(),
             files_touched: self.state.files_touched.clone(),

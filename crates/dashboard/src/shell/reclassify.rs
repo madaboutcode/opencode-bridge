@@ -8,11 +8,33 @@
 //! `SessionSnapshot::last_updated` — never `attention`'s own timestamp
 //! basis (turn-start/turn-end). Adapters populate that field from their
 //! authoritative source activity or an eligible synthetic heartbeat.
+//!
+//! T01c (`tasks/2026-09-10-liveness-lease/contracts/T01c-attention-
+//! honesty.md`) adds a second, independent time-derived demotion here,
+//! `MAX_LIFETIME`-driven rather than `W`-driven: a `Running` session whose
+//! carried [`crate::snapshot::LivenessBasis`] no longer reports
+//! `Category::Running` at this frame's `now` (residue past
+//! `session_state::machine::MAX_LIFETIME_MILLIS`, or an honest
+//! event-evidenced idle transition) is demoted to `Idle` too — per the
+//! user's Stale-renders-as-Idle decision, no new `mosaic::State`/published
+//! field. Both demotions share the same pattern this module already proved
+//! safe for `W` (R3.4): computed fresh every render frame from stored
+//! snapshots, downstream of `shell::app`'s dismissal check, never written
+//! back to `self.live` — so neither publishes anything and neither can
+//! un-dismiss a tile. The `MAX_LIFETIME` demotion runs unconditionally
+//! (`Window::All` included — the delivery profile's release bar governs
+//! *published* state, not this render-time check), independently of the `W`
+//! demotion below, and *before* it in this function so a lease-expired child
+//! doesn't get to promote its parent via the R6 pass further down (mirrors
+//! how R6 already keys off each child's own *post-`W`-demotion* attention,
+//! not its raw one).
 
 use std::collections::HashMap;
 
 use crate::shell::window::Window;
-use crate::snapshot::{AttentionState, SessionId, SessionSnapshot, Timestamp};
+use crate::snapshot::{
+    AttentionState, Category, LivenessBasis, SessionId, SessionSnapshot, Timestamp,
+};
 
 /// Reclassifies `sessions` for this frame's render call. Under
 /// `Window::All` (R8's `a`), every session counts as active regardless of
@@ -56,13 +78,27 @@ pub fn reclassify(
     now: Timestamp,
     window: Window,
 ) -> Vec<SessionSnapshot> {
+    let lease_checked: Vec<SessionSnapshot> = sessions
+        .into_iter()
+        .map(|mut s| {
+            if let AttentionState::Running { liveness, .. } = s.attention {
+                if liveness.category(now) != Category::Running {
+                    s.attention = AttentionState::Idle {
+                        last_update: s.last_updated,
+                    };
+                }
+            }
+            s
+        })
+        .collect();
+
     let demoted = match window {
-        Window::All => sessions,
+        Window::All => lease_checked,
         Window::Minutes(w) => {
             let cutoff_ms = i64::from(w) * 60_000;
 
             let mut freshest_child: HashMap<SessionId, Timestamp> = HashMap::new();
-            for s in &sessions {
+            for s in &lease_checked {
                 if let Some(parent) = &s.parent_id {
                     freshest_child
                         .entry(parent.clone())
@@ -71,7 +107,7 @@ pub fn reclassify(
                 }
             }
 
-            sessions
+            lease_checked
                 .into_iter()
                 .map(|mut s| {
                     let effective_updated = freshest_child
@@ -96,9 +132,12 @@ pub fn reclassify(
         .into_iter()
         .map(|mut s| {
             if !matches!(s.attention, AttentionState::Running { .. }) {
-                if let Some(turn_started) = running_child_turn_started.get(&s.session_id) {
+                if let Some((turn_started, liveness)) =
+                    running_child_turn_started.get(&s.session_id)
+                {
                     s.attention = AttentionState::Running {
                         turn_started: *turn_started,
+                        liveness: *liveness,
                     };
                 }
             }
@@ -108,25 +147,37 @@ pub fn reclassify(
 }
 
 /// For each parent with at least one `Running` child (per `sessions`' own
-/// attention, which callers pass in already window-demoted), the earliest
-/// `turn_started` among those running children — the timestamp basis R6's
-/// promoted parent badge carries. A parent with no running children has no
-/// entry, so the promotion step leaves it untouched.
+/// attention, which callers pass in already lease- and window-demoted), the
+/// earliest `turn_started` among those running children plus that same
+/// child's own carried `liveness` — the basis R6's promoted parent badge
+/// carries (its `liveness` is never read, only carried onward opaquely, so
+/// the promoted parent's own badge is itself subject to the same lease check
+/// on a later frame). A parent with no running children has no entry, so the
+/// promotion step leaves it untouched.
 fn earliest_running_child_turn_started(
     sessions: &[SessionSnapshot],
-) -> HashMap<SessionId, Timestamp> {
-    let mut result: HashMap<SessionId, Timestamp> = HashMap::new();
+) -> HashMap<SessionId, (Timestamp, LivenessBasis)> {
+    let mut result: HashMap<SessionId, (Timestamp, LivenessBasis)> = HashMap::new();
     for s in sessions {
         let Some(parent) = &s.parent_id else {
             continue;
         };
-        let AttentionState::Running { turn_started } = s.attention else {
+        let AttentionState::Running {
+            turn_started,
+            liveness,
+        } = s.attention
+        else {
             continue;
         };
         result
             .entry(parent.clone())
-            .and_modify(|t| *t = (*t).min(turn_started))
-            .or_insert(turn_started);
+            .and_modify(|(t, l)| {
+                if turn_started < *t {
+                    *t = turn_started;
+                    *l = liveness;
+                }
+            })
+            .or_insert((turn_started, liveness));
     }
     result
 }
@@ -134,3 +185,7 @@ fn earliest_running_child_turn_started(
 #[cfg(test)]
 #[path = "reclassify_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reclassify_lease_tests.rs"]
+mod lease_tests;

@@ -104,3 +104,15 @@ Why: mechanical, one line, matches existing repo convention exactly. Landing it 
 Limitations: none.
 
 Reversal: none anticipated.
+
+## 2026-09-10 — T01c residual 2: pre-existing Idle-for-Stale publication accepted as documented known issue
+
+Considered: v3's ruling that attention() must "decide through" the shared liveness function, taken literally, required publishing a value distinguishing Category::Stale from Category::Idle/Unknown whenever Running doesn't hold. Traced to a real, reachable scenario (see deferred.md) where this collides directly with the delivery profile's own non-negotiable ("no expiry path can publish Idle"): a genuine Publication::Snapshot through apply()'s normal path, not reclassify's render-only mechanism the profile's Stale-renders-as-Idle exemption was built around. Advisor confirmed on further tracing that this behavior is pre-existing — present before T01c, via the same fallthrough logic, merely made visible for the first time by a test T01c introduces adjacent to it — and is therefore not a defect this task introduced or must fix.
+
+Chosen: contract narrowed to v4 (attention() consults the shared function only to decide whether to keep asserting Running; the non-Running case falls through to its pre-existing, unchanged branch logic). The resulting Idle-for-Stale publication in the masked-orphan-tool scenario is accepted as a documented known issue rather than fixed — user-approved 2026-09-10, choosing this over the alternative (a new task, T01d, adding a real distinct Stale data-level variant) given no current user-visible difference (Stale=Idle, already decided) and the run's stated overhead concern.
+
+Why: open_tools itself is never mutated by the collision (rule 4 holds — a late real close still corrects the state); only the derived badge is optimistic, and it looks identical to genuine Idle under the user's own visual decision either way. Fixing it now would cost a full task cycle for zero observable effect.
+
+Limitations: this is a real, load-bearing gap in the published data model, not merely a documentation nicety — a future consumer that needs to distinguish "genuinely finished" from "expired, unknown" at the data level (not just display) cannot rely on AttentionState alone. M4 must document this precisely, not just gesture at Stale being "correct behavior" — the sentence M4 is already contracted to write ("Stale under an unknown open tool or turn is correct behavior, not a bug") must be accurate to what the code actually publishes, per advisor's explicit instruction.
+
+Reversal: promotion trigger recorded in deferred.md — any consumer needing the data-level distinction, or the Stale=Idle visual decision being revisited, reopens this as a real task (T01d's shape, already sketched above).
