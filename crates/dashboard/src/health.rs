@@ -65,16 +65,15 @@ pub struct OpencodeReporter {
 
 impl OpencodeReporter {
     pub fn note_frame(&self, now: Instant) {
-        let _ = self.sender.send_modify(|raw| raw.last_frame = Some(now));
+        self.sender.send_modify(|raw| raw.last_frame = Some(now));
     }
 
     pub fn note_sweep_ok(&self, now: Instant) {
-        let _ = self.sender.send_modify(|raw| raw.last_sweep_ok = Some(now));
+        self.sender.send_modify(|raw| raw.last_sweep_ok = Some(now));
     }
 
     pub fn set_reconnecting(&self, reconnecting: bool) {
-        let _ = self
-            .sender
+        self.sender
             .send_modify(|raw| raw.reconnecting = reconnecting);
     }
 }
@@ -92,16 +91,15 @@ pub struct ClaudeReporter {
 
 impl ClaudeReporter {
     pub fn set_bound(&self, bound: bool) {
-        let _ = self.sender.send_modify(|raw| raw.claude_bound = bound);
+        self.sender.send_modify(|raw| raw.claude_bound = bound);
     }
 
     pub fn set_alive(&self, alive: bool) {
-        let _ = self.sender.send_modify(|raw| raw.listener_alive = alive);
+        self.sender.send_modify(|raw| raw.listener_alive = alive);
     }
 
     pub fn note_envelope(&self, now: Instant) {
-        let _ = self
-            .sender
+        self.sender
             .send_modify(|raw| raw.last_claude_envelope = Some(now));
     }
 }
