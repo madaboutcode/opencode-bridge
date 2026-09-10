@@ -104,3 +104,73 @@ fn log_dropped_frame_names_the_guard_and_kind() {
         "got: {output}"
     );
 }
+
+#[test]
+fn log_transition_names_the_session_key_event_kind_and_publication() {
+    use std::sync::Arc;
+
+    #[derive(Clone, Default)]
+    struct BufWriter(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for BufWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufWriter {
+        type Writer = BufWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct FakeSessionKey(u64);
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    enum FakeEventKind {
+        TurnStarted,
+    }
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    enum FakePublication {
+        Snapshot(&'static str),
+    }
+
+    let buf = BufWriter::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        log_transition(
+            &FakeSessionKey(7),
+            &FakeEventKind::TurnStarted,
+            &FakePublication::Snapshot("irrelevant inner content"),
+        );
+    });
+    let output = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(output.contains("state_transition"), "got: {output}");
+    // Same-session correlation across log lines is the whole point of this
+    // record (`DESIGN.md`'s Correlation section) -- the key must appear.
+    assert!(
+        output.contains("session_key=FakeSessionKey(7)"),
+        "got: {output}"
+    );
+    assert!(
+        output.contains("event_kind=\"TurnStarted\""),
+        "got: {output}"
+    );
+    assert!(output.contains("publication=\"Snapshot\""), "got: {output}");
+    // Publication's inner content is a projection, which may carry session
+    // content -- must never reach the log, same rule debug_variant_name
+    // already enforces for event_kind.
+    assert!(
+        !output.contains("irrelevant inner content"),
+        "got: {output}"
+    );
+}

@@ -240,7 +240,7 @@ impl SessionRegistry {
             }
             entry.machine.apply(event, now)
         };
-        crate::logging::log_transition(&event_kind_for_log, &transition.publication);
+        crate::logging::log_transition(&key, &event_kind_for_log, &transition.publication);
 
         match &transition.publication {
             Publication::Snapshot(projection) => {

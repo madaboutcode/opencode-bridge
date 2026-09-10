@@ -11,9 +11,13 @@
 //!     every early-return guard in the interpretation path that silently
 //!     drops a frame (`log_dropped_frame`, naming the guard that fired —
 //!     `DESIGN.md`'s standing rule), and one at each state-machine `apply`
-//!     call site — key names only, never values (`redact.rs`), correlated
-//!     by a per-process `event_id` (`next_event_id`) carried on a `tracing`
-//!     span entered at ingress.
+//!     call site — key names only, never values (`redact.rs`). Ingress
+//!     records are correlated by a per-process `event_id` (`next_event_id`)
+//!     carried on a `tracing` span entered at ingress; `state_transition`
+//!     records run later, on the consumer side of the event channel,
+//!     outside that span (see `DESIGN.md`'s Correlation section), so they
+//!     instead carry the session's opaque `SessionKey` for same-session
+//!     correlation across time.
 //!   - Tier B (`DASHBOARD_LOG_RAW=1`) additionally writes the full raw
 //!     payload to a separate file, banner-prefixed on first creation.
 //!   - Never writes to stdout/stderr — `agentgrid` owns the terminal's
@@ -203,6 +207,20 @@ pub fn log_dropped_frame(guard: &str, kind: &str) {
     tracing::warn!(target: TIER_A_TARGET, guard, kind, "frame_dropped");
 }
 
+/// One category-only diagnostic from a harness adapter's receive/dispatch
+/// path — the listener accept/decode loop, or the per-envelope/per-tick
+/// dispatch loop that hands a decoded record to the mapper. Both previously
+/// had their own private `log_category`/`eprintln!` straight to stderr
+/// (invisible in production: `agentgrid` owns the terminal while it holds
+/// the alternate screen), which violated this module's own standing rule
+/// that every early-return guard in the interpretation path emits a drop
+/// record. `category` is always a fixed, short identifier, never a payload
+/// value — the same discipline as [`log_dropped_frame`], one level further
+/// down the pipeline (after decode, at dispatch, rather than at parse).
+pub fn log_receive_drop(category: &str) {
+    tracing::warn!(target: TIER_A_TARGET, category, "receive_drop");
+}
+
 /// One `PermissionLane` accept/drop decision (`opencode/mapper_permission.rs`)
 /// — every decision that state machine returns is logged, not just the
 /// drops, per its own contract. `decision` is a fixed label (`"opened"`,
@@ -212,13 +230,54 @@ pub fn log_permission_decision(decision: &str, kind: &str) {
     tracing::info!(target: TIER_A_TARGET, decision, kind, "permission_lane_decision");
 }
 
-/// One state-machine decision record: the input `CanonicalEvent`'s kind and
-/// the resulting `Transition`'s publication outcome, both variant names
-/// only (never inner field contents) via [`debug_variant_name`].
-pub fn log_transition<K: std::fmt::Debug, P: std::fmt::Debug>(event_kind: &K, publication: &P) {
+/// One state-machine decision record: which session's machine ran, the
+/// input `CanonicalEvent`'s kind, and the resulting `Transition`'s
+/// publication outcome. `session_key` is logged via its `Debug` form
+/// (`SessionKey`'s opaque numeric token) rather than a harness-native id —
+/// `session_state::registry` (this call's only caller) is deliberately
+/// harness-agnostic and never holds the native id (`registry.rs`'s own
+/// module doc: "knows nothing about wire formats... or which harness a
+/// session came from"), so this record can't and shouldn't name it. The
+/// opaque key still lets every `state_transition` line for one session be
+/// grepped together and read in order — the correlation this record was
+/// missing — even though it won't textually match the `session_id` on that
+/// session's `ingress` span lines (see `DESIGN.md`'s Correlation section).
+/// `event_kind`/`publication` stay variant-name-only (never inner field
+/// contents) via [`debug_variant_name`].
+pub fn log_transition<S: std::fmt::Debug, K: std::fmt::Debug, P: std::fmt::Debug>(
+    session_key: &S,
+    event_kind: &K,
+    publication: &P,
+) {
     let event_kind = debug_variant_name(event_kind);
     let publication = debug_variant_name(publication);
-    tracing::info!(target: TIER_A_TARGET, event_kind, publication, "state_transition");
+    tracing::info!(target: TIER_A_TARGET, ?session_key, event_kind, publication, "state_transition");
+}
+
+/// One heartbeat-lane republish record (`session_state::publication::
+/// heartbeat_tick_inner` — shared by both harnesses' 30s heartbeat lanes).
+/// This path re-publishes a session's already-cached projection with a
+/// fresh `freshness_at` timestamp *without* running it through
+/// `SessionRegistry::apply`/[`log_transition`] — a session whose turn never
+/// formally closes gets re-stamped "fresh" here forever, with no trace,
+/// which is exactly the failure mode this record exists to make visible.
+/// `since_last_publication` is how long it has been, in whole
+/// milliseconds, since this session's last publication of any kind (real or
+/// heartbeat) — the nearest cheaply-available proxy for staleness at this
+/// call site; a reader distinguishes a genuinely stale run from a fresh one
+/// by how many consecutive `heartbeat_republish` records separate the last
+/// `state_transition` line for the same `session_key` from now.
+pub fn log_heartbeat_republish<S: std::fmt::Debug>(
+    session_key: &S,
+    since_last_publication: std::time::Duration,
+) {
+    let since_last_publication_ms = since_last_publication.as_millis() as u64;
+    tracing::info!(
+        target: TIER_A_TARGET,
+        ?session_key,
+        since_last_publication_ms,
+        "heartbeat_republish"
+    );
 }
 
 /// Reduces a `Debug`-formatted enum value to just its variant name, by

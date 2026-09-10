@@ -199,6 +199,13 @@ pub(crate) fn tool_started_receipt(
 #[derive(Debug, Default)]
 struct HeartbeatScheduler {
     next_due: HashMap<SessionKey, Instant>,
+    /// When this session's cached projection was last actually set by a real
+    /// `Publication::Snapshot` outcome (`registry.rs`'s `MachineEntry::
+    /// projection`) — distinct from `next_due`, which a heartbeat republish
+    /// also re-bases. Debug-logging-only (`logging::log_heartbeat_republish`):
+    /// lets a heartbeat record report how stale the projection it is
+    /// re-stamping actually is, rather than only that a heartbeat fired.
+    last_real_publication: HashMap<SessionKey, Instant>,
 }
 
 impl HeartbeatScheduler {
@@ -218,9 +225,30 @@ impl HeartbeatScheduler {
         }
     }
 
+    /// Records that `key`'s cached projection was just set by a real
+    /// (non-heartbeat) `Publication::Snapshot` outcome — debug-logging-only
+    /// bookkeeping, read by [`Self::since_last_real_publication`].
+    fn record_real_publication(&mut self, key: SessionKey, now: Instant) {
+        self.last_real_publication.insert(key, now);
+    }
+
+    /// How long it has been since `key`'s cached projection was last set by
+    /// a real publication, as of `now`. `Duration::ZERO` if never recorded
+    /// (never expected once a session is heartbeat-eligible — `registry.rs`'s
+    /// own invariant is that eligibility implies a cached projection exists
+    /// — but this stays a safe fallback rather than a new panic surface in a
+    /// debug-logging path).
+    fn since_last_real_publication(&self, key: SessionKey, now: Instant) -> std::time::Duration {
+        self.last_real_publication
+            .get(&key)
+            .map(|&last| now.saturating_duration_since(last))
+            .unwrap_or(std::time::Duration::ZERO)
+    }
+
     /// Cancels `next_due` unconditionally (design §6.2: `Gone` cancels it).
     fn forget(&mut self, key: SessionKey) {
         self.next_due.remove(&key);
+        self.last_real_publication.remove(&key);
     }
 
     /// Sessions whose deadline is at or before `now`, as of this one call.
@@ -483,6 +511,7 @@ fn commit_publication_inner(
         PublicationOutcome::Snapshot => {
             let eligible = registry.heartbeat_eligible(target);
             heartbeats.record_publication(target, now, eligible);
+            heartbeats.record_real_publication(target, now);
         }
         PublicationOutcome::Gone => {
             heartbeats.forget(target);
@@ -545,6 +574,10 @@ where
             projection,
             freshness_at: heartbeat_at,
         })?;
+        crate::logging::log_heartbeat_republish(
+            &key,
+            heartbeats.since_last_real_publication(key, now),
+        );
         heartbeats.record_publication(key, now, true);
         fired.push(key);
     }

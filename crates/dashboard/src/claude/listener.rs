@@ -451,9 +451,14 @@ async fn handle_connection(
     }
 }
 
-/// Category-only stderr line: never paths, payloads, or OS error text.
+/// Category-only Tier A drop record (`logging::log_receive_drop`): never
+/// paths, payloads, or OS error text. Previously a bare `eprintln!` to
+/// stderr, invisible in production (`agentgrid` owns the terminal) — moved
+/// to the shared receive-path helper so listener-side drops join the same
+/// trace as every other early-return guard (`logging/DESIGN.md`'s standing
+/// rule).
 fn log_category(message: &str) {
-    eprintln!("[dashboard] claude listener: {message}");
+    crate::logging::log_receive_drop(message);
 }
 
 #[cfg(test)]

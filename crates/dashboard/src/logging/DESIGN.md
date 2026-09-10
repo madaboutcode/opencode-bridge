@@ -67,10 +67,28 @@ Both tiers: 10 MiB per file (`MAX_LOG_FILE_BYTES`), 3 files total
 
 `next_event_id()` mints one id per ingested raw frame/payload; a `tracing`
 span opened at ingress carries `event_id`/`source`/`session_id` and is
-entered around the whole per-frame pipeline, so every nested log call for
-that frame — the mapper decision, the state-machine transition — inherits
-the same fields automatically without an id parameter threaded through
-business-logic signatures.
+entered around the mapping pipeline (`opencode::handle_sse_frame`,
+`claude::command::ClaudeHookCommand::run`), so a mapper decision made while
+still inside that pipeline — `unmapped_kind`, `frame_dropped`,
+`permission_lane_decision` — inherits `event_id`/`source`/`session_id`
+automatically.
+
+`state_transition` (`log_transition`, emitted from
+`session_state::registry::SessionRegistry::apply`) is the one exception:
+the mapper hands its output to `SessionRegistry` over an event channel, and
+`apply` runs later, on the channel's consumer side, after the producing
+future — and its span — has already completed. A `state_transition` record
+therefore carries no `event_id`/`source`/`session_id` and cannot be
+stitched to the `ingress` record that caused it by span context. Instead it
+carries the session's opaque `SessionKey` (`session_key=SessionKey(N)`),
+minted once per admitted session and never reused even across removal —
+enough to `grep` every `state_transition` line for one session, in order,
+across its whole lifetime, even though that key won't textually match the
+harness-native `session_id` on that session's `ingress` lines. It can't
+carry the native id instead: `SessionRegistry` is deliberately
+harness-agnostic (`registry.rs`'s own module doc) and never holds it —
+logging it here would mean core code recovering wire-format identity the
+architecture keeps adapter-private.
 
 ## Sync-write tradeoff
 

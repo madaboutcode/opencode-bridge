@@ -166,13 +166,34 @@ impl HarnessAdapter for ClaudeAdapter {
                 tokio::select! {
                     envelope = input.recv() => {
                         let Some(envelope) = envelope else { break };
+                        // Reopens the ingress span on the receive side, from
+                        // data already carried in the delivered envelope —
+                        // the original `claude-hook` subprocess's span
+                        // cannot cross the Unix-socket process boundary
+                        // (`logging/DESIGN.md`'s Correlation section), so
+                        // `state_transition` (fired inside `registry.apply`,
+                        // reached synchronously below, same task, no
+                        // `.await` in this block) and every `log_category`
+                        // drop in this arm instead inherit a fresh span
+                        // opened here. `event_id` is scoped to this
+                        // listener process's own lifetime, not the
+                        // originating hook firing's — see the caller's
+                        // commit message for why that's an accepted limit.
+                        let event_id = crate::logging::next_event_id();
+                        let span = tracing::info_span!(
+                            "ingress",
+                            event_id,
+                            source = "claude",
+                            session_id = %envelope.record.session_id,
+                        );
+                        let should_return = span.in_scope(|| {
                         if envelope.protocol_version != ENVELOPE_PROTOCOL_VERSION {
                             log_category("dropped (unknown protocol version)");
-                            continue;
+                            return false;
                         }
                         if !ensure_route(&mut mapper, &mut registry, &mut project_cache, &envelope) {
                             log_category("dropped (admission failed)");
-                            continue;
+                            return false;
                         }
                         let mut enqueue =
                             |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
@@ -186,7 +207,7 @@ impl HarnessAdapter for ClaudeAdapter {
                             Ok(_) => {}
                             Err(HandoffError::Sink(SinkClosed)) => {
                                 log_category("stopped (sink closed)");
-                                return;
+                                return true;
                             }
                             Err(HandoffError::Mapping(_)) => {
                                 log_category("dropped (unbound route)");
@@ -194,6 +215,11 @@ impl HarnessAdapter for ClaudeAdapter {
                             Err(HandoffError::Identity(_)) => {
                                 log_category("dropped (unresolved identity)");
                             }
+                        }
+                        false
+                        });
+                        if should_return {
+                            return;
                         }
                     }
                     _ = heartbeat.tick() => {
@@ -313,9 +339,15 @@ fn resolve_project_id<R: DirResolver>(
     }
 }
 
-/// Category-only adapter log line (R14: rejected values never appear in logs).
+/// Category-only Tier A drop record (R14: rejected values never appear in
+/// logs). Previously a bare `eprintln!` to stderr, invisible in production
+/// — moved to the shared receive-path helper (`logging::log_receive_drop`)
+/// so this loop's drops join the same trace as every other early-return
+/// guard (`logging/DESIGN.md`'s standing rule). Called from inside the
+/// per-envelope `ingress` span opened in `run()`, so every record also
+/// carries `event_id`/`source`/`session_id` via ambient span context.
 fn log_category(message: &str) {
-    eprintln!("[dashboard] claude adapter: {message}");
+    crate::logging::log_receive_drop(message);
 }
 
 #[cfg(test)]
