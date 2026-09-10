@@ -151,7 +151,18 @@ pub struct SinkClosed;
 /// no `last_updated`, no wire/layout field — resolving `target` to core
 /// identity and carrying active-window freshness at the core boundary is the
 /// adapter-private publication shell's job, not this module's.
+///
+/// `SessionProjection` grew past clippy's default size budget once the
+/// liveness lease redesign (`tasks/2026-09-10-liveness-lease/contracts/
+/// T01c-attention-honesty.md`) widened `AttentionState::Running` with an
+/// opaque `LivenessBasis`, so clippy flags the size gap against `Gone`. Not
+/// boxed, matching this crate's existing convention for the same lint
+/// (`claude/hook.rs`'s `ParseOutcome`, `opencode/mapper.rs`'s
+/// `RestObservation`): one `PublicationOutput` per publication, no
+/// collection of these and no hot loop, so the allocation clippy is
+/// steering toward would cost more than the size gap it avoids.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum PublicationOutput {
     Snapshot {
         target: SessionKey,
