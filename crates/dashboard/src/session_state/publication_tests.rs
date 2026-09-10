@@ -4,6 +4,14 @@
 //! enqueue commits neither freshness nor `next_due` (a successful one
 //! commits both), a wait alone never creates eligibility, and a terminal
 //! that removes final eligibility (including `Gone`) cancels `next_due`.
+//!
+//! T01b adds: a genuinely expired lease stops republishing through the real
+//! `heartbeat_tick` path, its corrective publication's only delta from its
+//! predecessor is `last_updated`, that corrective fires on the same tick
+//! expiry is first detected (not a further `HEARTBEAT_INTERVAL` later), and
+//! a real close event after expiry resumes honest publication
+//! (`tasks/2026-09-10-liveness-lease/contracts/T01b-heartbeat-liveness-
+//! wiring.md`).
 
 use std::time::{Duration, Instant};
 
@@ -527,4 +535,231 @@ fn session_end_forgets_the_session_and_never_heartbeats_again() {
         .heartbeat_tick(&registry, original_due + Duration::from_secs(60), ts(3))
         .unwrap();
     assert!(fired.is_empty());
+}
+
+// --- T01b: wire the republish path to the lease
+// (`tasks/2026-09-10-liveness-lease/contracts/T01b-heartbeat-liveness-
+// wiring.md`).
+
+/// Mirrors `machine::MAX_LIFETIME_MILLIS` (45 min) — that const is private
+/// to `machine.rs`/its own test submodule, so this file (a sibling under
+/// `session_state/`, reaching only `machine.rs`'s public surface) restates
+/// the literal value rather than importing it.
+const MAX_LIFETIME_MILLIS: i64 = 45 * 60 * 1000;
+
+/// A session whose lease has genuinely expired (per the machine's own
+/// now-aware expiry logic) is no longer treated as heartbeat-eligible by
+/// the republish path — demonstrated through `heartbeat_tick` itself, not
+/// by calling `category()`/`displayed_last_updated()` directly. A turn
+/// opens and the session then goes fully silent (no further real events
+/// reach `apply()` at all): an ordinary tick while still within
+/// `MAX_LIFETIME` republishes normally; the tick that first crosses the
+/// bound stops it, and no tick ever republishes it again.
+#[test]
+fn genuinely_expired_lease_stops_republishing_through_the_heartbeat_tick_path() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell
+        .publish_event(&mut registry, turn_started(key, 1), t0)
+        .unwrap();
+    assert!(registry.heartbeat_eligible(key));
+
+    // Still within MAX_LIFETIME: an ordinary heartbeat tick republishes
+    // normally.
+    let still_alive_tick = t0 + HEARTBEAT_INTERVAL;
+    let fired = shell
+        .heartbeat_tick(&registry, still_alive_tick, ts(1 + MAX_LIFETIME_MILLIS - 1))
+        .unwrap();
+    assert_eq!(fired, vec![key], "still within the lease: normal republish");
+
+    // Cross MAX_LIFETIME: the next due tick must re-derive real eligibility
+    // and stop treating the session as eligible.
+    let expiry_tick = still_alive_tick + HEARTBEAT_INTERVAL;
+    let fired = shell
+        .heartbeat_tick(&registry, expiry_tick, ts(1 + MAX_LIFETIME_MILLIS + 1))
+        .unwrap();
+    assert_eq!(
+        fired,
+        vec![key],
+        "the corrective publication itself still counts as firing this pass"
+    );
+
+    // No further ticks ever fire for this session again without a new real
+    // event — the scheduler forgot it.
+    let later = expiry_tick + HEARTBEAT_INTERVAL * 5;
+    let fired_again = shell
+        .heartbeat_tick(&registry, later, ts(999_999_999))
+        .unwrap();
+    assert!(
+        fired_again.is_empty(),
+        "an expired session must never be synthetically republished again"
+    );
+}
+
+/// The corrective publication's only delta from its predecessor is
+/// `last_updated`/`freshness_at` (contract constraint 2): the projection
+/// itself is byte-identical, and the fallback value equals
+/// `last_semantic_change_at` (the turn-start event at t=1).
+#[test]
+fn corrective_publication_differs_from_its_predecessor_in_last_updated_alone() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell
+        .publish_event(&mut registry, turn_started(key, 1), t0)
+        .unwrap();
+
+    // A normal heartbeat republish while still eligible: the last real
+    // predecessor the corrective publication is compared against.
+    let mid_tick = t0 + HEARTBEAT_INTERVAL;
+    let mid_heartbeat_at = ts(1 + MAX_LIFETIME_MILLIS - 1);
+    shell
+        .heartbeat_tick(&registry, mid_tick, mid_heartbeat_at)
+        .unwrap();
+    let predecessor = shell.sink.outputs.last().unwrap().clone();
+
+    let expiry_tick = mid_tick + HEARTBEAT_INTERVAL;
+    let expiry_heartbeat_at = ts(1 + MAX_LIFETIME_MILLIS + 1);
+    let fired = shell
+        .heartbeat_tick(&registry, expiry_tick, expiry_heartbeat_at)
+        .unwrap();
+    assert_eq!(fired, vec![key]);
+    let corrective = shell.sink.outputs.last().unwrap().clone();
+
+    let (
+        PublicationOutput::Snapshot {
+            target: pt,
+            projection: pp,
+            freshness_at: pf,
+        },
+        PublicationOutput::Snapshot {
+            target: ct,
+            projection: cp,
+            freshness_at: cf,
+        },
+    ) = (predecessor, corrective)
+    else {
+        panic!("expected both the predecessor and the corrective output to be Snapshots");
+    };
+
+    assert_eq!(pt, ct, "target session key must be identical");
+    assert_eq!(
+        pp, cp,
+        "the projection itself must be byte-identical — only last_updated may change"
+    );
+    assert_ne!(pf, cf, "freshness_at (last_updated) must actually change");
+    assert_eq!(
+        cf,
+        ts(1),
+        "the corrective last_updated falls back to last_semantic_change_at (the t=1 turn-start)"
+    );
+}
+
+/// Latency bound: the corrective publication fires on the very tick where
+/// expiry first crosses `MAX_LIFETIME_MILLIS` — not delayed by a further
+/// `HEARTBEAT_INTERVAL`/`W` cycle (contract: worst-case latency is
+/// `max(MAX_LIFETIME, W)`, not `MAX_LIFETIME + W`). `MAX_LIFETIME_MILLIS`
+/// (45 min) is strictly greater than `overview.md` R3.4's default active
+/// window `W` (15 min, `shell::window::DEFAULT_MINUTES`), matching the
+/// Review Frame's "MAX_LIFETIME strictly greater than W" requirement.
+#[test]
+fn corrective_publication_fires_on_the_same_tick_expiry_is_first_detected() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+    shell
+        .publish_event(&mut registry, turn_started(key, 1), t0)
+        .unwrap();
+
+    let due_tick = t0 + HEARTBEAT_INTERVAL;
+    // One millisecond past MAX_LIFETIME, evaluated on this due session's
+    // very first due tick after crossing the bound.
+    let just_past_expiry = ts(1 + MAX_LIFETIME_MILLIS + 1);
+    let fired = shell
+        .heartbeat_tick(&registry, due_tick, just_past_expiry)
+        .unwrap();
+    assert_eq!(
+        fired,
+        vec![key],
+        "the corrective publication must fire on this very tick, not a later one"
+    );
+    assert_eq!(
+        shell.sink.outputs.len(),
+        2,
+        "exactly: the real TurnStarted publish + the corrective publish — \
+         no intermediate still-eligible heartbeat delayed it"
+    );
+    match shell.sink.outputs.last().unwrap() {
+        PublicationOutput::Snapshot { freshness_at, .. } => assert_eq!(
+            *freshness_at,
+            ts(1),
+            "this must be the corrective publication itself (freshness_at falls back to \
+             last_semantic_change_at=1), not an ordinary republish that just happens to also \
+             fire on this tick (which would instead stamp freshness_at=just_past_expiry)"
+        ),
+        other => panic!("expected a Snapshot, got {other:?}"),
+    }
+}
+
+/// Late-close after expiry: a session whose lease expired and stopped
+/// republishing (the scheduler already forgot it) resumes correct
+/// publication with honest current state when a real matching close event
+/// finally arrives, through the normal `registry.apply()` ->
+/// `apply_and_publish_inner` path (untouched by this task).
+#[test]
+fn a_real_close_event_after_expiry_resumes_honest_publication() {
+    let mut registry = SessionRegistry::new();
+    let mut shell = PublicationShell::new(MockSink::default());
+    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let t0 = Instant::now();
+
+    shell
+        .publish_event(&mut registry, turn_started(key, 1), t0)
+        .unwrap();
+
+    let expiry_tick = t0 + HEARTBEAT_INTERVAL;
+    let fired = shell
+        .heartbeat_tick(&registry, expiry_tick, ts(1 + MAX_LIFETIME_MILLIS + 1))
+        .unwrap();
+    assert_eq!(fired, vec![key], "the corrective publication fires once");
+
+    // No further synthetic ticks fire — the session is forgotten.
+    let far_future = expiry_tick + HEARTBEAT_INTERVAL * 3;
+    assert!(shell
+        .heartbeat_tick(&registry, far_future, ts(999_999_999))
+        .unwrap()
+        .is_empty());
+
+    // A real close event finally arrives: registry.apply() resumes normal
+    // publication with honest current state (the turn is now genuinely
+    // closed, no lease trickery involved).
+    let close = ev(
+        key,
+        CanonicalEventKind::TurnEnded {
+            outcome: None,
+            attention: None,
+            text: None,
+        },
+        2 + MAX_LIFETIME_MILLIS + 100,
+    );
+    let receipt = shell
+        .apply_and_publish(&mut registry, close, far_future)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.publication, PublicationOutcome::Snapshot);
+    match shell.sink.outputs.last().unwrap() {
+        PublicationOutput::Snapshot { projection, .. } => {
+            assert!(
+                matches!(projection.attention, AttentionState::Idle { .. }),
+                "an honest current close must publish Idle, not a stale Running"
+            );
+        }
+        other => panic!("expected snapshot, got {other:?}"),
+    }
 }

@@ -61,16 +61,23 @@
 //!   variants (`Running`/`NeedsYou`/`Idle`) and is consumed exhaustively
 //!   across the crate (renderers, palette, shell reclassification); adding
 //!   Stale/Unknown there would force every one of those consumers to
-//!   change, all outside this task's boundary. `category()` and
-//!   `displayed_last_updated()` are pure, `now`-parameterized query methods
-//!   on `SessionState`, exercised directly by this module's tests — later
-//!   milestones (Claude/opencode adapters) decide how, or whether, to
+//!   change, all outside this task's boundary. `category()` stays
+//!   module-private and test-only until T01c decides how, or whether, to
 //!   surface honest Stale/Unknown through each harness's own display path.
-//!   Also omits the spike's `Category::Ended`: a real `SessionMachine` is
-//!   removed from the registry entirely on `SessionEnded` (see `DOES NOT`),
-//!   so there is no reachable state for a query to observe as "ended" —
-//!   unlike the Python spike, which keeps simulating past that point in one
-//!   long-lived struct.
+//!   `displayed_last_updated()` is different: it is a pure, `now`-
+//!   parameterized query on `SessionState`, and T01b (this task's sibling,
+//!   scoped in `registry.rs`/`publication.rs`) added
+//!   [`SessionMachine::heartbeat_eligible_now`]/[`SessionMachine::
+//!   displayed_last_updated`] — thin `pub(crate)` read-only wrappers with no
+//!   `AttentionState` involvement — so `registry.rs`/`publication.rs` can
+//!   re-derive real elapsed-time eligibility and the rule-5 `last_updated`
+//!   fallback for the heartbeat republish path, without widening this
+//!   module's write surface or touching `attention()`. Also omits the
+//!   spike's `Category::Ended`: a real `SessionMachine` is removed from the
+//!   registry entirely on `SessionEnded` (see `DOES NOT`), so there is no
+//!   reachable state for a query to observe as "ended" — unlike the Python
+//!   spike, which keeps simulating past that point in one long-lived
+//!   struct.
 //! - **`last_activity_at` is renewed unconditionally on every `apply()`
 //!   call, regardless of `EventCause`** — no branch on which harness or
 //!   observation-vs-event kind produced the event, per this module's
@@ -164,18 +171,21 @@
 //!     `publication` territory (T04) — this module only computes and
 //!     exposes `next_heartbeat_due` (set when eligibility begins, cancelled
 //!     when it ends) via [`SessionMachine::next_heartbeat_due`].
-//!   - `category()`/`displayed_last_updated()` are pure, time-parameterized
-//!     queries, only ever evaluated synchronously inside `apply()` (at the
-//!     triggering event's own `observed_at`, per CLAUDE-T3's event-time
-//!     basis) by this module's own tests. Nothing re-evaluates them against
-//!     elapsed wall-clock time for a session that stops receiving events
-//!     entirely — wiring a live, timer-driven re-evaluation into
-//!     `publication.rs`'s heartbeat/republish path would need a `now` value
-//!     threaded through `session_state::registry::heartbeat_eligible`'s
-//!     public signature, which is outside this task's boundary. A session
-//!     that goes silent forever self-corrects the next time anything
-//!     queries it with a current `now` (the next real event, or a future
-//!     milestone's live-refresh wiring) — not before.
+//!   - `category()` is a pure, time-parameterized query, only ever evaluated
+//!     synchronously inside `apply()` (at the triggering event's own
+//!     `observed_at`, per CLAUDE-T3's event-time basis) or directly by this
+//!     module's own tests — unchanged by T01b: `category()` stays unwired
+//!     outside this module (T01c decides its display-side fate).
+//!     `displayed_last_updated()` no longer carries this limitation: T01b
+//!     added [`SessionMachine::displayed_last_updated`]/[`SessionMachine::
+//!     heartbeat_eligible_now`] (`pub(crate)`, pure reads, no mutation), so
+//!     `registry.rs`/`publication.rs` can re-derive both against a real,
+//!     externally supplied wall-clock `now` on every heartbeat tick. A
+//!     session that stops receiving events entirely now self-corrects
+//!     within one heartbeat interval of crossing [`MAX_LIFETIME_MILLIS`],
+//!     not only on its next real event — see `publication.rs`'s
+//!     `heartbeat_tick_inner` for where the corrective publication actually
+//!     fires.
 //!   - `idle_via_event` (the signal `category()` uses to distinguish
 //!     honest `Idle` from `Unknown`) is only updated by the four event
 //!     kinds with a direct Claude-spike analog (`TurnStarted`,
@@ -371,7 +381,7 @@ impl SessionState {
     /// module doc's judgment-call note: not surfaced through the public
     /// `AttentionState` in this task, and omits `Category::Ended` (no
     /// reachable real-code equivalent — see `DOES NOT`).
-    #[allow(dead_code)] // exercised directly by this module's M1 property tests; not yet wired into attention()/AttentionState (later milestone).
+    #[allow(dead_code)] // exercised directly by this module's M1 property tests; not yet wired into attention()/AttentionState (T01c).
     fn category(&self, now: Timestamp) -> Category {
         if self.blocking_turn(now) || self.blocking_tool_exists(now) {
             return Category::Running;
@@ -394,7 +404,6 @@ impl SessionState {
     /// relative to the value shown the tick before expiry — confirmed safe
     /// (design plan rule 5): nothing downstream treats a session's
     /// displayed `last_updated` as monotonic.
-    #[allow(dead_code)] // exercised directly by this module's M1 property tests; not yet wired into project() (later milestone).
     fn displayed_last_updated(&self, now: Timestamp) -> Timestamp {
         if self.blocking_turn(now) || self.blocking_tool_exists(now) {
             self.last_activity_at
@@ -408,7 +417,7 @@ impl SessionState {
 /// — see the module doc's judgment-call note on why this is not
 /// `AttentionState` and omits `Ended`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // exercised directly by this module's M1 property tests; not yet wired into attention()/AttentionState (later milestone).
+#[allow(dead_code)] // exercised directly by this module's M1 property tests; not yet wired into attention()/AttentionState (T01c).
 enum Category {
     Unknown,
     Running,
@@ -578,6 +587,33 @@ impl SessionMachine {
     /// (T04's scheduler) must not schedule one.
     pub fn next_heartbeat_due(&self) -> Option<Instant> {
         self.state.next_heartbeat_due
+    }
+
+    /// T01b: re-derives this machine's *real* current heartbeat eligibility
+    /// against an externally supplied wall-clock `now`, rather than reading
+    /// [`Self::next_heartbeat_due`]'s cached `Some`/`None`-ness — that field
+    /// only ever moves on an eligibility *transition* observed inside
+    /// [`Self::apply`], at that event's own timestamp (see the module
+    /// CONTRACT's liveness-lease paragraph), so it goes stale for a session
+    /// that stops receiving events entirely. Pure read: `&self`, no write
+    /// site — delegates straight to [`SessionState::heartbeat_eligible`].
+    /// Intended caller: `session_state::registry`'s own
+    /// `heartbeat_eligible_now`, used by `publication.rs`'s heartbeat
+    /// republish-path re-derivation, not this machine's old
+    /// transition-cached eligibility bookkeeping.
+    pub(crate) fn heartbeat_eligible_now(&self, now: Timestamp) -> bool {
+        self.state.heartbeat_eligible(now)
+    }
+
+    /// T01b: this machine's rule-5 corrective `last_updated` basis at an
+    /// externally supplied wall-clock `now` —
+    /// [`SessionState::displayed_last_updated`], reachable from outside this
+    /// module for the first time. Pure read: `&self`, no write site.
+    /// Intended caller: `session_state::registry`'s own
+    /// `displayed_last_updated`, used by `publication.rs`'s heartbeat
+    /// corrective-publication branch.
+    pub(crate) fn displayed_last_updated(&self, now: Timestamp) -> Timestamp {
+        self.state.displayed_last_updated(now)
     }
 
     /// Reduces one canonical event into a [`Transition`] (design §5/§6.1).

@@ -38,6 +38,28 @@
 //! where a session is eligible but its cached projection predates that
 //! eligibility.
 //!
+//! # T01b: real-time re-derivation for the republish path
+//!
+//! [`heartbeat_eligible`](SessionRegistry::heartbeat_eligible) above answers
+//! "did this machine's last `apply()` call leave it eligible" — a
+//! transition-cached boolean that goes stale for a session that stops
+//! receiving events entirely (see `machine.rs`'s `KNOWN LIMITATIONS`).
+//! [`heartbeat_eligible_now`](SessionRegistry::heartbeat_eligible_now) and
+//! [`displayed_last_updated`](SessionRegistry::displayed_last_updated) are
+//! new, separate, pure-read query methods — each takes an externally
+//! supplied `now`/`Timestamp` and delegates straight to `SessionMachine`'s
+//! own same-named `pub(crate)` wrappers, which delegate to `SessionState`'s
+//! already-correct now-aware logic (T01). `publication.rs`'s
+//! `heartbeat_tick_inner` is the only caller these exist for: it re-derives
+//! real eligibility for every due session instead of trusting the cached
+//! boolean, and uses the `last_updated` fallback to construct at most one
+//! corrective publication when a lease has genuinely expired. Neither
+//! method mutates anything — both take `&self` — and neither changes
+//! [`heartbeat_eligible`](SessionRegistry::heartbeat_eligible)'s own
+//! behavior or its one remaining caller (`commit_publication_inner`, called
+//! immediately after a real `apply()`, where the cached boolean is
+//! genuinely fresh).
+//!
 //! CONTRACT: session_state::registry (design §8.4)
 //!
 //! GUARANTEES:
@@ -58,6 +80,13 @@
 //!     `SessionMachine::apply` — never fabricates, merges, or partially
 //!     applies one; `publication: Silent | Snapshot(complete) | Gone`
 //!     reaches the caller unchanged.
+//!   - Exposes pure, `now`-parameterized real-time re-derivation
+//!     ([`heartbeat_eligible_now`](SessionRegistry::heartbeat_eligible_now),
+//!     [`displayed_last_updated`](SessionRegistry::displayed_last_updated),
+//!     T01b) alongside the transition-cached
+//!     [`heartbeat_eligible`](SessionRegistry::heartbeat_eligible) — neither
+//!     new method ever acquires `&mut SessionMachine` access or writes
+//!     `last_activity_at`.
 //!
 //! EXPECTS:
 //!   - A mapper has already produced a validated `CanonicalEvent` (or an
@@ -88,7 +117,8 @@
 //!     the opaque key.
 //!   - Publish anything — the heartbeat scheduler and sink handoff are
 //!     `publication.rs`'s job; this module only exposes what that shell
-//!     needs (`cached_projection`, `heartbeat_eligible`).
+//!     needs (`cached_projection`, `heartbeat_eligible`,
+//!     `heartbeat_eligible_now`, `displayed_last_updated`).
 //!
 //! KNOWN LIMITATIONS:
 //!   - In-memory and replay-less; a process restart clears every machine.
@@ -306,6 +336,33 @@ impl SessionRegistry {
         self.entries
             .get(&key)
             .is_some_and(|e| e.machine.next_heartbeat_due().is_some())
+    }
+
+    /// T01b: re-derives `key`'s *real* current heartbeat eligibility against
+    /// an externally supplied `now`, delegating to `SessionMachine::
+    /// heartbeat_eligible_now` (see the module doc's "real-time
+    /// re-derivation" note). `false` for an unadmitted or removed key —
+    /// same convention as [`Self::heartbeat_eligible`]. Pure read: `&self`,
+    /// never touches [`Self::heartbeat_eligible`]'s cached boolean or its
+    /// one remaining caller.
+    pub fn heartbeat_eligible_now(&self, key: SessionKey, now: Timestamp) -> bool {
+        self.entries
+            .get(&key)
+            .is_some_and(|e| e.machine.heartbeat_eligible_now(now))
+    }
+
+    /// T01b: `key`'s rule-5 corrective `last_updated` basis at an externally
+    /// supplied `now`, delegating to `SessionMachine::displayed_last_updated`
+    /// (see the module doc's "real-time re-derivation" note). `None` for an
+    /// unadmitted or removed key — the sole intended caller
+    /// (`publication.rs`'s heartbeat corrective-publication branch) only
+    /// ever calls this for a key that was due this pass, which implies an
+    /// admitted machine; a `None` there is a caller bug this method does not
+    /// silently paper over.
+    pub fn displayed_last_updated(&self, key: SessionKey, now: Timestamp) -> Option<Timestamp> {
+        self.entries
+            .get(&key)
+            .map(|e| e.machine.displayed_last_updated(now))
     }
 }
 
