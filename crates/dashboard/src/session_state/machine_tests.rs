@@ -3,7 +3,7 @@
 //! covers); a few scenarios are split across more than one `#[test]` for
 //! "one test, one thing" clarity.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::snapshot::{AttentionState, NeedsKind, Timestamp};
@@ -1099,4 +1099,514 @@ fn tool_progressed_never_mutates_state_known_or_unknown_id() {
     );
     assert!(!unknown.semantic_change);
     assert_eq!(unknown.diagnostic, None);
+}
+
+// ---------------------------------------------------------------------------
+// Liveness lease (`tasks/2026-09-10-liveness-lease-implementation.plan.md`).
+// Every M1-tagged property in `tasks/2026-09-10-liveness-lease/spike-
+// properties.md`, ported from the actual spike file
+// (`tasks/2026-09-10-liveness-lease/spikes/spike_claude_invariants.py`) this
+// module's tests are proven against. This repo has no Hypothesis-equivalent
+// property-testing dependency (CLAUDE.md: no deps without justification), so
+// the spike's randomized-trial properties (INV1/INV2/INV4/INV5) are ported
+// as a handful of concrete representative cases rather than fuzzed trials —
+// each test's doc comment names its spike id and origin.
+// ---------------------------------------------------------------------------
+
+fn tool_finished(id: &str) -> CanonicalEventKind {
+    CanonicalEventKind::ToolFinished {
+        id: ToolId::new(id),
+        outcome: ToolOutcome::Succeeded,
+    }
+}
+
+fn turn_ended_ok() -> CanonicalEventKind {
+    CanonicalEventKind::TurnEnded {
+        outcome: Some(TurnOutcome::Succeeded),
+        attention: None,
+        text: None,
+    }
+}
+
+/// CLAUDE-INV3: a freshly constructed machine with zero events applied
+/// reports Unknown at any query time, immediately and for all future times
+/// (ported from
+/// `spike_claude_invariants.py::test_inv3_fresh_model_is_unknown`).
+#[test]
+fn claude_inv3_fresh_machine_reports_unknown_at_any_time() {
+    let m = fresh_machine();
+    assert_eq!(m.state.category(ts(0)), Category::Unknown);
+    assert_eq!(m.state.category(ts(1_000_000_000)), Category::Unknown);
+}
+
+/// CLAUDE-INV1 + CLAUDE-INV2: once a turn or tool has been open longer than
+/// MAX_LIFETIME with no further events, category must not report Running,
+/// and must honestly report Stale (residue still recorded) rather than a
+/// false Idle/Unknown (ported from
+/// `spike_claude_invariants.py::test_inv1_and_inv2_bounded_and_honest`).
+#[test]
+fn claude_inv1_inv2_open_turn_expires_to_stale_not_running_or_idle() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let far_future = ts(MAX_LIFETIME_MILLIS + 1);
+    assert_ne!(m.state.category(far_future), Category::Running);
+    assert_eq!(
+        m.state.category(far_future),
+        Category::Stale,
+        "an open turn past MAX_LIFETIME with nothing else must read Stale, not Running/Idle/Unknown"
+    );
+}
+
+/// CLAUDE-INV1 + CLAUDE-INV2: the tool-lease variant of the same claim — an
+/// open tool outliving its own turn's close still honestly reads Stale once
+/// expired, never a false Idle (ported from the same spike property).
+#[test]
+fn claude_inv1_inv2_open_tool_expires_to_stale_not_running_or_idle() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("orphan"), 1), now);
+    m.apply(ev(turn_ended_ok(), 2), now);
+    let far_future = ts(2 + MAX_LIFETIME_MILLIS + 1);
+    assert_ne!(m.state.category(far_future), Category::Running);
+    assert_eq!(
+        m.state.category(far_future),
+        Category::Stale,
+        "the turn closed but the tool never finished -- must read Stale, not a false Idle"
+    );
+}
+
+/// CLAUDE-INV4: for a turn that keeps receiving tool start/stop pairs at
+/// gaps below MAX_LIFETIME, category stays Running continuously — the lease
+/// never falsely expires while genuine activity keeps arriving inside the
+/// bound (ported from
+/// `spike_claude_invariants.py::test_inv4_no_premature_staleness_on_healthy_stream`).
+#[test]
+fn claude_inv4_no_premature_staleness_on_healthy_stream() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let mut t: i64 = 0;
+    for i in 0..20 {
+        t += (MAX_LIFETIME_MILLIS * 9) / 10;
+        let id = format!("t{i}");
+        m.apply(ev(ordinary_tool(&id), t), now);
+        m.apply(ev(tool_finished(&id), t), now);
+        assert_eq!(
+            m.state.category(ts(t)),
+            Category::Running,
+            "INV4 violated at t={t}"
+        );
+    }
+}
+
+/// CLAUDE-INV5: once idle-eligible with nothing blocking, a session can
+/// never be permanently prevented from reporting Idle by time alone — Idle
+/// holds at every later query time too, not just the one it first appears
+/// at (ported from
+/// `spike_claude_invariants.py::test_inv5_no_permanent_idle_block_event_independent`,
+/// as one representative adversarial case: a duplicate tool start plus
+/// reordering-shaped completion).
+#[test]
+fn claude_inv5_idle_is_never_permanently_blocked_by_time_alone() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("a"), 1), now);
+    m.apply(ev(ordinary_tool("a"), 1), now); // duplicate start, idempotent
+    m.apply(ev(tool_finished("a"), 2), now);
+    m.apply(ev(turn_ended_ok(), 3), now);
+
+    assert_eq!(m.state.category(ts(3)), Category::Idle);
+    assert_eq!(
+        m.state.category(ts(3 + MAX_LIFETIME_MILLIS)),
+        Category::Idle
+    );
+    assert_eq!(
+        m.state.category(ts(3 + 10 * MAX_LIFETIME_MILLIS)),
+        Category::Idle,
+        "Idle must hold at any future query time once genuinely reached"
+    );
+}
+
+/// CLAUDE-SCN1: an orphaned open tool with no matching close ages into
+/// Stale by wall-clock time alone (no event needed to notice it); a
+/// subsequent healthy turn still reaches Idle correctly (ported from
+/// `spike_claude_invariants.py::demo_scenario1_time_based_expiry_no_event_required`).
+#[test]
+fn claude_scn1_orphaned_tool_ages_to_stale_then_healthy_turn_still_reaches_idle() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("orphan"), 1), now);
+
+    let t_expired = 1 + MAX_LIFETIME_MILLIS + 1;
+    assert_eq!(
+        m.state.category(ts(t_expired)),
+        Category::Stale,
+        "no event needed to notice expiry"
+    );
+    // No turn-boundary event has fired since "orphan" opened -- confirms
+    // the orphan is still recorded, unremoved, at the moment it reads
+    // Stale (GC-at-turn-boundary has had no boundary event to run at yet).
+    assert!(m.state.open_tools.contains_key(&ToolId::new("orphan")));
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, t_expired + 10), now);
+    m.apply(ev(ordinary_tool("fresh1"), t_expired + 11), now);
+    m.apply(ev(tool_finished("fresh1"), t_expired + 12), now);
+    m.apply(ev(turn_ended_ok(), t_expired + 13), now);
+    assert_eq!(m.state.category(ts(t_expired + 13)), Category::Idle);
+}
+
+/// CLAUDE-SCN2: an unmatched terminal (its opener never arrives) is a
+/// Category-level no-op — a subsequent healthy turn still reaches Idle
+/// correctly (ported from
+/// `spike_claude_invariants.py::demo_scenario2_reordering_self_heals_by_time_alone`).
+/// Note: the spike's v5 model additionally records this as a short-TTL
+/// tombstone (CLAUDE-T4/T5, M2 scope, not built in this task); `category()`
+/// never inspects tombstones in the spike either, so this task's
+/// tombstone-free `on_tool_finished` (a pure no-op for an unmatched id)
+/// already satisfies the Category-level claim this demo actually proves.
+#[test]
+fn claude_scn2_unmatched_terminal_does_not_block_a_later_healthy_idle() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(tool_finished("race"), 1), now); // unmatched close: real no-op, no residue
+
+    let t_expired = 1 + MAX_LIFETIME_MILLIS + 1;
+    m.apply(ev(CanonicalEventKind::TurnStarted, t_expired + 10), now);
+    m.apply(ev(ordinary_tool("fresh2"), t_expired + 11), now);
+    m.apply(ev(tool_finished("fresh2"), t_expired + 12), now);
+    m.apply(ev(turn_ended_ok(), t_expired + 13), now);
+    assert_eq!(m.state.category(ts(t_expired + 13)), Category::Idle);
+}
+
+/// CLAUDE-SCN3: a `TurnEnded` racing ahead of its own turn's still-in-flight
+/// tool-finish must not prematurely clear the tool's veto — category stays
+/// Running (the still-open tool blocks) until the tool's own terminal
+/// actually arrives, then correctly transitions to Idle (ported from
+/// `spike_claude_invariants.py::demo_scenario3_stop_races_ahead_of_its_own_posttooluse`).
+/// Classified M1 (not Claude-only) per `spike-properties.md`'s note: the
+/// mechanism under test (`blocking_tool_exists` vetoing Idle regardless of
+/// turn state) is the shared open-tools lease machinery, expressed here via
+/// the harness-agnostic `CanonicalEventKind` names.
+#[test]
+fn claude_scn3_raced_turn_end_does_not_clear_a_still_open_tools_veto() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("racing_tool"), 1), now);
+    m.apply(ev(turn_ended_ok(), 2), now);
+
+    assert_eq!(
+        m.state.category(ts(2)),
+        Category::Running,
+        "the still-open tool must veto Idle even though the turn already closed"
+    );
+    assert!(!m.state.idle_via_event);
+
+    m.apply(ev(tool_finished("racing_tool"), 3), now);
+    assert_eq!(m.state.category(ts(3)), Category::Idle);
+}
+
+/// CLAUDE-T2: an 8-hour real-time gap with zero events reads Stale on
+/// "wake" once past MAX_LIFETIME, no wake-triggering event required; the
+/// same session still correctly reads Running at any point before the gap
+/// exceeds the bound (ported from
+/// `spike_claude_invariants.py::demo_wallclock_sleep_gap_expires_on_wake_not_before`).
+#[test]
+fn claude_t2_wallclock_sleep_gap_expires_on_wake_not_before() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("build"), 1), now);
+
+    let t_asleep = 1 + 8 * 3600 * 1000; // 8 hours, zero events the whole time
+    assert_eq!(
+        m.state.category(ts(t_asleep)),
+        Category::Stale,
+        "an 8h zero-event gap must read Stale on wake, no wake-triggering event required"
+    );
+    assert_eq!(
+        m.state.category(ts(1 + MAX_LIFETIME_MILLIS - 1)),
+        Category::Running,
+        "still correctly Running for the whole real window before the gap exceeded the bound"
+    );
+}
+
+/// CLAUDE-T3: the lease basis is always the event's own `observed_at`
+/// timestamp, never `apply()`'s own wall-clock `now: Instant` (used only
+/// for `next_heartbeat_due`) — a tool-start whose event-time is t=10, whose
+/// `apply()` call happens to be invoked much later in wall-clock terms,
+/// stores exactly t=10 as its basis and is judged expired/fresh purely
+/// relative to t=10 (ported from
+/// `spike_claude_invariants.py::demo_event_time_is_the_basis_not_processing_order`).
+#[test]
+fn claude_t3_lease_basis_is_event_time_not_apply_call_time() {
+    let mut m = fresh_machine();
+    let call_time_a = Instant::now();
+    // apply()'s wall-clock `now` is deliberately far LATER than the
+    // event's own timestamp below -- if the lease basis were wrongly
+    // derived from this call-time `Instant` instead of `event.observed_at`,
+    // the entry would look freshly opened at call time instead of at its
+    // true event-time (t=10).
+    let call_time_b = call_time_a + Duration::from_secs(490);
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), call_time_a);
+    m.apply(ev(ordinary_tool("delayed"), 10), call_time_b);
+
+    assert_eq!(
+        m.state.open_tools[&ToolId::new("delayed")].started_at,
+        ts(10),
+        "the stored basis must be exactly the event's own timestamp, regardless of apply()'s call-time Instant"
+    );
+    assert_eq!(
+        m.state.category(ts(10 + MAX_LIFETIME_MILLIS - 1)),
+        Category::Running,
+        "still within the bound measured from the event's own t=10"
+    );
+    assert_eq!(
+        m.state.category(ts(10 + MAX_LIFETIME_MILLIS + 1)),
+        Category::Stale,
+        "expired measured from the event's own t=10 -- confirms event-time, not call-time, is the basis"
+    );
+}
+
+/// CLAUDE-T6: constructing a brand-new machine (crash/restart) after any
+/// prior event sequence reports Unknown immediately, with `open_tools`
+/// empty — no state leaks across a restart (ported from
+/// `spike_claude_invariants.py::test_crash_restart_no_state_leakage`;
+/// tombstones are M2 scope, not built in this task, so this port omits
+/// that half of the spike's assertion).
+#[test]
+fn claude_t6_fresh_machine_after_restart_has_no_leaked_state() {
+    let mut m1 = fresh_machine();
+    let now = Instant::now();
+    m1.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m1.apply(ev(ordinary_tool("x"), 1), now);
+    assert!(!m1.state.open_tools.is_empty());
+
+    // CRASH == a fresh SessionMachine::new(), the same construction path
+    // the registry uses on a real restart -- an independently owned
+    // SessionState, sharing no memory with m1's.
+    let m2 = fresh_machine();
+    assert_eq!(m2.state.category(ts(0)), Category::Unknown);
+    assert!(
+        m2.state.open_tools.is_empty(),
+        "no leaked open_tools across restart"
+    );
+    assert!(!m2.state.idle_via_event);
+}
+
+/// CLAUDE-T7: while the lease blocks, `displayed_last_updated()` reports
+/// the normal heartbeat-driven value (`last_activity_at`); once expired, it
+/// falls back to `last_semantic_change_at` (the last REAL change) instead
+/// of staying frozen — and this can step BACKWARD across the expiry
+/// boundary (ported from
+/// `spike_claude_invariants.py::demo_last_updated_falls_back_to_semantic_change_on_expiry`).
+/// `MAX_LIFETIME_MILLIS` (45 min) is strictly greater than the 4ms gap
+/// between the semantic-change basis (t=1) and the heartbeat basis (t=5)
+/// this test drives, per the Review Frame's "MAX_LIFETIME strictly greater
+/// than W" note.
+///
+/// Note: the spike's own demo uses a tool *finish* as its "renews activity,
+/// not semantic change" vehicle — but real `on_tool_finished` always
+/// returns `ReduceOutcome::changed()` when a tracked tool is genuinely
+/// removed (design plan rule 5's own note: this field "confirmed to
+/// advance on tool completion too, not just tool/turn start"), unlike the
+/// spike's Python model, which explicitly does not advance
+/// `last_semantic_change_at` on a tool finish. This test uses a duplicate
+/// `ToolStarted` instead (CLAUDE-T9's own vehicle) to get the same
+/// "activity renews, semantic change does not" gap in terms real code
+/// actually produces.
+#[test]
+fn claude_t7_displayed_last_updated_falls_back_and_steps_backward_on_expiry() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now); // last_semantic_change_at = 0
+    m.apply(ev(ordinary_tool("toolA"), 1), now); // last_semantic_change_at = 1
+                                                 // A duplicate ToolStarted (matching facts): idempotent, renews
+                                                 // last_activity_at to 5 but leaves last_semantic_change_at at 1.
+                                                 // The turn (and the tool) are still open, so the lease blocks
+                                                 // until 5 + MAX_LIFETIME.
+    m.apply(ev(ordinary_tool("toolA"), 5), now);
+
+    let just_before_expiry = ts(5 + MAX_LIFETIME_MILLIS - 1);
+    assert_eq!(m.state.category(just_before_expiry), Category::Running);
+    let displayed_before = m.state.displayed_last_updated(just_before_expiry);
+    assert_eq!(
+        displayed_before,
+        ts(5),
+        "while blocking, the heartbeat-driven value (last_activity_at=5) is shown"
+    );
+
+    let just_after_expiry = ts(5 + MAX_LIFETIME_MILLIS + 1);
+    assert_eq!(m.state.category(just_after_expiry), Category::Stale);
+    let displayed_after = m.state.displayed_last_updated(just_after_expiry);
+    assert_eq!(
+        displayed_after,
+        ts(1),
+        "once expired, falls back to last_semantic_change_at=1, the last real event"
+    );
+    assert!(
+        displayed_after < displayed_before,
+        "steps BACKWARD across the expiry boundary: {displayed_after:?} should be < {displayed_before:?}"
+    );
+}
+
+/// CLAUDE-T8A (static single-write-site guard, whole-crate scope): a
+/// source-text scan across every `.rs` file in this crate finds exactly two
+/// assignment sites for `last_activity_at` — one inside
+/// `SessionMachine::apply()` (this module) and one inside
+/// `Fence::accept_sse`'s success path (`opencode/mapper.rs`). Fails if a
+/// third write site (e.g. a `heartbeat_tick`-originated one) is ever
+/// introduced anywhere in the crate. Mirrors the spike's own AST-based
+/// single-write-site guard
+/// (`spike_claude_invariants.py::test_last_activity_at_has_exactly_one_write_site`),
+/// ported as a text scan since this crate has no Rust-AST-parsing
+/// dependency to justify adding for one test.
+#[test]
+fn claude_t8a_last_activity_at_has_exactly_two_write_sites_in_the_whole_crate() {
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read_dir") {
+            let entry = entry.expect("dir entry");
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                // Exclude *_tests.rs: this very test's own source contains the
+                // ".last_activity_at = " needle as a string literal, which would
+                // otherwise self-match.
+                && !path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().ends_with("_tests.rs"))
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src_root, &mut files);
+
+    let mut sites: Vec<(std::path::PathBuf, usize)> = Vec::new();
+    for path in files {
+        let text = std::fs::read_to_string(&path).expect("read source file");
+        let count = text.matches(".last_activity_at = ").count();
+        if count > 0 {
+            sites.push((path, count));
+        }
+    }
+
+    let total: usize = sites.iter().map(|(_, c)| c).sum();
+    assert_eq!(
+        total, 2,
+        "expected exactly two `last_activity_at` assignment sites in the whole crate \
+         (SessionMachine::apply() and Fence::accept_sse's success path), found {total}: {sites:?}"
+    );
+}
+
+/// CLAUDE-T8B: repeatedly calling the read-only methods
+/// (`category`/`displayed_last_updated`/`blocking_turn`/
+/// `blocking_tool_exists`) at many advancing future times, with no further
+/// `apply()` calls, never changes the stored `last_activity_at` (ported
+/// from
+/// `spike_claude_invariants.py::test_reads_never_mutate_last_activity_at`).
+#[test]
+fn claude_t8b_pure_reads_never_mutate_last_activity_at() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("x"), 1), now);
+    let snapshot = m.state.last_activity_at;
+
+    for future in [
+        10,
+        1_000,
+        MAX_LIFETIME_MILLIS,
+        MAX_LIFETIME_MILLIS * 3,
+        i64::MAX / 2,
+    ] {
+        let t = ts(future);
+        let _ = m.state.category(t);
+        let _ = m.state.displayed_last_updated(t);
+        let _ = m.state.blocking_turn(t);
+        let _ = m.state.blocking_tool_exists(t);
+        assert_eq!(
+            m.state.last_activity_at, snapshot,
+            "a pure read must never mutate last_activity_at, at now={future}"
+        );
+    }
+}
+
+/// CLAUDE-T9: a duplicate/idempotent event (a repeated `ToolStarted` for an
+/// already-open id with matching facts) still renews `last_activity_at`
+/// (real pipeline evidence reaching `apply()`) but does not renew
+/// `last_semantic_change_at`, and does not restart that tool's own lease
+/// clock (ported from
+/// `spike_claude_invariants.py::test_duplicate_event_renews_activity_not_semantic_change`).
+#[test]
+fn claude_t9_duplicate_event_renews_activity_not_semantic_change_or_tool_clock() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let t1 = m.apply(ev(ordinary_tool("x"), 1), now); // genuine open: both fields -> 1
+    assert!(t1.semantic_change);
+    assert_eq!(m.state.last_activity_at, ts(1));
+    assert_eq!(m.state.last_semantic_change_at, ts(1));
+
+    let t2 = m.apply(ev(ordinary_tool("x"), 50), now); // DUPLICATE: same id, matching facts
+    assert!(
+        !t2.semantic_change,
+        "a matching duplicate ToolStarted is a semantic no-op"
+    );
+    assert_eq!(
+        m.state.last_activity_at,
+        ts(50),
+        "TARGET 9: still renews -- real evidence the pipeline is alive"
+    );
+    assert_eq!(
+        m.state.last_semantic_change_at,
+        ts(1),
+        "TARGET 9: must NOT renew on a duplicate/idempotent event"
+    );
+    assert_eq!(
+        m.state.open_tools[&ToolId::new("x")].started_at,
+        ts(1),
+        "the duplicate must not restart the tool's own lease clock either"
+    );
+}
+
+/// GC-at-turn-boundary is non-load-bearing (T01 acceptance criteria): a
+/// session with an orphaned, already-expired `open_tools` entry that never
+/// sees another turn-boundary event (so GC never runs) still self-corrects
+/// via time-based expiry alone — `category()`/`blocking_tool_exists()` read
+/// it correctly as non-blocking regardless of whether GC ever physically
+/// removed it.
+#[test]
+fn gc_at_turn_boundary_is_not_load_bearing_for_correctness() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("orphan"), 1), now);
+    // A semantic no-op event that is NOT a turn boundary -- confirms GC
+    // never runs from this. It still renews last_activity_at (any accepted
+    // event does), so the turn's own lease basis is 2, not 1 -- far_future
+    // below is computed from that later basis, not the tool's started_at.
+    m.apply(ev(tool_finished("never_opened"), 2), now);
+
+    let far_future = ts(2 + MAX_LIFETIME_MILLIS + 1);
+    assert!(
+        m.state.open_tools.contains_key(&ToolId::new("orphan")),
+        "GC must not have run without a turn-boundary event"
+    );
+    assert_eq!(
+        m.state.category(far_future),
+        Category::Stale,
+        "self-corrects to Stale via time-based expiry alone, even though GC never ran"
+    );
+    assert!(!m.state.blocking_tool_exists(far_future));
 }

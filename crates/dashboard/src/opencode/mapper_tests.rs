@@ -552,6 +552,89 @@ fn missing_duplicate_and_decreasing_seq_reject_before_fragment_mutation() {
     assert!(mapper.map_sse_fragment(&missing, time(5)).events.is_empty());
 }
 
+/// OC-P1 (liveness lease, T01, reassigned to M1 per `decisions.md` "OC-P1
+/// reassigned to M1"): every rejected `accept_sse`-driving call (unadmitted
+/// route, negative seq, duplicate seq, decreasing/regressed seq) leaves
+/// `SessionFence::last_activity_at` completely unchanged; every accepted
+/// call sets it to exactly its own receipt-time `now` (ported from
+/// `tasks/2026-09-10-liveness-lease/spikes/spike_opencode_lease.py`,
+/// property 1).
+#[test]
+fn oc_p1_rejected_frames_never_touch_last_activity_at_accepted_frames_set_it_exactly() {
+    let mut mapper = OpenCodeIngressMapper::new();
+
+    // Unadmitted route: no SessionFence exists at all to be touched.
+    assert!(mapper
+        .map_sse_fragment(&input_started("ses_unbound", 1, "call", "shell"), time(999))
+        .events
+        .is_empty());
+    assert!(!mapper.fence.sessions.contains_key("ses_unbound"));
+
+    bind(&mut mapper, "ses_a", 1);
+    let sentinel = mapper.fence.sessions.get("ses_a").unwrap().last_activity_at;
+    assert_eq!(
+        sentinel,
+        time(0),
+        "an admitted-but-never-accepted session starts at the epoch-0 sentinel"
+    );
+
+    // Negative seq: dropped before accept_sse's own body runs.
+    let negative = raw_event(
+        "ses_a",
+        Some(-1),
+        "session.tool.input.started",
+        json!({"data": {"sessionID": "ses_a", "id": "call", "name": "shell"}}),
+    );
+    assert!(mapper
+        .map_sse_fragment(&negative, time(1))
+        .events
+        .is_empty());
+    assert_eq!(
+        mapper.fence.sessions.get("ses_a").unwrap().last_activity_at,
+        sentinel
+    );
+
+    // First accepted frame: sets last_activity_at to exactly its own now.
+    mapper.map_sse_fragment(&input_started("ses_a", 1, "call", "shell"), time(100));
+    assert_eq!(
+        mapper.fence.sessions.get("ses_a").unwrap().last_activity_at,
+        time(100)
+    );
+
+    // Duplicate seq: rejected, last_activity_at unchanged from the prior accept.
+    let duplicate = input_started("ses_a", 1, "other_call", "shell");
+    assert!(mapper
+        .map_sse_fragment(&duplicate, time(200))
+        .events
+        .is_empty());
+    assert_eq!(
+        mapper.fence.sessions.get("ses_a").unwrap().last_activity_at,
+        time(100),
+        "a duplicate seq must leave last_activity_at exactly at the prior accepted value"
+    );
+
+    // Decreasing/regressed seq: same.
+    let decreasing = input_started("ses_a", 0, "other_call2", "shell");
+    assert!(mapper
+        .map_sse_fragment(&decreasing, time(300))
+        .events
+        .is_empty());
+    assert_eq!(
+        mapper.fence.sessions.get("ses_a").unwrap().last_activity_at,
+        time(100)
+    );
+
+    // A later accepted frame renews it again, to exactly its own now.
+    mapper.map_sse_fragment(
+        &called("ses_a", 2, "call", json!({"command": "echo ok"})),
+        time(400),
+    );
+    assert_eq!(
+        mapper.fence.sessions.get("ses_a").unwrap().last_activity_at,
+        time(400)
+    );
+}
+
 #[test]
 fn forward_gap_accepts_current_frame_and_schedules_one_refresh() {
     let mut mapper = OpenCodeIngressMapper::new();
