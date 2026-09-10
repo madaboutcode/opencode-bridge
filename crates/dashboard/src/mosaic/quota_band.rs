@@ -577,6 +577,42 @@ fn bar_spans(fill: usize, color: Color) -> Vec<Span<'static>> {
     ]
 }
 
+/// The same fixed-width bar with an optional `◆` marking the even-pace
+/// position. The marker replaces the cell at that position rather than
+/// adding a cell, so the account column's width never changes.
+fn bar_spans_with_pace(
+    fill: usize,
+    color: Color,
+    pace_marker: Option<usize>,
+) -> Vec<Span<'static>> {
+    let Some(marker) = pace_marker.filter(|&index| index < BAR_CELLS) else {
+        return bar_spans(fill, color);
+    };
+
+    let mut spans = Vec::new();
+    for index in 0..BAR_CELLS {
+        if index == marker {
+            spans.push(Span::styled(
+                "\u{25c6}", // ◆ — pace reference position
+                Style::new().fg(palette::TEXT_PRIMARY),
+            ));
+        } else if index < fill {
+            spans.push(Span::styled("\u{2501}", Style::new().fg(color)));
+        } else {
+            spans.push(Span::styled("\u{2500}", Style::new().fg(palette::TEXT_DIM)));
+        }
+    }
+    spans
+}
+
+/// Maps the window's even-pace fraction to a cell in the fixed bar. Using
+/// the same rounding as the actual fill keeps the marker on the boundary a
+/// reader would expect; 100% is capped at the final cell because the marker
+/// replaces a cell rather than sitting after the bar.
+fn pace_marker_index(elapsed: Option<f32>) -> Option<usize> {
+    elapsed.map(|fraction| fill_count(fraction.clamp(0.0, 1.0) * 100.0).min(BAR_CELLS - 1))
+}
+
 /// A quota-over session track keeps the 13-cell grid but puts a centered cross
 /// over the dim bar, so an unusable quota reads visually before the status
 /// text is parsed.
@@ -656,6 +692,11 @@ fn window_spans(
     } else {
         fill_color(pct, elapsed)
     };
+    let pace_marker = if stale || no_data_yet || unavailable {
+        None
+    } else {
+        pace_marker_index(elapsed)
+    };
     let text_color = if stale {
         palette::TEXT_DIM
     } else if quota_over {
@@ -671,7 +712,7 @@ fn window_spans(
     if quota_over {
         spans.extend(quota_over_bar_spans());
     } else {
-        spans.extend(bar_spans(fill, color));
+        spans.extend(bar_spans_with_pace(fill, color, pace_marker));
     }
     spans.push(Span::raw(" "));
     let percent_text = if no_data_yet || unavailable {

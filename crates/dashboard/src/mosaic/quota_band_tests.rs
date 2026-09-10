@@ -230,6 +230,24 @@ fn bar_spans_is_bar_cells_wide_fill_then_empty() {
     );
 }
 
+#[test]
+fn paced_bar_marks_the_even_pace_cell_without_changing_width() {
+    let spans = bar_spans_with_pace(8, palette::TEXT_SECONDARY, Some(6));
+    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+
+    assert_eq!(text.chars().count(), BAR_CELLS);
+    assert_eq!(text.chars().filter(|&ch| ch == '\u{25c6}').count(), 1);
+    assert_eq!(text.chars().nth(6), Some('\u{25c6}'));
+}
+
+#[test]
+fn pace_marker_maps_window_start_middle_and_end_to_bar_cells() {
+    assert_eq!(pace_marker_index(Some(0.0)), Some(0));
+    assert_eq!(pace_marker_index(Some(0.5)), Some(7));
+    assert_eq!(pace_marker_index(Some(1.0)), Some(BAR_CELLS - 1));
+    assert_eq!(pace_marker_index(None), None);
+}
+
 // ---------------------------------------------------------------------
 // window_spans styling
 // ---------------------------------------------------------------------
@@ -351,6 +369,56 @@ fn window_bar_never_draws_a_cross_glyph_regardless_of_period_or_reset() {
             "no cross glyph must ever appear (resets_at={resets_at:?}, period_seconds={period_seconds:?}): {text}"
         );
     }
+}
+
+#[test]
+fn window_bar_omits_pace_marker_when_pace_is_unknown_or_row_is_suppressed() {
+    let known_window = QuotaWindow {
+        used_percent: 50.0,
+        resets_at: Some(dt(20_000)),
+        period_seconds: 10,
+        status: QuotaWindowStatus::Available,
+    };
+    let unknown_pace = QuotaWindow {
+        period_seconds: 0,
+        ..known_window.clone()
+    };
+
+    let cases = [
+        window_spans(
+            "5h",
+            Some(&unknown_pace),
+            15_000,
+            false,
+            false,
+            false,
+            false,
+        ),
+        window_spans("5h", Some(&known_window), 15_000, false, true, false, false),
+        window_spans("5h", Some(&known_window), 15_000, false, false, true, false),
+        window_spans("5h", Some(&known_window), 15_000, false, false, false, true),
+    ];
+
+    for spans in cases {
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(!text.contains('\u{25c6}'), "unexpected pace marker: {text}");
+    }
+}
+
+#[test]
+fn window_bar_places_pace_marker_on_the_current_line() {
+    let window = QuotaWindow {
+        used_percent: 60.0,
+        resets_at: Some(dt(20_000)),
+        period_seconds: 10,
+        status: QuotaWindowStatus::Available,
+    };
+    let spans = window_spans("5h", Some(&window), 15_000, false, false, false, false);
+    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    let bar: String = text.chars().skip(3).take(BAR_CELLS).collect();
+
+    assert_eq!(bar.chars().count(), BAR_CELLS);
+    assert_eq!(bar.chars().nth(7), Some('\u{25c6}'));
 }
 
 // ---------------------------------------------------------------------
