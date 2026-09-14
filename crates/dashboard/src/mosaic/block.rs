@@ -619,12 +619,19 @@ pub(super) fn render(
     }
 
     match bucket {
-        // Stale shares Running's body: it's still the same current-action /
-        // recent-actions history, just possibly stopped updating — showing
-        // what the session was last doing is more useful here than an
-        // empty/assistant-text body that doesn't apply (Stale carries no
-        // wait/question, only a lease that stopped confirming activity).
-        Bucket::Running | Bucket::Stale => {
+        Bucket::Stale => {
+            if remaining > 0 {
+                let line = Line::from(vec![
+                    dim(format!("stale for {}", s.age)),
+                ]);
+                hanging.push(Hanging {
+                    line,
+                    kind: "stale-notice",
+                });
+                remaining -= 1;
+            }
+        }
+        Bucket::Running => {
             if remaining > 0 {
                 if let Some(action) = &s.action {
                     let (verb, obj) = parse_action(action);
