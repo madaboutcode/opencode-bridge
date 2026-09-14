@@ -48,7 +48,13 @@ fn state_counts(project: &ProjectView) -> (usize, usize) {
         match s.state {
             State::Question | State::NeedsYou | State::Permission => need += 1,
             State::Running => run += 1,
-            State::Idle => {}
+            // Stale is deliberately not tallied into `run` — it is a lease-
+            // expired, unconfirmed badge, not a real running-session count —
+            // nor into `need`, since it carries no wait for the user to
+            // resolve. It still renders its own distinct tile (`block.rs`'s
+            // `Bucket::Stale`); only this project-header aggregate count
+            // leaves it out, same as `Idle`.
+            State::Stale | State::Idle => {}
         }
     }
     (need, run)

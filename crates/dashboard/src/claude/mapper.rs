@@ -763,12 +763,7 @@ impl ClaudeIngressMapper {
                 materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
             enqueue(event).map_err(HandoffError::Sink)
         };
-        match shell.apply_and_publish_with(
-            registry,
-            event.clone(),
-            now,
-            &mut identified_enqueue,
-        ) {
+        match shell.apply_and_publish_with(registry, event.clone(), now, &mut identified_enqueue) {
             Ok(Some(receipt)) => {
                 self.router.commit(&event, &receipt);
                 Ok(Some(receipt))

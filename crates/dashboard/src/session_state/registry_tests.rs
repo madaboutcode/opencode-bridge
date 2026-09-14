@@ -11,6 +11,7 @@ use crate::session_state::events::{
     CanonicalEventKind, ContentObservation, DescriptorObservation, EventCause, ObservedField,
     ObservedTurn, ToolBehavior, ToolId,
 };
+use crate::session_state::machine::MAX_LIFETIME_MILLIS;
 
 fn descriptor() -> Descriptor {
     Descriptor::default()
@@ -64,13 +65,13 @@ fn admission_at_capacity_is_rejected_without_evicting_existing_machines() {
     for _ in 0..MAX_SESSION_MACHINES {
         keys.push(
             registry
-                .admit(descriptor(), ts(0))
+                .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
                 .expect("admits within capacity"),
         );
     }
     assert_eq!(registry.len(), MAX_SESSION_MACHINES);
 
-    let rejected = registry.admit(descriptor(), ts(0));
+    let rejected = registry.admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS));
     assert_eq!(rejected, Err(AdmissionError::AtCapacity));
     assert_eq!(registry.len(), MAX_SESSION_MACHINES);
     for key in keys {
@@ -86,10 +87,10 @@ fn caller_allocates_fresh_keys_and_stale_keys_cannot_be_reused() {
     let mut registry = SessionRegistry::new();
     let key = registry.allocate_key();
     registry
-        .admit_with_key(key, descriptor(), ts(0))
+        .admit_with_key(key, descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
         .expect("caller-allocated key admits");
     assert_eq!(
-        registry.admit_with_key(key, descriptor(), ts(1)),
+        registry.admit_with_key(key, descriptor(), ts(1), Some(MAX_LIFETIME_MILLIS)),
         Err(AdmissionError::KeyAlreadyAdmitted)
     );
     registry
@@ -100,7 +101,7 @@ fn caller_allocates_fresh_keys_and_stale_keys_cannot_be_reused() {
     let fresh = registry.allocate_key();
     assert_ne!(key, fresh, "a later route generation needs a fresh key");
     registry
-        .admit_with_key(fresh, descriptor(), ts(2))
+        .admit_with_key(fresh, descriptor(), ts(2), Some(MAX_LIFETIME_MILLIS))
         .expect("fresh key re-admits");
     assert!(!registry.contains(key));
     assert!(registry.contains(fresh));
@@ -116,12 +117,12 @@ fn gone_frees_a_slot_and_a_later_admission_retries_successfully() {
     for _ in 0..MAX_SESSION_MACHINES {
         keys.push(
             registry
-                .admit(descriptor(), ts(0))
+                .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
                 .expect("admits within capacity"),
         );
     }
     assert_eq!(
-        registry.admit(descriptor(), ts(0)),
+        registry.admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS)),
         Err(AdmissionError::AtCapacity)
     );
 
@@ -137,7 +138,7 @@ fn gone_frees_a_slot_and_a_later_admission_retries_successfully() {
     assert_eq!(registry.len(), MAX_SESSION_MACHINES - 1);
     assert!(!registry.contains(victim));
 
-    let retried = registry.admit(descriptor(), ts(2));
+    let retried = registry.admit(descriptor(), ts(2), Some(MAX_LIFETIME_MILLIS));
     assert!(
         retried.is_ok(),
         "a slot freed by Gone must be usable by a later admission"
@@ -152,7 +153,9 @@ fn gone_frees_a_slot_and_a_later_admission_retries_successfully() {
 fn apply_on_unadmitted_key_returns_none_and_touches_nothing_else() {
     let mut registry = SessionRegistry::new();
     let now = Instant::now();
-    let live = registry.admit(descriptor(), ts(0)).unwrap();
+    let live = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     registry.apply(ev(live, CanonicalEventKind::TurnStarted, 1), now);
     let before = registry.cached_projection(live).cloned();
 
@@ -181,7 +184,9 @@ fn apply_on_unadmitted_key_returns_none_and_touches_nothing_else() {
 fn apply_caches_the_latest_snapshot_and_a_silent_publication_leaves_it_unchanged() {
     let mut registry = SessionRegistry::new();
     let now = Instant::now();
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     assert_eq!(registry.cached_projection(key), None);
 
     let transition = registry
@@ -208,7 +213,9 @@ fn apply_caches_the_latest_snapshot_and_a_silent_publication_leaves_it_unchanged
 fn heartbeat_eligible_tracks_open_turn_including_one_a_tool_implicitly_opened() {
     let mut registry = SessionRegistry::new();
     let now = Instant::now();
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     assert!(!registry.heartbeat_eligible(key));
 
     registry.apply(ev(key, CanonicalEventKind::TurnStarted, 1), now);

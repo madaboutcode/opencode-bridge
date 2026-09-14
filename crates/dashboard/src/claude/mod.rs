@@ -80,7 +80,7 @@ use crate::adapter::{HarnessAdapter, SessionEvent};
 use crate::project_identity::{DirResolver, GitDirResolver, ProjectIdentityCache};
 use crate::session_state::{
     Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
-    HEARTBEAT_INTERVAL,
+    HEARTBEAT_INTERVAL, MAX_LIFETIME_MILLIS,
 };
 use crate::snapshot::{HarnessKind, ProjectId, SessionId, Timestamp};
 
@@ -275,8 +275,17 @@ fn ensure_route(
     let created_at =
         Timestamp::from_epoch_millis(envelope.record.received_at.epoch_millis() as i64);
     let key = registry.allocate_key();
+    // Claude's hooks are push-only: a lost hook is otherwise unobservable,
+    // so this route keeps the per-session liveness lease that expires an
+    // unconfirmed Running badge to Stale (`session_state::registry::
+    // SessionRegistry::admit_with_key`'s own doc comment).
     if registry
-        .admit_with_key(key, Descriptor::default(), created_at)
+        .admit_with_key(
+            key,
+            Descriptor::default(),
+            created_at,
+            Some(MAX_LIFETIME_MILLIS),
+        )
         .is_err()
     {
         return false;

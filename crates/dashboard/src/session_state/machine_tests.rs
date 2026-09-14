@@ -17,7 +17,12 @@ fn ts(ms: i64) -> Timestamp {
 }
 
 fn fresh_machine() -> SessionMachine {
-    SessionMachine::new(key(), Descriptor::default(), ts(0))
+    SessionMachine::new(
+        key(),
+        Descriptor::default(),
+        ts(0),
+        Some(MAX_LIFETIME_MILLIS),
+    )
 }
 
 fn ev(kind: CanonicalEventKind, at: i64) -> CanonicalEvent {
@@ -1807,6 +1812,31 @@ fn no_gc_needed_orphaned_tool_self_corrects_via_time_based_expiry_alone() {
         "self-corrects to Stale via time-based expiry alone, with no GC pass involved"
     );
     assert!(!m.state.blocking_tool_exists(far_future));
+}
+
+/// Per-session timeout (`tasks/2026-09-10-liveness-lease/PLAN.md` follow-up:
+/// "OpenCode trusts its SSE stream, Claude does not"): a session admitted
+/// with `max_lifetime_millis: None` (a trusted persistent transport) never
+/// expires its lease on time alone -- `category()` stays `Running` for as
+/// long as a turn or tool stays open, at any query time, however far in the
+/// future. Contrast with `claude_scn1_orphaned_tool_ages_to_stale_then_
+/// healthy_turn_still_reaches_idle` above, which exercises the same shape
+/// with `Some(MAX_LIFETIME_MILLIS)` and does expire.
+#[test]
+fn no_timeout_session_never_goes_stale() {
+    let mut m = SessionMachine::new(key(), Descriptor::default(), ts(0), None);
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("long_running"), 1), now);
+
+    let far_future = ts(1 + MAX_LIFETIME_MILLIS * 100);
+    assert_eq!(
+        m.state.category(far_future),
+        Category::Running,
+        "a None max_lifetime_millis must never expire the lease on time alone"
+    );
+    assert!(m.state.blocking_turn(far_future));
+    assert!(m.state.blocking_tool_exists(far_future));
 }
 
 // ---------------------------------------------------------------------------

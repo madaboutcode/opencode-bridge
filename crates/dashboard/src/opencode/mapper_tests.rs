@@ -199,7 +199,7 @@ fn caller_supplied_routes_are_bidirectional_and_readmission_requires_a_fresh_key
     );
     let mut registry = SessionRegistry::new();
     registry
-        .admit_with_key(key1, Descriptor::default(), time(0))
+        .admit_with_key(key1, Descriptor::default(), time(0), None)
         .unwrap();
     let mut shell = PublicationShell::new(GenericSink);
     let mut event_sink = EventSink::default();
@@ -271,7 +271,7 @@ fn failed_partial_gone_retry_skips_successful_events_and_retains_identity() {
     bind(&mut mapper, "ses_a", 1);
     let mut registry = SessionRegistry::new();
     registry
-        .admit_with_key(old, Descriptor::default(), time(0))
+        .admit_with_key(old, Descriptor::default(), time(0), None)
         .unwrap();
     assert!(mapper.bind_identity(
         old,
@@ -341,7 +341,7 @@ fn opencode_heartbeat_uses_the_bound_core_identity() {
     bind(&mut mapper, "ses_a", 1);
     let mut registry = SessionRegistry::new();
     registry
-        .admit_with_key(key, Descriptor::default(), time(0))
+        .admit_with_key(key, Descriptor::default(), time(0), None)
         .unwrap();
     assert!(mapper.bind_identity(
         key,
@@ -395,7 +395,7 @@ fn successful_gone_retires_opencode_key_and_fresh_binding_succeeds() {
     bind(&mut mapper, "ses_a", 1);
     let mut registry = SessionRegistry::new();
     registry
-        .admit_with_key(old, Descriptor::default(), time(0))
+        .admit_with_key(old, Descriptor::default(), time(0), None)
         .unwrap();
     assert!(mapper.bind_identity(
         old,

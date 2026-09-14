@@ -72,6 +72,12 @@ const MAX_TILES_PER_PROJECT: usize = 3;
 /// hunting for magic numbers.
 pub const WEIGHT_NEEDS_YOU: f64 = 2.0;
 pub const WEIGHT_RUNNING: f64 = 3.0;
+/// `State::Stale`'s tile weight (`tasks/2026-09-10-liveness-lease/PLAN.md`
+/// follow-up) — below both, since a lease-expired badge is no longer
+/// confirmed to be doing the growing, ever-changing work `WEIGHT_RUNNING`'s
+/// own doc comment gives extra room for; still above zero, unlike `Idle`,
+/// since a Stale session stays tiled and needs a legible tile, not a sliver.
+pub const WEIGHT_STALE: f64 = 1.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RegionKind {
@@ -209,7 +215,12 @@ fn session_order_key(s: &SessionView) -> (u8, i64) {
         State::Question | State::Permission => (0, -(s.wait_m.unwrap_or(0) as i64)),
         State::NeedsYou => (1, -(s.wait_m.unwrap_or(0) as i64)),
         State::Running => (2, 0),
-        State::Idle => (3, 0),
+        // Stale sorts after Running (it's a lease-expired, unconfirmed
+        // badge, not a healthy in-progress one) but stays ahead of Idle,
+        // since it's still a tiled/active session the user may want to
+        // notice and check on.
+        State::Stale => (3, 0),
+        State::Idle => (4, 0),
     }
 }
 
@@ -245,6 +256,7 @@ fn tile_weight(s: &SessionView) -> f64 {
     match s.state {
         State::Question | State::NeedsYou | State::Permission => WEIGHT_NEEDS_YOU,
         State::Running => WEIGHT_RUNNING,
+        State::Stale => WEIGHT_STALE,
         State::Idle => 0.0,
     }
 }
@@ -484,6 +496,12 @@ fn build_region(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ReflowBucket {
     Running,
+    /// A lease expiring into `State::Stale` changes this session's own
+    /// `tile_weight`/`session_order_key` (both give it a distinct tier from
+    /// `Running`), so it must be its own reflow bucket too — collapsing it
+    /// into `Running` would leave a stale layout's old weight/position
+    /// cached past the transition, with nothing else to trigger a recompute.
+    Stale,
     NeedsYou,
     Idle,
 }
@@ -491,6 +509,7 @@ enum ReflowBucket {
 fn reflow_bucket(state: State) -> ReflowBucket {
     match state {
         State::Running => ReflowBucket::Running,
+        State::Stale => ReflowBucket::Stale,
         State::Question | State::NeedsYou | State::Permission => ReflowBucket::NeedsYou,
         State::Idle => ReflowBucket::Idle,
     }

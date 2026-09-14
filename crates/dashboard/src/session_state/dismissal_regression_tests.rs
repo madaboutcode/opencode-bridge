@@ -88,7 +88,9 @@ fn a_dismissed_session_stays_dismissed_through_its_corrective_expiry_publication
     let descriptor = Descriptor {
         wire_title: Some(MARKER.to_string()),
     };
-    let key = registry.admit(descriptor, ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor, ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     // A turn opens, then the session goes fully silent -- no further real

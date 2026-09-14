@@ -2,7 +2,7 @@ use super::*;
 
 use crate::claude::hook::{ClaudeHookRecord, ReceivedAt, ENVELOPE_PROTOCOL_VERSION};
 use crate::session_state::events::{CanonicalEventKind, ToolBehavior};
-use crate::session_state::machine::{Diagnostic, MAX_OPEN_TOOLS_PER_SESSION};
+use crate::session_state::machine::{Diagnostic, MAX_LIFETIME_MILLIS, MAX_OPEN_TOOLS_PER_SESSION};
 use crate::session_state::{Publication, SessionRegistry};
 use crate::session_state::{PublicationOutput, PublicationShell, PublicationSink, SinkClosed};
 use crate::snapshot::{HarnessKind, ProjectId, SessionId};
@@ -108,7 +108,12 @@ fn apply(
 fn bind_top(mapper: &mut ClaudeIngressMapper, registry: &mut SessionRegistry) {
     let key = registry.allocate_key();
     registry
-        .admit_with_key(key, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .admit_with_key(
+            key,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(0),
+            Some(MAX_LIFETIME_MILLIS),
+        )
         .unwrap();
     assert!(mapper.bind_session("top", None, key));
     assert!(mapper.bind_identity(
@@ -139,7 +144,12 @@ fn bind_for_envelope(
     {
         let key = registry.allocate_key();
         registry
-            .admit_with_key(key, Descriptor::default(), Timestamp::from_epoch_millis(0))
+            .admit_with_key(
+                key,
+                Descriptor::default(),
+                Timestamp::from_epoch_millis(0),
+                Some(MAX_LIFETIME_MILLIS),
+            )
             .unwrap();
         assert!(mapper.bind_session(envelope.record.session_id.clone(), agent_id, key,));
     }
@@ -748,7 +758,12 @@ fn claude_binding_is_committed_only_from_a_successful_handoff_receipt() {
     let mut registry = SessionRegistry::new();
     let key = registry.allocate_key();
     registry
-        .admit_with_key(key, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .admit_with_key(
+            key,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(0),
+            Some(MAX_LIFETIME_MILLIS),
+        )
         .unwrap();
     assert!(mapper.bind_session("top", None, key));
     assert!(mapper.bind_identity(
@@ -797,7 +812,12 @@ fn claude_identity_binding_resolves_child_snapshot_and_heartbeat_targets() {
     let mut registry = SessionRegistry::new();
     let key = registry.allocate_key();
     registry
-        .admit_with_key(key, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .admit_with_key(
+            key,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(0),
+            Some(MAX_LIFETIME_MILLIS),
+        )
         .unwrap();
     assert!(mapper.bind_session("top", Some("worker".to_owned()), key));
     assert!(mapper.bind_identity(
@@ -932,7 +952,12 @@ fn child_no_id_attention_and_gone_use_the_child_identity_lifecycle() {
     let mut registry = SessionRegistry::new();
     let top = registry.allocate_key();
     registry
-        .admit_with_key(top, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .admit_with_key(
+            top,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(0),
+            Some(MAX_LIFETIME_MILLIS),
+        )
         .unwrap();
     let child = registry.allocate_key();
     registry
@@ -940,6 +965,7 @@ fn child_no_id_attention_and_gone_use_the_child_identity_lifecycle() {
             child,
             Descriptor::default(),
             Timestamp::from_epoch_millis(0),
+            Some(MAX_LIFETIME_MILLIS),
         )
         .unwrap();
     assert!(mapper.bind_session("top", None, top));
@@ -1025,7 +1051,12 @@ fn successful_gone_retires_claude_key_and_requires_a_fresh_admission_key() {
     let mut registry = SessionRegistry::new();
     let old = registry.allocate_key();
     registry
-        .admit_with_key(old, Descriptor::default(), Timestamp::from_epoch_millis(0))
+        .admit_with_key(
+            old,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(0),
+            Some(MAX_LIFETIME_MILLIS),
+        )
         .unwrap();
     assert!(mapper.bind_session("top", None, old));
     assert!(mapper.bind_identity(
@@ -1058,6 +1089,7 @@ fn successful_gone_retires_claude_key_and_requires_a_fresh_admission_key() {
             fresh,
             Descriptor::default(),
             Timestamp::from_epoch_millis(2),
+            Some(MAX_LIFETIME_MILLIS),
         )
         .unwrap();
     assert!(mapper.bind_session("later", None, fresh));

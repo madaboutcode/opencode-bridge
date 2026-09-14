@@ -125,13 +125,28 @@ impl ProjectId {
 /// `tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`):
 /// opaque evidence that `shell::reclassify`'s render-time pass consults,
 /// through [`LivenessBasis::category`] alone, to demote an expired `Running`
-/// badge to `Idle` (per the user's Stale-renders-as-Idle decision — no new
-/// variant). `turn_started` stays the display-elapsed-time basis, unchanged
-/// in meaning; `liveness` is never read directly outside `LivenessBasis`'s
-/// own methods — see that type's doc comment for why its fields are private.
+/// badge — to `Stale` when the lease expired with no honest close evidence,
+/// to `Idle` when it did (see [`Category`]'s own doc comment; superseding the
+/// original Stale-renders-as-Idle decision — Stale is now a distinct,
+/// visible display state, not folded into `Idle`). `turn_started` stays the
+/// display-elapsed-time basis, unchanged in meaning; `liveness` is never
+/// read directly outside `LivenessBasis`'s own methods — see that type's doc
+/// comment for why its fields are private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AttentionState {
     Running {
+        turn_started: Timestamp,
+        liveness: LivenessBasis,
+    },
+    /// A `Running` badge whose lease expired with no honest close evidence
+    /// (`Category::Stale`) — distinct from `Idle`, which means the session
+    /// genuinely closed out. Only ever produced by `shell::reclassify`'s
+    /// render-time demotion, never published directly by an adapter/machine
+    /// (mirrors how `Idle`'s own render-time demotion works). `turn_started`
+    /// keeps the same meaning as `Running`'s own field — the display-
+    /// elapsed-time basis — so a demoted tile's "how long ago" reading
+    /// doesn't jump.
+    Stale {
         turn_started: Timestamp,
         liveness: LivenessBasis,
     },
@@ -156,7 +171,7 @@ impl AttentionState {
     pub(crate) fn running_at(turn_started: Timestamp) -> Self {
         AttentionState::Running {
             turn_started,
-            liveness: LivenessBasis::new(true, turn_started, None, false),
+            liveness: LivenessBasis::new(true, turn_started, None, false, None),
         }
     }
 }
@@ -200,11 +215,12 @@ pub(crate) enum Category {
 /// construction site is `session_state::machine::SessionState::
 /// liveness_basis`; `AttentionState::running_at` (below) is the one other,
 /// deliberately-fixture-only caller.
-/// Field order/shape deliberately keeps this small (24 bytes: three `bool`s
-/// packed together plus two `Timestamp`s) rather than the more obvious
-/// `Option<Timestamp>` for "is a tool open" — `Option<Timestamp>` costs a
-/// full extra 8-byte word here (`Timestamp` wraps `i64`, which has no niche
-/// for the discriminant to reuse), and `AttentionState::Running` embeds this
+/// Field order/shape deliberately keeps this small (32 bytes: three `bool`s
+/// packed together plus two `Timestamp`s and one `i64`) rather than the more
+/// obvious `Option<Timestamp>` for "is a tool open" or `Option<i64>` for the
+/// lease bound — both cost a full extra 8-byte word here (`Timestamp` wraps
+/// `i64`, and `i64` itself, have no niche for an `Option` discriminant to
+/// reuse), and `AttentionState::Running`/`AttentionState::Stale` embed this
 /// type by value (kept `Copy`, not boxed, since `AttentionState` is copied
 /// pervasively throughout the crate) — its size feeds directly into
 /// `SessionProjection`, `Publication`, and `session_state::publication`'s
@@ -219,7 +235,22 @@ pub struct LivenessBasis {
     /// Meaningful only when `tool_open` — the freshest open tool's own
     /// `started_at`. Never read when `tool_open` is `false`.
     freshest_open_tool_started_at: Timestamp,
+    /// Per-session lease bound, carried from `session_state::machine::
+    /// SessionState::max_lifetime_millis` at the moment this basis was
+    /// captured (never re-read from a global constant — this is what makes
+    /// the per-session timeout, not just the value below, actually
+    /// per-session). [`UNTIMED`] stands in for `None` — a real lease bound
+    /// is always a small positive millisecond count, so it's a safe,
+    /// unambiguous sentinel — rather than `Option<i64>`, to keep this
+    /// struct's size within [`Self`]'s own documented budget. `None` means
+    /// the transport is trusted and the lease never expires on time alone:
+    /// `category` then reads `Running` for as long as
+    /// `turn_open || tool_open` stays true.
+    max_lifetime_millis_or_untimed: i64,
 }
+
+/// [`LivenessBasis::max_lifetime_millis_or_untimed`]'s "no timeout" sentinel.
+const UNTIMED: i64 = i64::MIN;
 
 impl LivenessBasis {
     pub(crate) fn new(
@@ -227,6 +258,7 @@ impl LivenessBasis {
         last_activity_at: Timestamp,
         freshest_open_tool_started_at: Option<Timestamp>,
         idle_via_event: bool,
+        max_lifetime_millis: Option<i64>,
     ) -> Self {
         Self {
             turn_open,
@@ -235,22 +267,30 @@ impl LivenessBasis {
             last_activity_at,
             freshest_open_tool_started_at: freshest_open_tool_started_at
                 .unwrap_or(last_activity_at),
+            max_lifetime_millis_or_untimed: max_lifetime_millis.unwrap_or(UNTIMED),
         }
     }
 
     /// The one liveness judgment (mirrors the Claude spike's `category(now)`,
     /// `spike_claude_invariants.py:109-120`): blocking (turn or tool still
-    /// within `MAX_LIFETIME_MILLIS` of its own basis) beats everything else
-    /// and reads `Running`; past that, an honest event-evidenced idle
-    /// transition reads `Idle`; residue that was never event-evidenced idle
-    /// reads `Stale`; nothing legitimately ever opened reads `Unknown`.
+    /// within this basis's own `max_lifetime_millis` of its own activity
+    /// basis, or `max_lifetime_millis: None` — a trusted transport that never
+    /// expires on time alone) beats everything else and reads `Running`;
+    /// past that, an honest event-evidenced idle transition reads `Idle`;
+    /// residue that was never event-evidenced idle reads `Stale`; nothing
+    /// legitimately ever opened reads `Unknown`.
     pub(crate) fn category(&self, now: Timestamp) -> Category {
-        let blocking_turn = self.turn_open
-            && now.epoch_millis() - self.last_activity_at.epoch_millis()
-                <= crate::session_state::machine::MAX_LIFETIME_MILLIS;
-        let blocking_tool = self.tool_open
-            && now.epoch_millis() - self.freshest_open_tool_started_at.epoch_millis()
-                <= crate::session_state::machine::MAX_LIFETIME_MILLIS;
+        let (blocking_turn, blocking_tool) = if self.max_lifetime_millis_or_untimed == UNTIMED {
+            (self.turn_open, self.tool_open)
+        } else {
+            let max = self.max_lifetime_millis_or_untimed;
+            (
+                self.turn_open && now.epoch_millis() - self.last_activity_at.epoch_millis() <= max,
+                self.tool_open
+                    && now.epoch_millis() - self.freshest_open_tool_started_at.epoch_millis()
+                        <= max,
+            )
+        };
         if blocking_turn || blocking_tool {
             return Category::Running;
         }

@@ -357,6 +357,15 @@ struct SessionState {
     /// judgment-call note on `Category`/`idle_via_event`'s limited event
     /// coverage in this task).
     idle_via_event: bool,
+    /// Per-session lease bound (`tasks/2026-09-10-liveness-lease/PLAN.md`
+    /// follow-up: "OpenCode trusts its SSE stream, Claude does not"). `None`
+    /// means the transport itself is trusted to report every completion, so
+    /// the turn/tool lease never expires on time alone (OpenCode's SSE
+    /// stream); `Some(millis)` is the same `MAX_LIFETIME_MILLIS`-shaped bound
+    /// as before, now supplied per session rather than read off a shared
+    /// constant (Claude's push-only hooks, where a lost hook is otherwise
+    /// unobservable). Set once at construction, never mutated.
+    max_lifetime_millis: Option<i64>,
 }
 
 impl SessionState {
@@ -382,23 +391,31 @@ impl SessionState {
     /// regression guard). Any open turn, regardless of basis, can block;
     /// callers that must additionally exclude a `FirstObservedOpen` basis
     /// (e.g. [`Self::heartbeat_eligible`]) gate on the turn's basis kind
-    /// separately.
+    /// separately. `max_lifetime_millis: None` (a trusted transport) never
+    /// expires — an open turn blocks for as long as it stays open.
     fn blocking_turn(&self, now: Timestamp) -> bool {
         match self.phase {
             Phase::Running {
                 last_activity_at, ..
-            } => now.epoch_millis() - last_activity_at.epoch_millis() <= MAX_LIFETIME_MILLIS,
+            } => match self.max_lifetime_millis {
+                Some(max) => now.epoch_millis() - last_activity_at.epoch_millis() <= max,
+                None => true,
+            },
             Phase::Idle => false,
         }
     }
 
     /// The tool lease's basis is each tool's own `started_at`, never renewed
-    /// by anything else (CLAUDE-INV1/T2).
+    /// by anything else (CLAUDE-INV1/T2). `max_lifetime_millis: None` never
+    /// expires — any open tool blocks for as long as it stays open.
     fn blocking_tool_exists(&self, now: Timestamp) -> bool {
         match &self.phase {
-            Phase::Running { open_tools, .. } => open_tools.values().any(|tool| {
-                now.epoch_millis() - tool.started_at.epoch_millis() <= MAX_LIFETIME_MILLIS
-            }),
+            Phase::Running { open_tools, .. } => match self.max_lifetime_millis {
+                Some(max) => open_tools
+                    .values()
+                    .any(|tool| now.epoch_millis() - tool.started_at.epoch_millis() <= max),
+                None => !open_tools.is_empty(),
+            },
             Phase::Idle => false,
         }
     }
@@ -419,12 +436,14 @@ impl SessionState {
                 *last_activity_at,
                 open_tools.values().map(|t| t.started_at).max(),
                 self.idle_via_event,
+                self.max_lifetime_millis,
             ),
             Phase::Idle => LivenessBasis::new(
                 false,
                 self.last_semantic_change_at,
                 None,
                 self.idle_via_event,
+                self.max_lifetime_millis,
             ),
         }
     }
@@ -501,7 +520,21 @@ pub struct SessionProjection {
 }
 
 /// What `apply` decided to publish (design §6.1).
+///
+/// `#[allow(clippy::large_enum_variant)]`: `tasks/2026-09-10-liveness-lease/
+/// PLAN.md`'s per-session-timeout follow-up widened `snapshot::LivenessBasis`
+/// with its own lease-bound field (kept a plain `i64` sentinel, not
+/// `Option<i64>`, to minimize the growth — see that struct's own doc
+/// comment), which `AttentionState`/`SessionProjection` carry by value, so
+/// clippy flags the size gap against `Silent`/`Gone` here too. Not boxed,
+/// matching this crate's existing convention for the same lint
+/// (`session_state::publication::PublicationOutput`'s own identical allow,
+/// `claude/hook.rs`'s `ParseOutcome`, `opencode/mapper.rs`'s
+/// `RestObservation`): one `Publication` per `apply()` call, no collection
+/// of these and no hot loop, so the allocation clippy is steering toward
+/// would cost more than the size gap it avoids.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Publication {
     /// Nothing crossed the boundary — an `ExternalObservation` changed
     /// neither semantic state nor authoritative source freshness.
@@ -587,7 +620,18 @@ impl SessionMachine {
     /// Admits a new machine for `key`, established with its initial
     /// descriptor and creation time (the registry, T04, is expected to call
     /// this once per newly admitted session — see design §4.2 step 5).
-    pub fn new(key: SessionKey, descriptor: Descriptor, created_at: Timestamp) -> Self {
+    /// `max_lifetime_millis` is the per-session lease bound (`None` trusts
+    /// the transport and never expires the lease on time alone; `Some`
+    /// mirrors the old global [`MAX_LIFETIME_MILLIS`] behavior) — the caller
+    /// (registry admission) is expected to pass OpenCode's trusted-SSE
+    /// `None` or Claude's `Some(MAX_LIFETIME_MILLIS)` depending on which
+    /// harness admitted this session.
+    pub fn new(
+        key: SessionKey,
+        descriptor: Descriptor,
+        created_at: Timestamp,
+        max_lifetime_millis: Option<i64>,
+    ) -> Self {
         Self {
             key,
             state: SessionState {
@@ -607,6 +651,7 @@ impl SessionMachine {
                 next_heartbeat_due: None,
                 created_at,
                 idle_via_event: false,
+                max_lifetime_millis,
             },
         }
     }

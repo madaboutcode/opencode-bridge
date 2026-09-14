@@ -49,7 +49,12 @@ fn key() -> SessionKey {
 }
 
 fn fresh_machine() -> SessionMachine {
-    SessionMachine::new(key(), Descriptor::default(), ts(0))
+    SessionMachine::new(
+        key(),
+        Descriptor::default(),
+        ts(0),
+        Some(MAX_LIFETIME_MILLIS),
+    )
 }
 
 fn ev(kind: CanonicalEventKind, at: i64) -> CanonicalEvent {
@@ -142,11 +147,14 @@ fn snapshot_from(projection: SessionProjection, last_updated: Timestamp) -> Sess
 }
 
 /// CLAUDE-SCN1 through the real `reclassify` path: an orphaned open tool
-/// with no matching close ages into a demoted `Idle` display purely by
+/// with no matching close ages into a demoted `Stale` display purely by
 /// elapsed time — reclassify is called at a later `now` with no new event
-/// ever reaching `apply()` in between.
+/// ever reaching `apply()` in between. (`tasks/2026-09-10-liveness-lease/
+/// PLAN.md` follow-up supersedes the original Stale-renders-as-Idle
+/// decision: residue with no honest close evidence now demotes to the
+/// distinct `Stale` display, not `Idle`.)
 #[test]
-fn claude_scn1_orphaned_tool_demotes_to_idle_through_reclassify() {
+fn claude_scn1_orphaned_tool_demotes_to_stale_through_reclassify() {
     let mut m = fresh_machine();
     let now = Instant::now();
     m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
@@ -161,8 +169,8 @@ fn claude_scn1_orphaned_tool_demotes_to_idle_through_reclassify() {
     let t_expired = ts(1 + MAX_LIFETIME_MILLIS + 1);
     let out = reclassify(vec![snap], t_expired, Window::All);
     assert!(
-        matches!(out[0].attention, AttentionState::Idle { .. }),
-        "an orphaned tool's expired lease must demote to Idle through the real reclassify path, \
+        matches!(out[0].attention, AttentionState::Stale { .. }),
+        "an orphaned tool's expired lease must demote to Stale through the real reclassify path, \
          got {:?}",
         out[0].attention
     );
@@ -179,7 +187,7 @@ fn claude_scn1_orphaned_tool_demotes_to_idle_through_reclassify() {
 /// captures the intermediate expired-but-unresolved state and demotes it
 /// through the real `reclassify` path before continuing to part 2.
 #[test]
-fn claude_scn2_unmatched_terminal_ages_to_idle_then_a_later_healthy_turn_still_reaches_idle() {
+fn claude_scn2_unmatched_terminal_ages_to_stale_then_a_later_healthy_turn_still_reaches_idle() {
     let mut m = fresh_machine();
     let now = Instant::now();
     m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
@@ -192,14 +200,16 @@ fn claude_scn2_unmatched_terminal_ages_to_idle_then_a_later_healthy_turn_still_r
 
     // Part 1: nothing closed the turn opened at t=0 (the unmatched terminal
     // was a pure no-op) -- it ages by elapsed time alone, through the real
-    // reclassify path, before any subsequent turn ever starts.
+    // reclassify path, before any subsequent turn ever starts. No honest
+    // close evidence was ever produced, so this demotes to Stale, not Idle
+    // (`tasks/2026-09-10-liveness-lease/PLAN.md` follow-up).
     let snap = snapshot_from(projection, ts(1));
     let t_expired = 1 + MAX_LIFETIME_MILLIS + 1;
     let out = reclassify(vec![snap], ts(t_expired), Window::All);
     assert!(
-        matches!(out[0].attention, AttentionState::Idle { .. }),
+        matches!(out[0].attention, AttentionState::Stale { .. }),
         "the still-open t=0 turn (unaffected by the unmatched terminal no-op) must age to a \
-         demoted Idle display through reclassify once its own lease expires, got {:?}",
+         demoted Stale display through reclassify once its own lease expires, got {:?}",
         out[0].attention
     );
 
@@ -225,9 +235,10 @@ fn claude_scn2_unmatched_terminal_ages_to_idle_then_a_later_healthy_turn_still_r
 }
 
 /// CLAUDE-T2 through the real `reclassify` path: an 8-hour real-time gap
-/// with zero events reads `Idle` on "wake" once past `MAX_LIFETIME`, but the
-/// same session correctly stays `Running` at any point *before* the gap
-/// exceeds the bound.
+/// with zero events reads `Stale` on "wake" once past `MAX_LIFETIME` (no
+/// honest close evidence was ever produced — `tasks/2026-09-10-liveness-
+/// lease/PLAN.md` follow-up), but the same session correctly stays
+/// `Running` at any point *before* the gap exceeds the bound.
 #[test]
 fn claude_t2_wallclock_sleep_gap_through_reclassify() {
     let mut m = fresh_machine();
@@ -246,8 +257,8 @@ fn claude_t2_wallclock_sleep_gap_through_reclassify() {
     let eight_hours_later = ts(8 * 3_600_000);
     let asleep = reclassify(vec![snap], eight_hours_later, Window::All);
     assert!(
-        matches!(asleep[0].attention, AttentionState::Idle { .. }),
-        "an 8-hour real-time gap must demote to Idle on wake through reclassify, got {:?}",
+        matches!(asleep[0].attention, AttentionState::Stale { .. }),
+        "an 8-hour real-time gap must demote to Stale on wake through reclassify, got {:?}",
         asleep[0].attention
     );
 }
@@ -287,10 +298,10 @@ fn claude_inv2_running_to_idle_via_idle_via_event_is_reachable_through_reclassif
         );
     };
 
-    // Confirms the internal distinction the delivery profile requires
-    // (Idle, via idle_via_event, not Stale) directly through the one
-    // exposed judgment function — the render-level assertion below cannot
-    // show this on its own, since Stale and Idle render identically.
+    // Confirms the internal distinction directly through the one exposed
+    // judgment function, then confirms it is now also render-reachable
+    // (`tasks/2026-09-10-liveness-lease/PLAN.md` follow-up: Stale and Idle
+    // render distinctly, so this is no longer only an internal distinction).
     let far_future = ts(10 + MAX_LIFETIME_MILLIS + 100);
     assert_eq!(
         liveness.category(far_future),
@@ -303,8 +314,8 @@ fn claude_inv2_running_to_idle_via_idle_via_event_is_reachable_through_reclassif
     let out = reclassify(vec![snap], far_future, Window::All);
     assert!(
         matches!(out[0].attention, AttentionState::Idle { .. }),
-        "through the real reclassify path, the expired lease must demote to the Idle display \
-         (same outcome Stale would produce) -- the internal distinction is confirmed separately \
-         above"
+        "through the real reclassify path, the expired lease must demote to the honest Idle \
+         display, not Stale -- got {:?}",
+        out[0].attention
     );
 }

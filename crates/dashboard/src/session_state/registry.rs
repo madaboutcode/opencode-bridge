@@ -206,12 +206,18 @@ impl SessionRegistry {
     }
 
     /// Admits a caller-allocated key. The key is never inspected; it is only
-    /// compared and hashed by the registry.
+    /// compared and hashed by the registry. `max_lifetime_millis` is the
+    /// per-session liveness lease bound (`session_state::machine::
+    /// SessionMachine::new`'s own doc comment) — the caller's harness adapter
+    /// decides it: `None` for a trusted persistent transport (OpenCode's SSE
+    /// stream), `Some(machine::MAX_LIFETIME_MILLIS)` for a push-only one
+    /// where a lost event is otherwise unobservable (Claude's hooks).
     pub fn admit_with_key(
         &mut self,
         key: SessionKey,
         descriptor: Descriptor,
         created_at: Timestamp,
+        max_lifetime_millis: Option<i64>,
     ) -> Result<(), AdmissionError> {
         if self.entries.len() >= MAX_SESSION_MACHINES {
             return Err(AdmissionError::AtCapacity);
@@ -222,7 +228,7 @@ impl SessionRegistry {
         self.entries.insert(
             key,
             MachineEntry {
-                machine: SessionMachine::new(key, descriptor, created_at),
+                machine: SessionMachine::new(key, descriptor, created_at, max_lifetime_millis),
                 projection: None,
                 gone_pending: false,
             },
@@ -236,16 +242,19 @@ impl SessionRegistry {
     /// reference to a removed session's key can never alias a later,
     /// unrelated session. Rejected without minting a key when
     /// [`MAX_SESSION_MACHINES`] machines are already admitted (§5.5).
+    /// `max_lifetime_millis` — see [`Self::admit_with_key`]'s own doc
+    /// comment.
     pub fn admit(
         &mut self,
         descriptor: Descriptor,
         created_at: Timestamp,
+        max_lifetime_millis: Option<i64>,
     ) -> Result<SessionKey, AdmissionError> {
         if self.entries.len() >= MAX_SESSION_MACHINES {
             return Err(AdmissionError::AtCapacity);
         }
         let key = self.allocate_key();
-        self.admit_with_key(key, descriptor, created_at)?;
+        self.admit_with_key(key, descriptor, created_at, max_lifetime_millis)?;
         Ok(key)
     }
 

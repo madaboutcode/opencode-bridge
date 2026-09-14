@@ -278,7 +278,14 @@ fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
                 // (`block.rs`'s `Bucket::Permission`).
                 State::NeedsYou | State::Permission => hc.need += 1,
                 State::Running => hc.run += 1,
-                State::Idle => hc.idle += 1,
+                // Stale is folded into the header's `idle` aggregate rather
+                // than getting its own `HeaderCounts` field: from a "how
+                // many sessions actually need me" bird's-eye count, a
+                // lease-expired/unconfirmed session costs the same
+                // attention as a genuinely idle one. It still renders its
+                // own distinct tile (`block.rs`'s `Bucket::Stale`) — only
+                // this aggregate header count leaves the two indistinguishable.
+                State::Stale | State::Idle => hc.idle += 1,
             }
         }
     }

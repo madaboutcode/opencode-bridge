@@ -11,23 +11,29 @@
 //!
 //! T01c (`tasks/2026-09-10-liveness-lease/contracts/T01c-attention-
 //! honesty.md`) adds a second, independent time-derived demotion here,
-//! `MAX_LIFETIME`-driven rather than `W`-driven: a `Running` session whose
-//! carried [`crate::snapshot::LivenessBasis`] no longer reports
-//! `Category::Running` at this frame's `now` (residue past
-//! `session_state::machine::MAX_LIFETIME_MILLIS`, or an honest
-//! event-evidenced idle transition) is demoted to `Idle` too — per the
-//! user's Stale-renders-as-Idle decision, no new `mosaic::State`/published
-//! field. Both demotions share the same pattern this module already proved
-//! safe for `W` (R3.4): computed fresh every render frame from stored
-//! snapshots, downstream of `shell::app`'s dismissal check, never written
-//! back to `self.live` — so neither publishes anything and neither can
-//! un-dismiss a tile. The `MAX_LIFETIME` demotion runs unconditionally
-//! (`Window::All` included — the delivery profile's release bar governs
-//! *published* state, not this render-time check), independently of the `W`
-//! demotion below, and *before* it in this function so a lease-expired child
-//! doesn't get to promote its parent via the R6 pass further down (mirrors
-//! how R6 already keys off each child's own *post-`W`-demotion* attention,
-//! not its raw one).
+//! lease-driven rather than `W`-driven: a `Running` session whose carried
+//! [`crate::snapshot::LivenessBasis`] no longer reports `Category::Running`
+//! at this frame's `now` is demoted — to [`AttentionState::Stale`] when the
+//! lease expired with no honest close evidence (`Category::Stale`), to
+//! `Idle` when it genuinely closed out (`Category::Idle`/`Category::
+//! Unknown`). A `tasks/2026-09-10-liveness-lease/PLAN.md` follow-up
+//! supersedes the original "Stale-renders-as-Idle" decision this module
+//! first shipped with: Stale is now its own visible `mosaic::State`, not
+//! folded into `Idle` — a session whose lease timeout is `None` (a trusted
+//! transport) never reaches `Category::Stale` at all, so this demotion is
+//! reachable only for a session admitted with a real `Some(millis)` bound.
+//! Both demotions share the same pattern this module already proved safe
+//! for `W` (R3.4): computed fresh every render frame from stored snapshots,
+//! downstream of `shell::app`'s dismissal check, never written back to
+//! `self.live` — so neither publishes anything and neither can un-dismiss a
+//! tile. The lease demotion runs unconditionally (`Window::All` included —
+//! the delivery profile's release bar governs *published* state, not this
+//! render-time check), independently of the `W` demotion below, and
+//! *before* it in this function so a lease-expired child doesn't get to
+//! promote its parent via the R6 pass further down (mirrors how R6 already
+//! keys off each child's own *post-`W`-demotion* attention, not its raw
+//! one) — only a child still `AttentionState::Running` (never `Stale`) ever
+//! promotes a parent.
 
 use std::collections::HashMap;
 
@@ -81,11 +87,29 @@ pub fn reclassify(
     let lease_checked: Vec<SessionSnapshot> = sessions
         .into_iter()
         .map(|mut s| {
-            if let AttentionState::Running { liveness, .. } = s.attention {
-                if liveness.category(now) != Category::Running {
-                    s.attention = AttentionState::Idle {
-                        last_update: s.last_updated,
-                    };
+            if let AttentionState::Running {
+                turn_started,
+                liveness,
+            } = s.attention
+            {
+                match liveness.category(now) {
+                    Category::Running => {}
+                    // Residue past the lease with no honest close evidence —
+                    // a distinct, visible display state (`AttentionState::
+                    // Stale`'s own doc comment), not folded into `Idle`.
+                    Category::Stale => {
+                        s.attention = AttentionState::Stale {
+                            turn_started,
+                            liveness,
+                        };
+                    }
+                    // Honest event-evidenced idle, or nothing ever opened —
+                    // both read as a genuine `Idle`.
+                    Category::Idle | Category::Unknown => {
+                        s.attention = AttentionState::Idle {
+                            last_update: s.last_updated,
+                        };
+                    }
                 }
             }
             s

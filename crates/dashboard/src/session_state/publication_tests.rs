@@ -148,7 +148,9 @@ fn observation(target: SessionKey, receipt_at: i64, source_updated_at: i64) -> C
 fn observation_source_freshness_advances_without_semantic_revision_or_receipt_time() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let now = Instant::now();
 
     let first = shell
@@ -187,7 +189,9 @@ fn observation_source_freshness_advances_without_semantic_revision_or_receipt_ti
 fn apply_and_publish_applies_once_and_returns_retained_tool_receipts() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let now = Instant::now();
 
     let first = shell
@@ -247,7 +251,9 @@ fn failed_event_enqueue_can_retry_without_reapplying_the_canonical_event() {
         outputs: Vec::new(),
         fail: true,
     });
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let now = Instant::now();
     let event = tool_started(key, "retry", 1);
 
@@ -273,7 +279,9 @@ fn failed_event_enqueue_can_retry_without_reapplying_the_canonical_event() {
 fn capacity_rejected_tool_start_has_no_retained_receipt() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let now = Instant::now();
     for index in 0..crate::session_state::MAX_OPEN_TOOLS_PER_SESSION {
         shell
@@ -302,7 +310,9 @@ fn capacity_rejected_tool_start_has_no_retained_receipt() {
 fn heartbeat_returns_complete_snapshot_with_no_canonical_event() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell
@@ -344,8 +354,12 @@ fn one_scheduler_pass_emits_at_most_one_heartbeat_per_due_session() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
     let t0 = Instant::now();
-    let a = registry.admit(descriptor(), ts(0)).unwrap();
-    let b = registry.admit(descriptor(), ts(0)).unwrap();
+    let a = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
+    let b = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     shell
         .publish_event(&mut registry, turn_started(a, 1), t0)
         .unwrap();
@@ -384,7 +398,9 @@ fn one_scheduler_pass_emits_at_most_one_heartbeat_per_due_session() {
 fn failed_sink_enqueue_commits_nothing_successful_enqueue_commits_both() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
     shell
         .publish_event(&mut registry, turn_started(key, 1), t0)
@@ -418,7 +434,9 @@ fn failed_sink_enqueue_commits_nothing_successful_enqueue_commits_both() {
 fn failed_sink_enqueue_on_publish_event_does_not_roll_back_registry_state() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell.sink.fail = true;
@@ -438,7 +456,9 @@ fn failed_sink_enqueue_on_publish_event_does_not_roll_back_registry_state() {
 fn failed_sink_enqueue_on_session_ended_does_not_roll_back_registry_removal() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell.sink.fail = true;
@@ -461,7 +481,9 @@ fn failed_sink_enqueue_on_session_ended_does_not_roll_back_registry_removal() {
 fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell
@@ -502,7 +524,9 @@ fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
 fn terminal_removing_final_eligibility_cancels_next_due() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell
@@ -542,7 +566,9 @@ fn terminal_removing_final_eligibility_cancels_next_due() {
 fn session_end_forgets_the_session_and_never_heartbeats_again() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell
@@ -586,7 +612,9 @@ const MAX_LIFETIME_MILLIS: i64 = 10 * 60 * 1000;
 fn genuinely_expired_lease_stops_republishing_through_the_heartbeat_tick_path() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell
@@ -634,7 +662,9 @@ fn genuinely_expired_lease_stops_republishing_through_the_heartbeat_tick_path() 
 fn corrective_publication_differs_from_its_predecessor_in_last_updated_alone() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell
@@ -698,7 +728,9 @@ fn corrective_publication_differs_from_its_predecessor_in_last_updated_alone() {
 fn corrective_publication_fires_on_the_same_tick_expiry_is_first_detected() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
     shell
         .publish_event(&mut registry, turn_started(key, 1), t0)
@@ -743,7 +775,9 @@ fn corrective_publication_fires_on_the_same_tick_expiry_is_first_detected() {
 fn a_real_close_event_after_expiry_resumes_honest_publication() {
     let mut registry = SessionRegistry::new();
     let mut shell = PublicationShell::new(MockSink::default());
-    let key = registry.admit(descriptor(), ts(0)).unwrap();
+    let key = registry
+        .admit(descriptor(), ts(0), Some(MAX_LIFETIME_MILLIS))
+        .unwrap();
     let t0 = Instant::now();
 
     shell

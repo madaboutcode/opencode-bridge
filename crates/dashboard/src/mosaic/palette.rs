@@ -54,6 +54,16 @@ pub const STATUS_NEEDS_YOU: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 /// [`ACCENT`] (orange), and every [`IDENTITY_HUES`] entry — enforced by
 /// `palette_tests.rs`'s collision test, not just avoided by hand.
 pub const STATUS_PERMISSION: Color = Color::Rgb(0xf7, 0x76, 0x8e);
+/// `State::Stale`'s tile color (`tasks/2026-09-10-liveness-lease/PLAN.md`
+/// follow-up: surface a lease-expired `Running` badge as its own visible
+/// state, not folded into `Idle`). Reuses [`TEXT_DIM`] rather than a new
+/// saturated hue: this is a provisional, conservative pick (no dedicated
+/// visual spike run for it yet, unlike [`STATUS_PERMISSION`]'s documented
+/// 2026-09-07 one — dashboard/CLAUDE.md's own convention for a new visual
+/// state) and dim reads as "uncertain/unconfirmed," which is exactly what
+/// Stale means: the session may still be running, the harness just stopped
+/// confirming it.
+pub const STATUS_STALE: Color = TEXT_DIM;
 
 /// The two endpoints of the animated waiting-stripe scan ramp
 /// ([`waiting_stripe_color`]). The scan interpolates

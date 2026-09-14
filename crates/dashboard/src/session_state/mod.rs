@@ -23,6 +23,7 @@ pub use events::{
     DescriptorObservation, EventCause, ObservedField, ObservedTurn, SessionKey, ToolBehavior,
     ToolId, ToolOutcome, TurnOutcome,
 };
+pub(crate) use machine::MAX_LIFETIME_MILLIS;
 pub use machine::{
     Diagnostic, Publication, SessionMachine, SessionProjection, Transition, HEARTBEAT_INTERVAL,
     MAX_OPEN_TOOLS_PER_SESSION,
