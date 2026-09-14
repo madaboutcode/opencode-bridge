@@ -195,11 +195,17 @@ fn apply_caches_the_latest_snapshot_and_a_silent_publication_leaves_it_unchanged
     assert_eq!(registry.cached_projection(key), Some(&expected));
 }
 
-/// `heartbeat_eligible` reflects an open turn or open tool, and only that —
-/// exactly the signal `publication.rs` needs, without exposing the
-/// machine's own (transition-only) `next_heartbeat_due` instant.
+/// `heartbeat_eligible` reflects an open turn — exactly the signal
+/// `publication.rs` needs, without exposing the machine's own
+/// (transition-only) `next_heartbeat_due` instant. Containment
+/// (`tasks/2026-09-14-invariant-rebuild/design.md` D4): a tool can no longer
+/// be open independently of a turn — `ToolStarted` from `Idle` implicitly
+/// opens one, so "open turn or open tool" collapses to "open turn." That
+/// also means `ToolFinished` alone never closes eligibility -- only an
+/// actual `TurnEnded` does, even when the turn was only ever opened
+/// implicitly by a tool.
 #[test]
-fn heartbeat_eligible_tracks_open_turn_and_open_tool() {
+fn heartbeat_eligible_tracks_open_turn_including_one_a_tool_implicitly_opened() {
     let mut registry = SessionRegistry::new();
     let now = Instant::now();
     let key = registry.admit(descriptor(), ts(0)).unwrap();
@@ -235,7 +241,10 @@ fn heartbeat_eligible_tracks_open_turn_and_open_tool() {
         ),
         now,
     );
-    assert!(registry.heartbeat_eligible(key));
+    assert!(
+        registry.heartbeat_eligible(key),
+        "D4: ToolStarted from Idle implicitly opens a turn"
+    );
 
     registry.apply(
         ev(
@@ -248,7 +257,27 @@ fn heartbeat_eligible_tracks_open_turn_and_open_tool() {
         ),
         now,
     );
-    assert!(!registry.heartbeat_eligible(key));
+    assert!(
+        registry.heartbeat_eligible(key),
+        "containment: ToolFinished alone never closes the (implicitly opened) turn"
+    );
+
+    registry.apply(
+        ev(
+            key,
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: None,
+                text: None,
+            },
+            5,
+        ),
+        now,
+    );
+    assert!(
+        !registry.heartbeat_eligible(key),
+        "only an actual TurnEnded closes eligibility"
+    );
 }
 
 /// A key that was never admitted is never heartbeat-eligible.

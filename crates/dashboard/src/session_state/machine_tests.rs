@@ -54,10 +54,36 @@ fn ordinary_tool(id: &str) -> CanonicalEventKind {
     }
 }
 
-/// Scenario 1: parallel tools a/b — terminal a leaves b open and Running;
-/// a whole-turn terminal closes neither.
+/// Test-only accessor for the open tools inside `Phase::Running` —
+/// containment (`tasks/2026-09-14-invariant-rebuild/design.md`) means
+/// `open_tools` no longer lives directly on `SessionState`. Panics if the
+/// session is `Idle`, since tests reaching for this are asserting facts
+/// about tools that can only exist while Running.
+fn open_tools(m: &SessionMachine) -> &HashMap<ToolId, OpenTool> {
+    match &m.state.phase {
+        Phase::Running { open_tools, .. } => open_tools,
+        Phase::Idle => panic!("expected Phase::Running, session is Idle"),
+    }
+}
+
+/// Test-only accessor for `Phase::Running`'s `last_activity_at` lease basis
+/// — see [`open_tools`]'s doc comment for why this moved off `SessionState`.
+fn last_activity_at(m: &SessionMachine) -> Timestamp {
+    match &m.state.phase {
+        Phase::Running {
+            last_activity_at, ..
+        } => *last_activity_at,
+        Phase::Idle => panic!("expected Phase::Running, session is Idle"),
+    }
+}
+
+/// Scenario 1: parallel tools a/b — terminal a leaves b open and Running.
+/// Containment (`tasks/2026-09-14-invariant-rebuild/design.md`) changes the
+/// second half: a whole-turn terminal now drops every open tool by
+/// construction (not just "closes neither"), so b's own terminal afterward
+/// is a no-op — b was already gone.
 #[test]
-fn parallel_tools_independent_terminals_and_whole_turn_terminal_closes_neither() {
+fn parallel_tools_independent_terminal_leaves_the_other_open_whole_turn_terminal_drops_both() {
     let mut m = fresh_machine();
     let now = Instant::now();
     let a = ToolId::new("a");
@@ -97,11 +123,12 @@ fn parallel_tools_independent_terminals_and_whole_turn_terminal_closes_neither()
     );
     let p2 = expect_snapshot(t2.publication);
     assert!(
-        matches!(p2.attention, AttentionState::Running { .. }),
-        "a whole-turn terminal must not close the still-open tool b"
+        matches!(p2.attention, AttentionState::Idle { .. }),
+        "containment: a whole-turn terminal drops every open tool (including b) by construction"
     );
 
-    // b's own terminal now closes it, and nothing remains open.
+    // b was already dropped by TurnEnded above -- its own terminal is now a
+    // semantic no-op (unknown id in Idle), and the session stays Idle.
     let t3 = m.apply(
         ev(
             CanonicalEventKind::ToolFinished {
@@ -111,6 +138,10 @@ fn parallel_tools_independent_terminals_and_whole_turn_terminal_closes_neither()
             5,
         ),
         now,
+    );
+    assert!(
+        !t3.semantic_change,
+        "b is already gone -- an unknown id in Idle is a no-op"
     );
     let p3 = expect_snapshot(t3.publication);
     assert!(matches!(p3.attention, AttentionState::Idle { .. }));
@@ -184,9 +215,13 @@ fn uncorrelated_wait_alone_has_no_heartbeat_but_a_separate_open_lifecycle_does()
 }
 
 /// Scenario 4a: TurnStarted retires an uncorrelated wait from a prior
-/// lifecycle without closing an open tool.
+/// lifecycle. Containment (`tasks/2026-09-14-invariant-rebuild/design.md`
+/// D5) changes why the result is still `Running`: a second `TurnStarted`
+/// replaces the entire `Running` variant, dropping tool x along with it —
+/// the projected `Running` here reflects the *new* turn being open, not x
+/// surviving.
 #[test]
-fn turn_started_retires_uncorrelated_wait_without_closing_tools() {
+fn turn_started_retires_uncorrelated_wait_and_replaces_running_dropping_prior_tools() {
     let mut m = fresh_machine();
     let now = Instant::now();
 
@@ -209,14 +244,20 @@ fn turn_started_retires_uncorrelated_wait_without_closing_tools() {
     let p = expect_snapshot(t.publication);
     assert!(
         matches!(p.attention, AttentionState::Running { .. }),
-        "the uncorrelated wait must be retired, and tool x is still open"
+        "the uncorrelated wait must be retired, and the fresh turn is open"
+    );
+    assert!(
+        !open_tools(&m).contains_key(&ToolId::new("x")),
+        "containment: the second TurnStarted drops tool x from the prior turn"
     );
 }
 
-/// Scenario 4b: TurnEnded retires an uncorrelated wait without closing an
-/// open tool.
+/// Scenario 4b: TurnEnded retires an uncorrelated wait. Containment changes
+/// the outcome from the pre-rebuild behavior: `TurnEnded` now drops every
+/// open tool (including x) by construction, so the session goes Idle rather
+/// than staying Running with x open.
 #[test]
-fn turn_ended_retires_uncorrelated_wait_without_closing_tools() {
+fn turn_ended_retires_uncorrelated_wait_and_drops_open_tools() {
     let mut m = fresh_machine();
     let now = Instant::now();
 
@@ -248,8 +289,8 @@ fn turn_ended_retires_uncorrelated_wait_without_closing_tools() {
     );
     let p = expect_snapshot(t.publication);
     assert!(
-        matches!(p.attention, AttentionState::Running { .. }),
-        "the uncorrelated wait must be retired, and tool x is still open"
+        matches!(p.attention, AttentionState::Idle { .. }),
+        "the uncorrelated wait must be retired, and containment drops tool x along with the turn"
     );
 }
 
@@ -595,10 +636,12 @@ fn rest_only_observed_open_turn_does_not_create_a_heartbeat_lease() {
     ));
 }
 
-/// Scenario 7b: an observed terminal closes only the turn, leaving any open
-/// tool untouched.
+/// Scenario 7b: an observed terminal closes the turn. Containment
+/// (`tasks/2026-09-14-invariant-rebuild/design.md`) changes this from the
+/// pre-rebuild "leaves any open tool untouched": `ClosedNow` on a `Running`
+/// phase now drops every open tool by construction, same as `TurnEnded`.
 #[test]
-fn observed_terminal_closes_only_the_turn() {
+fn observed_terminal_closes_the_turn_and_drops_open_tools() {
     let mut m = fresh_machine();
     let now = Instant::now();
 
@@ -618,8 +661,8 @@ fn observed_terminal_closes_only_the_turn() {
     );
     let p = expect_snapshot(t.publication);
     assert!(
-        matches!(p.attention, AttentionState::Running { .. }),
-        "tool z must still be open"
+        matches!(p.attention, AttentionState::Idle { .. }),
+        "containment: ClosedNow drops tool z along with the turn"
     );
 }
 
@@ -1160,22 +1203,39 @@ fn claude_inv1_inv2_open_turn_expires_to_stale_not_running_or_idle() {
     );
 }
 
-/// CLAUDE-INV1 + CLAUDE-INV2: the tool-lease variant of the same claim — an
-/// open tool outliving its own turn's close still honestly reads Stale once
-/// expired, never a false Idle (ported from the same spike property).
+/// CLAUDE-INV1 + CLAUDE-INV2 (tool variant), REVISED under containment
+/// (`tasks/2026-09-14-invariant-rebuild/design.md`): the pre-rebuild spike
+/// property this ported was "an open tool outliving its own turn's close
+/// still honestly reads Stale once expired, never a false Idle" — that
+/// scenario is now structurally impossible. `TurnEnded` unconditionally
+/// drops every open tool (containment: nothing can outlive its turn), so a
+/// tool that never got its own terminal before `TurnEnded` is honestly
+/// reported `Idle` immediately, not carried forward as Stale residue. This
+/// is the design's accepted S12 tradeoff (pressure-test table): a whole-turn
+/// terminal is authoritative turn-closure evidence that outranks a
+/// lingering, unterminated tool record.
 #[test]
-fn claude_inv1_inv2_open_tool_expires_to_stale_not_running_or_idle() {
+fn containment_turn_ended_drops_unterminated_tool_and_reads_idle_not_stale() {
     let mut m = fresh_machine();
     let now = Instant::now();
     m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
     m.apply(ev(ordinary_tool("orphan"), 1), now);
     m.apply(ev(turn_ended_ok(), 2), now);
+
+    assert!(
+        matches!(m.state.phase, Phase::Idle),
+        "containment: TurnEnded drops the never-finished tool by construction"
+    );
+    assert_eq!(
+        m.state.category(ts(2)),
+        Category::Idle,
+        "honest Idle immediately, not a lingering Stale, once containment has dropped the tool"
+    );
     let far_future = ts(2 + MAX_LIFETIME_MILLIS + 1);
-    assert_ne!(m.state.category(far_future), Category::Running);
     assert_eq!(
         m.state.category(far_future),
-        Category::Stale,
-        "the turn closed but the tool never finished -- must read Stale, not a false Idle"
+        Category::Idle,
+        "still honestly Idle at any later query time (CLAUDE-INV5)"
     );
 }
 
@@ -1249,10 +1309,10 @@ fn claude_scn1_orphaned_tool_ages_to_stale_then_healthy_turn_still_reaches_idle(
         Category::Stale,
         "no event needed to notice expiry"
     );
-    // No turn-boundary event has fired since "orphan" opened -- confirms
-    // the orphan is still recorded, unremoved, at the moment it reads
-    // Stale (GC-at-turn-boundary has had no boundary event to run at yet).
-    assert!(m.state.open_tools.contains_key(&ToolId::new("orphan")));
+    // Containment means nothing removes an orphaned tool except an actual
+    // turn boundary (Idle transition) -- confirms the orphan is still
+    // recorded, unremoved, at the moment it reads Stale.
+    assert!(open_tools(&m).contains_key(&ToolId::new("orphan")));
 
     m.apply(ev(CanonicalEventKind::TurnStarted, t_expired + 10), now);
     m.apply(ev(ordinary_tool("fresh1"), t_expired + 11), now);
@@ -1285,17 +1345,21 @@ fn claude_scn2_unmatched_terminal_does_not_block_a_later_healthy_idle() {
     assert_eq!(m.state.category(ts(t_expired + 13)), Category::Idle);
 }
 
-/// CLAUDE-SCN3: a `TurnEnded` racing ahead of its own turn's still-in-flight
-/// tool-finish must not prematurely clear the tool's veto — category stays
-/// Running (the still-open tool blocks) until the tool's own terminal
-/// actually arrives, then correctly transitions to Idle (ported from
+/// CLAUDE-SCN3, REVERSED under containment
+/// (`tasks/2026-09-14-invariant-rebuild/design.md`): the pre-rebuild spike
+/// property this ported was "a `TurnEnded` racing ahead of its own turn's
+/// still-in-flight tool-finish must not prematurely clear the tool's veto —
+/// category stays Running until the tool's own terminal arrives" (ported
+/// from
 /// `spike_claude_invariants.py::demo_scenario3_stop_races_ahead_of_its_own_posttooluse`).
-/// Classified M1 (not Claude-only) per `spike-properties.md`'s note: the
-/// mechanism under test (`blocking_tool_exists` vetoing Idle regardless of
-/// turn state) is the shared open-tools lease machinery, expressed here via
-/// the harness-agnostic `CanonicalEventKind` names.
+/// That veto is gone by design: the transition table's `Running | TurnEnded
+/// | Idle` row is unconditional — "Drop all open_tools (containment)" — so a
+/// tool racing behind its own turn's `TurnEnded` no longer blocks Idle; it is
+/// dropped along with the turn (pressure-test table, S12: "Idle transition
+/// drops tools | Yes"). The tool's own subsequent terminal (if it arrives at
+/// all) is now a no-op against an already-Idle session.
 #[test]
-fn claude_scn3_raced_turn_end_does_not_clear_a_still_open_tools_veto() {
+fn claude_scn3_turn_end_racing_ahead_of_tool_finish_now_drops_the_tool_and_reads_idle() {
     let mut m = fresh_machine();
     let now = Instant::now();
     m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
@@ -1304,12 +1368,15 @@ fn claude_scn3_raced_turn_end_does_not_clear_a_still_open_tools_veto() {
 
     assert_eq!(
         m.state.category(ts(2)),
-        Category::Running,
-        "the still-open tool must veto Idle even though the turn already closed"
+        Category::Idle,
+        "containment: TurnEnded drops racing_tool, no veto survives to block Idle"
     );
-    assert!(!m.state.idle_via_event);
+    assert!(m.state.idle_via_event);
 
-    m.apply(ev(tool_finished("racing_tool"), 3), now);
+    // The tool's own terminal, arriving after the turn already closed, is a
+    // no-op against an id that containment already dropped.
+    let t = m.apply(ev(tool_finished("racing_tool"), 3), now);
+    assert!(!t.semantic_change);
     assert_eq!(m.state.category(ts(3)), Category::Idle);
 }
 
@@ -1360,7 +1427,7 @@ fn claude_t3_lease_basis_is_event_time_not_apply_call_time() {
     m.apply(ev(ordinary_tool("delayed"), 10), call_time_b);
 
     assert_eq!(
-        m.state.open_tools[&ToolId::new("delayed")].started_at,
+        open_tools(&m)[&ToolId::new("delayed")].started_at,
         ts(10),
         "the stored basis must be exactly the event's own timestamp, regardless of apply()'s call-time Instant"
     );
@@ -1388,7 +1455,7 @@ fn claude_t6_fresh_machine_after_restart_has_no_leaked_state() {
     let now = Instant::now();
     m1.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
     m1.apply(ev(ordinary_tool("x"), 1), now);
-    assert!(!m1.state.open_tools.is_empty());
+    assert!(!open_tools(&m1).is_empty());
 
     // CRASH == a fresh SessionMachine::new(), the same construction path
     // the registry uses on a real restart -- an independently owned
@@ -1396,8 +1463,8 @@ fn claude_t6_fresh_machine_after_restart_has_no_leaked_state() {
     let m2 = fresh_machine();
     assert_eq!(m2.state.category(ts(0)), Category::Unknown);
     assert!(
-        m2.state.open_tools.is_empty(),
-        "no leaked open_tools across restart"
+        matches!(m2.state.phase, Phase::Idle),
+        "no leaked open_tools across restart -- a fresh machine starts Idle, which structurally has none"
     );
     assert!(!m2.state.idle_via_event);
 }
@@ -1460,7 +1527,7 @@ fn claude_t7_displayed_last_updated_falls_back_and_steps_backward_on_expiry() {
 
 /// CLAUDE-T8A (static single-write-site guard, whole-crate scope): a
 /// source-text scan across every `.rs` file in this crate finds exactly two
-/// assignment sites for `last_activity_at` — one inside
+/// *renewal* assignment sites for `last_activity_at` — one inside
 /// `SessionMachine::apply()` (this module) and one inside
 /// `Fence::accept_sse`'s success path (`opencode/mapper.rs`). Fails if a
 /// third write site (e.g. a `heartbeat_tick`-originated one) is ever
@@ -1469,6 +1536,18 @@ fn claude_t7_displayed_last_updated_falls_back_and_steps_backward_on_expiry() {
 /// (`spike_claude_invariants.py::test_last_activity_at_has_exactly_one_write_site`),
 /// ported as a text scan since this crate has no Rust-AST-parsing
 /// dependency to justify adding for one test.
+///
+/// Post-Phase-enum note (`tasks/2026-09-14-invariant-rebuild/design.md`):
+/// `last_activity_at` now lives inside `Phase::Running` and can only be
+/// mutated through a destructured `&mut Timestamp` binding (`*last_activity_at
+/// = ...`), never dot syntax, inside this module — `mapper.rs`'s unrelated
+/// `SessionFence::last_activity_at` field keeps its original dot-syntax site.
+/// The scan matches both idioms so it still catches a genuine third renewal
+/// site in either style; `Phase::Running { last_activity_at: at, .. }`-shaped
+/// struct-literal *initializations* (at every Idle->Running transition) do
+/// not match either needle — they establish a fresh phase's starting lease,
+/// not a renewal, and are immediately followed by this same renewal write in
+/// `apply()`'s post-`reduce()` bookkeeping.
 #[test]
 fn claude_t8a_last_activity_at_has_exactly_two_write_sites_in_the_whole_crate() {
     fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1479,8 +1558,7 @@ fn claude_t8a_last_activity_at_has_exactly_two_write_sites_in_the_whole_crate() 
                 collect_rs_files(&path, out);
             } else if path.extension().is_some_and(|ext| ext == "rs")
                 // Exclude *_tests.rs: this very test's own source contains the
-                // ".last_activity_at = " needle as a string literal, which would
-                // otherwise self-match.
+                // needles as string literals, which would otherwise self-match.
                 && !path
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy().ends_with("_tests.rs"))
@@ -1494,10 +1572,14 @@ fn claude_t8a_last_activity_at_has_exactly_two_write_sites_in_the_whole_crate() 
     let mut files = Vec::new();
     collect_rs_files(&src_root, &mut files);
 
+    let needles = [".last_activity_at = ", "*last_activity_at = "];
     let mut sites: Vec<(std::path::PathBuf, usize)> = Vec::new();
     for path in files {
         let text = std::fs::read_to_string(&path).expect("read source file");
-        let count = text.matches(".last_activity_at = ").count();
+        let count: usize = needles
+            .iter()
+            .map(|needle| text.matches(needle).count())
+            .sum();
         if count > 0 {
             sites.push((path, count));
         }
@@ -1506,7 +1588,7 @@ fn claude_t8a_last_activity_at_has_exactly_two_write_sites_in_the_whole_crate() 
     let total: usize = sites.iter().map(|(_, c)| c).sum();
     assert_eq!(
         total, 2,
-        "expected exactly two `last_activity_at` assignment sites in the whole crate \
+        "expected exactly two `last_activity_at` renewal assignment sites in the whole crate \
          (SessionMachine::apply() and Fence::accept_sse's success path), found {total}: {sites:?}"
     );
 }
@@ -1523,7 +1605,7 @@ fn claude_t8b_pure_reads_never_mutate_last_activity_at() {
     let now = Instant::now();
     m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
     m.apply(ev(ordinary_tool("x"), 1), now);
-    let snapshot = m.state.last_activity_at;
+    let snapshot = last_activity_at(&m);
 
     for future in [
         10,
@@ -1538,7 +1620,8 @@ fn claude_t8b_pure_reads_never_mutate_last_activity_at() {
         let _ = m.state.blocking_turn(t);
         let _ = m.state.blocking_tool_exists(t);
         assert_eq!(
-            m.state.last_activity_at, snapshot,
+            last_activity_at(&m),
+            snapshot,
             "a pure read must never mutate last_activity_at, at now={future}"
         );
     }
@@ -1557,7 +1640,7 @@ fn claude_t9_duplicate_event_renews_activity_not_semantic_change_or_tool_clock()
     m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
     let t1 = m.apply(ev(ordinary_tool("x"), 1), now); // genuine open: both fields -> 1
     assert!(t1.semantic_change);
-    assert_eq!(m.state.last_activity_at, ts(1));
+    assert_eq!(last_activity_at(&m), ts(1));
     assert_eq!(m.state.last_semantic_change_at, ts(1));
 
     let t2 = m.apply(ev(ordinary_tool("x"), 50), now); // DUPLICATE: same id, matching facts
@@ -1566,7 +1649,7 @@ fn claude_t9_duplicate_event_renews_activity_not_semantic_change_or_tool_clock()
         "a matching duplicate ToolStarted is a semantic no-op"
     );
     assert_eq!(
-        m.state.last_activity_at,
+        last_activity_at(&m),
         ts(50),
         "TARGET 9: still renews -- real evidence the pipeline is alive"
     );
@@ -1576,7 +1659,7 @@ fn claude_t9_duplicate_event_renews_activity_not_semantic_change_or_tool_clock()
         "TARGET 9: must NOT renew on a duplicate/idempotent event"
     );
     assert_eq!(
-        m.state.open_tools[&ToolId::new("x")].started_at,
+        open_tools(&m)[&ToolId::new("x")].started_at,
         ts(1),
         "the duplicate must not restart the tool's own lease clock either"
     );
@@ -1617,7 +1700,7 @@ fn claude_t9_production_counterpart_published_liveness_basis_is_renewed_by_a_dup
         "CLAUDE-T9: must NOT renew on a duplicate/idempotent event"
     );
     assert_eq!(
-        m.state.open_tools[&ToolId::new("x")].started_at,
+        open_tools(&m)[&ToolId::new("x")].started_at,
         ts(1),
         "CLAUDE-T9: the duplicate must not restart the tool's own lease clock"
     );
@@ -1645,22 +1728,27 @@ fn claude_t9_production_counterpart_published_liveness_basis_is_renewed_by_a_dup
     );
 }
 
-/// T01c acceptance: `attention()` must decide its published `Running` value
-/// through the same shared `LivenessBasis::category` judgment `category()`
-/// uses, not merely by checking whether a turn/tool is structurally open.
-/// Regression for the gap the T01c contract names explicitly: since
-/// `apply()` unconditionally renews `last_activity_at` on every call
-/// regardless of event kind, the OLD unconditional check
-/// (`turn_open || !open_tools.is_empty()`) could keep publishing `Running`
-/// for a long-expired orphan tool forever, as long as *some* unrelated event
-/// kept arriving to trigger a fresh publish.
+/// T01c acceptance, REVISED under containment
+/// (`tasks/2026-09-14-invariant-rebuild/design.md`): the pre-rebuild
+/// scenario this guarded — a closed turn leaving a residual, structurally
+/// present orphan tool that an unrelated event's fresh publish could mask as
+/// `Running` — is now impossible by construction: `TurnEnded` drops every
+/// open tool, so there is no leftover tool left to masquerade, and (per the
+/// module CONTRACT) `Phase::Running`'s lease is always genuinely renewed by
+/// any event reaching `apply()` while actually Running, so a fresh publish
+/// while Running is never a false positive. The residual, still-relevant
+/// claim: once a session is genuinely `Idle`, an unrelated non-lifecycle
+/// event (`ToolProgressed` for an id that was never open) must never cause
+/// `attention()` to publish `Running` — `Idle` carries no lease to renew,
+/// and only an explicit `TurnStarted`/`ToolStarted`/`OpenNow` reopens
+/// `Running`.
 #[test]
-fn attention_does_not_publish_running_for_a_lease_expired_orphan_masked_by_an_unrelated_event() {
+fn attention_does_not_publish_running_for_an_idle_session_touched_by_an_unrelated_event() {
     let mut m = fresh_machine();
     let now = Instant::now();
     m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
     m.apply(ev(ordinary_tool("orphan"), 1), now);
-    m.apply(ev(turn_ended_ok(), 2), now); // turn closes; "orphan" never gets a matching finish
+    m.apply(ev(turn_ended_ok(), 2), now); // containment drops "orphan"; the session is Idle
 
     let far_future = 2 + MAX_LIFETIME_MILLIS + 100;
     let t = m.apply(
@@ -1675,45 +1763,282 @@ fn attention_does_not_publish_running_for_a_lease_expired_orphan_masked_by_an_un
     let projection = expect_snapshot(t.publication);
     assert!(
         !matches!(projection.attention, AttentionState::Running { .. }),
-        "attention() must not publish Running for an orphan tool whose own lease already \
-         expired, even though a totally unrelated event just arrived and open_tools still \
-         (honestly) contains the orphan -- got {:?}",
+        "an unrelated event must never resurrect a Running badge for an already-Idle \
+         session -- got {:?}",
         projection.attention
     );
     assert_eq!(
         m.state.category(ts(far_future)),
-        Category::Stale,
-        "sanity: the underlying category is honestly Stale, not Unknown/Idle"
+        Category::Idle,
+        "containment: the session is honestly Idle -- nothing was left to expire into Stale"
     );
 }
 
-/// GC-at-turn-boundary is non-load-bearing (T01 acceptance criteria): a
-/// session with an orphaned, already-expired `open_tools` entry that never
-/// sees another turn-boundary event (so GC never runs) still self-corrects
-/// via time-based expiry alone — `category()`/`blocking_tool_exists()` read
-/// it correctly as non-blocking regardless of whether GC ever physically
-/// removed it.
+/// GC-at-turn-boundary hygiene is gone entirely (`tasks/2026-09-14-
+/// invariant-rebuild/design.md`: "GC-at-turn-boundary hygiene is
+/// unnecessary — tools are dropped structurally"). A session with an
+/// orphaned, already-expired `open_tools` entry that never sees another
+/// turn-boundary event still self-corrects via time-based expiry alone —
+/// `category()`/`blocking_tool_exists()` read it correctly as non-blocking
+/// regardless of whether anything ever physically removed the entry. This
+/// still holds under containment: the entry is only ever removed by an
+/// actual Idle transition (structural drop), never by a separate GC pass.
 #[test]
-fn gc_at_turn_boundary_is_not_load_bearing_for_correctness() {
+fn no_gc_needed_orphaned_tool_self_corrects_via_time_based_expiry_alone() {
     let mut m = fresh_machine();
     let now = Instant::now();
     m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
     m.apply(ev(ordinary_tool("orphan"), 1), now);
-    // A semantic no-op event that is NOT a turn boundary -- confirms GC
-    // never runs from this. It still renews last_activity_at (any accepted
-    // event does), so the turn's own lease basis is 2, not 1 -- far_future
-    // below is computed from that later basis, not the tool's started_at.
+    // A semantic no-op event that is NOT a turn boundary -- confirms nothing
+    // removes "orphan" from this. It still renews last_activity_at (any
+    // accepted event does), so the turn's own lease basis is 2, not 1 --
+    // far_future below is computed from that later basis, not the tool's
+    // started_at.
     m.apply(ev(tool_finished("never_opened"), 2), now);
 
     let far_future = ts(2 + MAX_LIFETIME_MILLIS + 1);
     assert!(
-        m.state.open_tools.contains_key(&ToolId::new("orphan")),
-        "GC must not have run without a turn-boundary event"
+        open_tools(&m).contains_key(&ToolId::new("orphan")),
+        "nothing but an Idle transition removes an open tool under containment"
     );
     assert_eq!(
         m.state.category(far_future),
         Category::Stale,
-        "self-corrects to Stale via time-based expiry alone, even though GC never ran"
+        "self-corrects to Stale via time-based expiry alone, with no GC pass involved"
     );
     assert!(!m.state.blocking_tool_exists(far_future));
+}
+
+// ---------------------------------------------------------------------------
+// Containment (`tasks/2026-09-14-invariant-rebuild/design.md`): open_tools
+// can only exist inside Phase::Running. These tests exercise the invariant
+// directly, beyond the individual reducer tests above that already cover its
+// consequences for TurnEnded/TurnStarted/ClosedNow.
+// ---------------------------------------------------------------------------
+
+/// TurnEnded drops every open tool by construction, regardless of how many
+/// are open — not just the single-tool cases covered elsewhere.
+#[test]
+fn containment_turn_ended_drops_all_tools() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("a"), 1), now);
+    m.apply(ev(ordinary_tool("b"), 2), now);
+    assert_eq!(open_tools(&m).len(), 2);
+
+    let t = m.apply(ev(turn_ended_ok(), 3), now);
+    assert!(
+        matches!(m.state.phase, Phase::Idle),
+        "TurnEnded must transition to Idle, dropping both tools"
+    );
+    let p = expect_snapshot(t.publication);
+    assert!(matches!(p.attention, AttentionState::Idle { .. }));
+}
+
+/// A second TurnStarted while already Running replaces the Running variant
+/// wholesale, dropping every tool the prior turn had open (design D5).
+#[test]
+fn containment_turn_started_drops_prior_tools() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("a"), 1), now);
+    assert!(open_tools(&m).contains_key(&ToolId::new("a")));
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 2), now);
+    assert!(
+        matches!(m.state.phase, Phase::Running { .. }),
+        "the new turn is open"
+    );
+    assert!(
+        open_tools(&m).is_empty(),
+        "the second TurnStarted must drop tool a from the prior turn"
+    );
+}
+
+/// A tool starting with no preceding TurnStarted implicitly opens Running —
+/// a tool's arrival is itself evidence of an in-progress turn (design D4).
+#[test]
+fn tool_started_in_idle_creates_running() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    assert!(matches!(m.state.phase, Phase::Idle));
+
+    let t = m.apply(ev(ordinary_tool("a"), 5), now);
+    assert!(t.semantic_change);
+    assert!(matches!(m.state.phase, Phase::Running { .. }));
+    assert!(open_tools(&m).contains_key(&ToolId::new("a")));
+    let p = expect_snapshot(t.publication);
+    assert!(matches!(
+        p.attention,
+        AttentionState::Running { turn_started, .. } if turn_started == ts(5)
+    ));
+}
+
+/// `SessionObserved(ClosedNow)` drops open tools by construction, same as
+/// `TurnEnded` — containment doesn't distinguish which event closed the
+/// turn.
+#[test]
+fn closed_now_drops_tools() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(ev(ordinary_tool("a"), 1), now);
+    assert!(open_tools(&m).contains_key(&ToolId::new("a")));
+
+    let t = m.apply(
+        no_op_observation(
+            2,
+            ObservedTurn::ClosedNow {
+                status_since: ts(2),
+                outcome: Some(TurnOutcome::Succeeded),
+                attention: None,
+            },
+        ),
+        now,
+    );
+    assert!(
+        matches!(m.state.phase, Phase::Idle),
+        "ClosedNow must transition to Idle, dropping tool a"
+    );
+    let p = expect_snapshot(t.publication);
+    assert!(matches!(p.attention, AttentionState::Idle { .. }));
+}
+
+/// Advisor-review finding: a wait correlated to a tool survives past
+/// containment dropping that tool unless `on_turn_ended` clears it too.
+/// Without the fix, `attention()` checks `active_human_wait` before phase,
+/// so the session would show `NeedsYou` forever — no future event can ever
+/// resolve a wait whose `related_tool` no longer exists anywhere.
+#[test]
+fn containment_clears_correlated_wait_on_turn_end() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    let id = ToolId::new("q");
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let t0 = m.apply(
+        ev(
+            CanonicalEventKind::ToolStarted {
+                id: id.clone(),
+                behavior: ToolBehavior::RequiresHumanInput(NeedsKind::Question),
+                action: None,
+                file: None,
+            },
+            1,
+        ),
+        now,
+    );
+    let p0 = expect_snapshot(t0.publication);
+    assert!(
+        matches!(p0.attention, AttentionState::NeedsYou { .. }),
+        "sanity: the correlated wait is active before TurnEnded"
+    );
+
+    let t = m.apply(ev(turn_ended_ok(), 2), now);
+    assert_eq!(
+        m.state.active_human_wait, None,
+        "containment: TurnEnded must clear a wait correlated to a tool it just dropped"
+    );
+    assert!(matches!(m.state.phase, Phase::Idle));
+    let p = expect_snapshot(t.publication);
+    assert!(
+        matches!(p.attention, AttentionState::Idle { .. }),
+        "must not be stuck showing NeedsYou for a tool that no longer exists -- got {:?}",
+        p.attention
+    );
+}
+
+/// The `ClosedNow` variant of the same advisor-review finding: an observed
+/// terminal must clear a correlated wait too, not just `TurnEnded`.
+#[test]
+fn closed_now_clears_waits() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    let id = ToolId::new("q");
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::ToolStarted {
+                id: id.clone(),
+                behavior: ToolBehavior::RequiresHumanInput(NeedsKind::Question),
+                action: None,
+                file: None,
+            },
+            1,
+        ),
+        now,
+    );
+
+    let t = m.apply(
+        no_op_observation(
+            2,
+            ObservedTurn::ClosedNow {
+                status_since: ts(2),
+                outcome: Some(TurnOutcome::Succeeded),
+                attention: None,
+            },
+        ),
+        now,
+    );
+    assert_eq!(
+        m.state.active_human_wait, None,
+        "containment: ClosedNow must clear a wait correlated to a tool it just dropped"
+    );
+    assert!(matches!(m.state.phase, Phase::Idle));
+    let p = expect_snapshot(t.publication);
+    assert!(
+        matches!(p.attention, AttentionState::Idle { .. }),
+        "must not be stuck showing NeedsYou for a tool that no longer exists -- got {:?}",
+        p.attention
+    );
+}
+
+/// The `on_turn_started` (D5 replace) variant of the same advisor-review
+/// finding: a second `TurnStarted` while `Running` drops every tool from the
+/// prior turn -- a wait correlated to one of those tools must be cleared
+/// too, not just an uncorrelated one, or `attention()` would report
+/// `NeedsYou` for a tool that no longer exists anywhere, right on top of the
+/// brand new turn that just opened.
+#[test]
+fn containment_turn_started_clears_correlated_wait() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    let id = ToolId::new("q");
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let t0 = m.apply(
+        ev(
+            CanonicalEventKind::ToolStarted {
+                id: id.clone(),
+                behavior: ToolBehavior::RequiresHumanInput(NeedsKind::Question),
+                action: None,
+                file: None,
+            },
+            1,
+        ),
+        now,
+    );
+    let p0 = expect_snapshot(t0.publication);
+    assert!(
+        matches!(p0.attention, AttentionState::NeedsYou { .. }),
+        "sanity: the correlated wait is active before the second TurnStarted"
+    );
+
+    let t = m.apply(ev(CanonicalEventKind::TurnStarted, 2), now);
+    assert_eq!(
+        m.state.active_human_wait, None,
+        "containment: the second TurnStarted must clear a wait correlated to a tool it just dropped"
+    );
+    let p = expect_snapshot(t.publication);
+    assert!(
+        matches!(p.attention, AttentionState::Running { .. }),
+        "the new turn is open and must not be masked by NeedsYou for a dropped tool -- got {:?}",
+        p.attention
+    );
 }

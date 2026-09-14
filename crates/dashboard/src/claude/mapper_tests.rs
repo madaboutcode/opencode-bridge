@@ -358,11 +358,21 @@ fn matching_post_without_agent_id_routes_to_bound_child_and_cleans_binding() {
     let Publication::Snapshot(projection) = transition.publication else {
         panic!("expected child terminal snapshot");
     };
-    assert_eq!(
-        projection.attention,
-        crate::snapshot::AttentionState::Idle {
-            last_update: crate::snapshot::Timestamp::from_epoch_millis(20),
-        }
+    // Containment (`tasks/2026-09-14-invariant-rebuild/design.md`): a tool
+    // starting with no preceding TurnStarted implicitly opens Running (D4),
+    // and ToolFinished alone never closes it -- only an actual TurnEnded/
+    // SessionEnded does. This test never sends the child's own SubagentStart
+    // (-> TurnStarted) or SubagentStop (-> SessionEnded), so under the new
+    // contract the child session legitimately stays Running after its tool
+    // finishes -- matching production, where a real subagent's tool activity
+    // stays open until SubagentStop, never an intervening TurnEnded.
+    assert!(
+        matches!(
+            projection.attention,
+            crate::snapshot::AttentionState::Running { .. }
+        ),
+        "expected Running (no TurnEnded/SessionEnded ever arrived), got {:?}",
+        projection.attention
     );
     assert_eq!(mapper.binding_count(), 0, "terminal removes its binding");
 }
@@ -505,10 +515,23 @@ fn overlapping_human_tool_keeps_its_binding_but_preserves_the_first_wait() {
     let Publication::Snapshot(projection) = first_terminal.publication else {
         panic!("expected first question terminal snapshot");
     };
-    assert!(matches!(
-        projection.attention,
-        crate::snapshot::AttentionState::Idle { .. }
-    ));
+    // Containment (`tasks/2026-09-14-invariant-rebuild/design.md`): no
+    // UserPromptSubmit/Stop ever arrives in this test, so under the new
+    // contract the session stays Running (D4 implicitly opened it on the
+    // first tool start; ToolFinished alone never closes it) rather than the
+    // old accidental Idle. What this assertion actually needs to prove --
+    // that clearing question-1's wait didn't leave a stale NeedsYou behind
+    // -- still holds: NeedsYou would take precedence over Running in
+    // attention() if any wait had survived, so Running here proves the wait
+    // is gone.
+    assert!(
+        matches!(
+            projection.attention,
+            crate::snapshot::AttentionState::Running { .. }
+        ),
+        "expected Running (wait cleared, no TurnEnded ever arrived), got {:?}",
+        projection.attention
+    );
     assert_eq!(mapper.binding_count(), 0);
 }
 
@@ -539,10 +562,20 @@ fn successful_question_terminal_closes_wait_tool_and_binding() {
     let Publication::Snapshot(projection) = terminal.publication else {
         panic!("expected successful question terminal snapshot");
     };
-    assert!(matches!(
-        projection.attention,
-        crate::snapshot::AttentionState::Idle { .. }
-    ));
+    // Containment (`tasks/2026-09-14-invariant-rebuild/design.md`): no
+    // UserPromptSubmit/Stop ever arrives in this test, so the session stays
+    // Running (D4 implicitly opened it on the tool start; ToolFinished alone
+    // never closes it) rather than the old accidental Idle. This still
+    // proves the test's real claim -- the wait closed -- since NeedsYou
+    // would take precedence over Running in attention() if it hadn't.
+    assert!(
+        matches!(
+            projection.attention,
+            crate::snapshot::AttentionState::Running { .. }
+        ),
+        "expected Running (wait cleared, no TurnEnded ever arrived), got {:?}",
+        projection.attention
+    );
     assert_eq!(mapper.binding_count(), 0);
 }
 

@@ -33,10 +33,11 @@ use crate::shell::keys::Action;
 use crate::shell::nav::Direction;
 use crate::snapshot::{HarnessKind, ProjectId, SessionId, Timestamp};
 
-/// Mirrors `machine::MAX_LIFETIME_MILLIS` (45 min) — private to
-/// `machine.rs`/its own test submodule; this file only reaches
+/// Mirrors `machine::MAX_LIFETIME_MILLIS` (10 min, lowered from 45 under
+/// containment — `tasks/2026-09-14-invariant-rebuild/design.md`) — private
+/// to `machine.rs`/its own test submodule; this file only reaches
 /// `machine.rs`'s public surface, so it restates the literal value.
-const MAX_LIFETIME_MILLIS: i64 = 45 * 60 * 1000;
+const MAX_LIFETIME_MILLIS: i64 = 10 * 60 * 1000;
 
 /// A `PublicationSink` that records every enqueued output into a handle the
 /// test keeps a separate clone of — `PublicationShell`'s own `sink` field is

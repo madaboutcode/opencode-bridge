@@ -83,6 +83,18 @@ fn tool_finished(target: SessionKey, id: &str, at: i64) -> CanonicalEvent {
     )
 }
 
+fn turn_ended(target: SessionKey, at: i64) -> CanonicalEvent {
+    ev(
+        target,
+        CanonicalEventKind::TurnEnded {
+            outcome: None,
+            attention: None,
+            text: None,
+        },
+        at,
+    )
+}
+
 fn session_ended(target: SessionKey, at: i64) -> CanonicalEvent {
     ev(target, CanonicalEventKind::SessionEnded, at)
 }
@@ -480,9 +492,12 @@ fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
     }
 }
 
-/// A terminal that removes a session's final eligibility (its only open
-/// tool closes, with no turn open) cancels `next_due`: the old deadline
-/// never fires.
+/// A terminal that removes a session's final eligibility cancels
+/// `next_due`: the old deadline never fires. Containment
+/// (`tasks/2026-09-14-invariant-rebuild/design.md` D4): `ToolStarted` from
+/// `Idle` implicitly opens a turn, and `ToolFinished` alone never closes it
+/// — only an actual `TurnEnded` removes eligibility now, even for a turn a
+/// tool only ever opened implicitly.
 #[test]
 fn terminal_removing_final_eligibility_cancels_next_due() {
     let mut registry = SessionRegistry::new();
@@ -499,10 +514,21 @@ fn terminal_removing_final_eligibility_cancels_next_due() {
     shell
         .publish_event(&mut registry, tool_finished(key, "t1", 2), t0)
         .unwrap();
-    assert!(!registry.heartbeat_eligible(key));
+    assert!(
+        registry.heartbeat_eligible(key),
+        "containment: ToolFinished alone never closes the implicitly opened turn"
+    );
+
+    shell
+        .publish_event(&mut registry, turn_ended(key, 3), t0)
+        .unwrap();
+    assert!(
+        !registry.heartbeat_eligible(key),
+        "only an actual TurnEnded removes eligibility"
+    );
 
     let fired = shell
-        .heartbeat_tick(&registry, original_due, ts(3))
+        .heartbeat_tick(&registry, original_due, ts(4))
         .unwrap();
     assert!(
         fired.is_empty(),
@@ -541,11 +567,12 @@ fn session_end_forgets_the_session_and_never_heartbeats_again() {
 // (`tasks/2026-09-10-liveness-lease/contracts/T01b-heartbeat-liveness-
 // wiring.md`).
 
-/// Mirrors `machine::MAX_LIFETIME_MILLIS` (45 min) — that const is private
-/// to `machine.rs`/its own test submodule, so this file (a sibling under
-/// `session_state/`, reaching only `machine.rs`'s public surface) restates
-/// the literal value rather than importing it.
-const MAX_LIFETIME_MILLIS: i64 = 45 * 60 * 1000;
+/// Mirrors `machine::MAX_LIFETIME_MILLIS` (10 min, lowered from 45 under
+/// containment — `tasks/2026-09-14-invariant-rebuild/design.md`) — that
+/// const is private to `machine.rs`/its own test submodule, so this file (a
+/// sibling under `session_state/`, reaching only `machine.rs`'s public
+/// surface) restates the literal value rather than importing it.
+const MAX_LIFETIME_MILLIS: i64 = 10 * 60 * 1000;
 
 /// A session whose lease has genuinely expired (per the machine's own
 /// now-aware expiry logic) is no longer treated as heartbeat-eligible by
