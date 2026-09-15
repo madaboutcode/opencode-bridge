@@ -265,7 +265,17 @@ operation of agentgrid's own listener process; and anything about the
   the first or create a second UI item. A new ID-correlated wait does replace a
   prior uncorrelated wait because it is the more precise current blocker. A new
   user turn or an explicit turn end retires an uncorrelated wait, but neither
-  closes any tool. Unrelated tool progress does not clear it.
+  closes any tool. Unrelated tool progress does not clear it. A generic
+  notification not joined to a tool never downgrades or restarts a completed
+  turn's terminal verdict of equal or stronger kind: an `idle_prompt` arriving
+  after a turn that ended on a question leaves the question badge and its
+  clock unchanged. A detailed request (`PermissionRequest`, `Elicitation`,
+  `AskUserQuestion`) still replaces it.
+
+  Scenario: Given a turn ended with a question badge, when an `idle_prompt`
+  `Notification` arrives 60 seconds later, then the question badge and its
+  "waiting for" clock remain unchanged — the weaker nudge does not
+  downgrade or restart the stronger question verdict.
 
   Scenario: Given an uncorrelated permission notification remains active, when
   the user begins a new turn, then the old wait clears before the new turn is

@@ -476,7 +476,9 @@ fn failed_sink_enqueue_on_session_ended_does_not_roll_back_registry_removal() {
 
 /// A human wait alone (no open turn, no open tool) never creates heartbeat
 /// eligibility; a separate open tool on the same session still heartbeats
-/// the complete projection, including that wait.
+/// the complete projection, including that wait. The wait must be created
+/// during Running (after the tool starts), not before — an implicit
+/// Idle→Running transition clears prior-turn waits by construction.
 #[test]
 fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
     let mut registry = SessionRegistry::new();
@@ -486,6 +488,7 @@ fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
         .unwrap();
     let t0 = Instant::now();
 
+    // A wait while Idle: no heartbeat eligibility.
     shell
         .publish_event(&mut registry, uncorrelated_wait(key, 1), t0)
         .unwrap();
@@ -496,12 +499,20 @@ fn wait_alone_never_heartbeats_but_a_separate_open_tool_still_does() {
         .unwrap()
         .is_empty());
 
+    // Tool start implicitly opens a turn, clearing the prior-turn wait.
     shell
         .publish_event(&mut registry, tool_started(key, "t1", 3), t0)
         .unwrap();
     assert!(registry.heartbeat_eligible(key));
+
+    // Re-create the wait during Running — this is the scenario where a
+    // heartbeat should republish the projection including the wait.
+    shell
+        .publish_event(&mut registry, uncorrelated_wait(key, 4), t0)
+        .unwrap();
+
     let due = t0 + HEARTBEAT_INTERVAL;
-    let fired = shell.heartbeat_tick(&registry, due, ts(4)).unwrap();
+    let fired = shell.heartbeat_tick(&registry, due, ts(5)).unwrap();
     assert_eq!(fired, vec![key]);
     match &shell.sink.outputs.last().unwrap() {
         PublicationOutput::Snapshot { projection, .. } => {

@@ -621,9 +621,7 @@ pub(super) fn render(
     match bucket {
         Bucket::Stale => {
             if remaining > 0 {
-                let line = Line::from(vec![
-                    dim(format!("stale for {}", s.age)),
-                ]);
+                let line = Line::from(vec![dim(format!("stale for {}", s.age))]);
                 hanging.push(Hanging {
                     line,
                     kind: "stale-notice",

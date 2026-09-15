@@ -67,7 +67,7 @@ fn ordinary_tool(id: &str) -> CanonicalEventKind {
 fn open_tools(m: &SessionMachine) -> &HashMap<ToolId, OpenTool> {
     match &m.state.phase {
         Phase::Running { open_tools, .. } => open_tools,
-        Phase::Idle => panic!("expected Phase::Running, session is Idle"),
+        Phase::Idle { .. } => panic!("expected Phase::Running, session is Idle"),
     }
 }
 
@@ -78,7 +78,16 @@ fn last_activity_at(m: &SessionMachine) -> Timestamp {
         Phase::Running {
             last_activity_at, ..
         } => *last_activity_at,
-        Phase::Idle => panic!("expected Phase::Running, session is Idle"),
+        Phase::Idle { .. } => panic!("expected Phase::Running, session is Idle"),
+    }
+}
+
+/// Test-only accessor for `Phase::Idle`'s verdict — the turn's terminal
+/// attention, contained inside the phase by construction.
+fn verdict(m: &SessionMachine) -> Option<(NeedsKind, Timestamp)> {
+    match m.state.phase {
+        Phase::Idle { verdict } => verdict,
+        Phase::Running { .. } => None,
     }
 }
 
@@ -1228,7 +1237,7 @@ fn containment_turn_ended_drops_unterminated_tool_and_reads_idle_not_stale() {
     m.apply(ev(turn_ended_ok(), 2), now);
 
     assert!(
-        matches!(m.state.phase, Phase::Idle),
+        matches!(m.state.phase, Phase::Idle { .. }),
         "containment: TurnEnded drops the never-finished tool by construction"
     );
     assert_eq!(
@@ -1468,7 +1477,7 @@ fn claude_t6_fresh_machine_after_restart_has_no_leaked_state() {
     let m2 = fresh_machine();
     assert_eq!(m2.state.category(ts(0)), Category::Unknown);
     assert!(
-        matches!(m2.state.phase, Phase::Idle),
+        matches!(m2.state.phase, Phase::Idle { .. }),
         "no leaked open_tools across restart -- a fresh machine starts Idle, which structurally has none"
     );
     assert!(!m2.state.idle_via_event);
@@ -1860,7 +1869,7 @@ fn containment_turn_ended_drops_all_tools() {
 
     let t = m.apply(ev(turn_ended_ok(), 3), now);
     assert!(
-        matches!(m.state.phase, Phase::Idle),
+        matches!(m.state.phase, Phase::Idle { .. }),
         "TurnEnded must transition to Idle, dropping both tools"
     );
     let p = expect_snapshot(t.publication);
@@ -1895,7 +1904,7 @@ fn containment_turn_started_drops_prior_tools() {
 fn tool_started_in_idle_creates_running() {
     let mut m = fresh_machine();
     let now = Instant::now();
-    assert!(matches!(m.state.phase, Phase::Idle));
+    assert!(matches!(m.state.phase, Phase::Idle { .. }));
 
     let t = m.apply(ev(ordinary_tool("a"), 5), now);
     assert!(t.semantic_change);
@@ -1932,7 +1941,7 @@ fn closed_now_drops_tools() {
         now,
     );
     assert!(
-        matches!(m.state.phase, Phase::Idle),
+        matches!(m.state.phase, Phase::Idle { .. }),
         "ClosedNow must transition to Idle, dropping tool a"
     );
     let p = expect_snapshot(t.publication);
@@ -1974,7 +1983,7 @@ fn containment_clears_correlated_wait_on_turn_end() {
         m.state.active_human_wait, None,
         "containment: TurnEnded must clear a wait correlated to a tool it just dropped"
     );
-    assert!(matches!(m.state.phase, Phase::Idle));
+    assert!(matches!(m.state.phase, Phase::Idle { .. }));
     let p = expect_snapshot(t.publication);
     assert!(
         matches!(p.attention, AttentionState::Idle { .. }),
@@ -2020,7 +2029,7 @@ fn closed_now_clears_waits() {
         m.state.active_human_wait, None,
         "containment: ClosedNow must clear a wait correlated to a tool it just dropped"
     );
-    assert!(matches!(m.state.phase, Phase::Idle));
+    assert!(matches!(m.state.phase, Phase::Idle { .. }));
     let p = expect_snapshot(t.publication);
     assert!(
         matches!(p.attention, AttentionState::Idle { .. }),
@@ -2069,6 +2078,369 @@ fn containment_turn_started_clears_correlated_wait() {
     assert!(
         matches!(p.attention, AttentionState::Running { .. }),
         "the new turn is open and must not be masked by NeedsYou for a dropped tool -- got {:?}",
+        p.attention
+    );
+}
+
+// --- verdict containment: Phase::Running cannot carry a verdict ---
+
+#[test]
+fn turn_started_drops_verdict_by_construction() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: Some(NeedsKind::Question),
+                text: None,
+            },
+            1000,
+        ),
+        now,
+    );
+    assert!(verdict(&m).is_some());
+
+    m.apply(ev(CanonicalEventKind::TurnStarted, 2000), now);
+    assert_eq!(
+        verdict(&m),
+        None,
+        "Phase::Running cannot carry a verdict (containment)"
+    );
+}
+
+#[test]
+fn implicit_tool_started_open_drops_verdict_by_construction() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: Some(NeedsKind::Question),
+                text: None,
+            },
+            1000,
+        ),
+        now,
+    );
+    assert!(matches!(m.state.phase, Phase::Idle { .. }));
+    assert!(verdict(&m).is_some());
+
+    m.apply(ev(ordinary_tool("t1"), 2000), now);
+    assert_eq!(
+        verdict(&m),
+        None,
+        "implicit Idle→Running via ToolStarted: Phase::Running cannot carry a verdict"
+    );
+}
+
+#[test]
+fn observed_open_now_drops_verdict_by_construction() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: Some(NeedsKind::Question),
+                text: None,
+            },
+            1000,
+        ),
+        now,
+    );
+    assert!(verdict(&m).is_some());
+
+    m.apply(
+        observation(
+            2000,
+            CanonicalEventKind::SessionObserved {
+                source_updated_at: ts(2000),
+                descriptor: DescriptorObservation {
+                    wire_title: ObservedField::Keep,
+                },
+                turn: ObservedTurn::OpenNow {
+                    observed_open_at: ts(2000),
+                },
+                content: ContentObservation {
+                    last_user_prompt: ObservedField::Keep,
+                    final_assistant_text: ObservedField::Keep,
+                },
+            },
+        ),
+        now,
+    );
+    assert_eq!(
+        verdict(&m),
+        None,
+        "observed OpenNow: Phase::Running cannot carry a verdict"
+    );
+}
+
+// --- Implicit Idle→Running clears prior-turn wait ---
+
+#[test]
+fn implicit_tool_started_open_clears_prior_turn_wait() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    // Complete a turn, then set an uncorrelated wait while Idle.
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: None,
+                text: None,
+            },
+            1000,
+        ),
+        now,
+    );
+    m.apply(
+        ev(
+            CanonicalEventKind::HumanAttentionRequested {
+                kind: NeedsKind::Nudge,
+                related_tool: None,
+                text: None,
+                detail: AttentionDetail::Primary,
+            },
+            2000,
+        ),
+        now,
+    );
+    assert!(m.state.active_human_wait.is_some(), "sanity: wait is set");
+
+    // A tool arriving while Idle opens a new turn — the prior-turn wait
+    // is stale and must be cleared.
+    let t = m.apply(ev(ordinary_tool("t1"), 3000), now);
+    assert!(
+        m.state.active_human_wait.is_none(),
+        "implicit Idle→Running via ToolStarted must clear the prior-turn wait"
+    );
+    let p = expect_snapshot(t.publication);
+    assert!(
+        matches!(p.attention, AttentionState::Running { .. }),
+        "the implicit turn is running, not masked by the stale wait -- got {:?}",
+        p.attention
+    );
+}
+
+// --- Fallback wait vs turn verdict precedence ---
+
+#[test]
+fn fallback_nudge_does_not_override_terminal_question() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: Some(NeedsKind::Question),
+                text: None,
+            },
+            1000,
+        ),
+        now,
+    );
+    let p_before = expect_snapshot(
+        m.apply(
+            ev(
+                CanonicalEventKind::HumanAttentionRequested {
+                    kind: NeedsKind::Nudge,
+                    related_tool: None,
+                    text: None,
+                    detail: AttentionDetail::Fallback,
+                },
+                61000,
+            ),
+            now,
+        )
+        .publication,
+    );
+    assert!(
+        matches!(
+            p_before.attention,
+            AttentionState::NeedsYou {
+                kind: NeedsKind::Question,
+                turn_ended,
+            } if turn_ended == ts(1000)
+        ),
+        "Fallback Nudge must not downgrade a terminal Question or restart its clock -- got {:?}",
+        p_before.attention
+    );
+    assert!(
+        m.state.active_human_wait.is_none(),
+        "the Fallback Nudge must not have set a wait"
+    );
+}
+
+#[test]
+fn fallback_nudge_does_not_override_terminal_nudge() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: Some(NeedsKind::Nudge),
+                text: None,
+            },
+            1000,
+        ),
+        now,
+    );
+
+    let t = m.apply(
+        ev(
+            CanonicalEventKind::HumanAttentionRequested {
+                kind: NeedsKind::Nudge,
+                related_tool: None,
+                text: None,
+                detail: AttentionDetail::Fallback,
+            },
+            61000,
+        ),
+        now,
+    );
+    let p = expect_snapshot(t.publication);
+    assert!(
+        matches!(
+            p.attention,
+            AttentionState::NeedsYou {
+                kind: NeedsKind::Nudge,
+                turn_ended,
+            } if turn_ended == ts(1000)
+        ),
+        "equal-rank Fallback Nudge must not restart the terminal Nudge's clock -- got {:?}",
+        p.attention
+    );
+}
+
+#[test]
+fn fallback_question_upgrades_terminal_nudge() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: Some(NeedsKind::Nudge),
+                text: None,
+            },
+            1000,
+        ),
+        now,
+    );
+
+    let t = m.apply(
+        ev(
+            CanonicalEventKind::HumanAttentionRequested {
+                kind: NeedsKind::Question,
+                related_tool: None,
+                text: None,
+                detail: AttentionDetail::Fallback,
+            },
+            61000,
+        ),
+        now,
+    );
+    let p = expect_snapshot(t.publication);
+    assert!(
+        matches!(
+            p.attention,
+            AttentionState::NeedsYou {
+                kind: NeedsKind::Question,
+                ..
+            }
+        ),
+        "stronger Fallback Question must upgrade a terminal Nudge -- got {:?}",
+        p.attention
+    );
+    assert!(m.state.active_human_wait.is_some());
+}
+
+#[test]
+fn primary_uncorrelated_nudge_overrides_terminal_question() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: None,
+                attention: Some(NeedsKind::Question),
+                text: None,
+            },
+            1000,
+        ),
+        now,
+    );
+
+    let t = m.apply(
+        ev(
+            CanonicalEventKind::HumanAttentionRequested {
+                kind: NeedsKind::Nudge,
+                related_tool: None,
+                text: None,
+                detail: AttentionDetail::Primary,
+            },
+            61000,
+        ),
+        now,
+    );
+    let p = expect_snapshot(t.publication);
+    assert!(
+        matches!(
+            p.attention,
+            AttentionState::NeedsYou {
+                kind: NeedsKind::Nudge,
+                ..
+            }
+        ),
+        "a Primary uncorrelated wait is a live prompt and must override any terminal -- got {:?}",
+        p.attention
+    );
+}
+
+#[test]
+fn interrupted_turn_then_fallback_nudge_sets_needs_you() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    // Turn starts but never ends (interrupted, no Stop).
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    // TurnStarted dropped the verdict (containment), so there's nothing to guard.
+    assert_eq!(verdict(&m), None);
+
+    // Simulate the idle_prompt arriving while still Running.
+    let t = m.apply(
+        ev(
+            CanonicalEventKind::HumanAttentionRequested {
+                kind: NeedsKind::Nudge,
+                related_tool: None,
+                text: None,
+                detail: AttentionDetail::Fallback,
+            },
+            61000,
+        ),
+        now,
+    );
+    let p = expect_snapshot(t.publication);
+    assert!(
+        matches!(
+            p.attention,
+            AttentionState::NeedsYou {
+                kind: NeedsKind::Nudge,
+                ..
+            }
+        ),
+        "no terminal → Fallback Nudge must set NeedsYou for an interrupted turn -- got {:?}",
         p.attention
     );
 }

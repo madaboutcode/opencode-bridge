@@ -225,8 +225,11 @@ passed straight to snapshot construction.
 - A `Notification`-driven `NeedsYou` carries no `tool_use_id` to correlate a
   clear against, unlike `PermissionRequest`/`Elicitation` (see `state.rs`'s
   module doc, "`Notification` attention mapping"), so it clears only on the
-  next event that unconditionally sets attention — any `UserPromptSubmit`
-  or tool event — or on `Stop`. **Known limitation:** if the user rejects
+  next `UserPromptSubmit` (new turn) or `Stop` (turn end); an unrelated
+  tool event never clears it (`claude.md` R14: "Unrelated tool progress
+  does not clear it"), and a generic `Notification` never downgrades or
+  restarts a completed turn's terminal verdict of equal or stronger kind.
+  **Known limitation:** if the user rejects
   or aborts a permission prompt whose only observed event was `Notification`
   (no `PermissionRequest`/`PermissionDenied` ever arrived for it) and no
   further event of any kind ever arrives for that session afterward, that

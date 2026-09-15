@@ -34,10 +34,14 @@
 //!   comment calls this "last-update for idle" — the most recent moment this
 //!   session's projection last meaningfully changed is the natural reading.
 //! - **`TurnEnded`/`ClosedNow`'s `attention: Option<NeedsKind>` field fully
-//!   replaces `terminal_attention`, including to `None`.** Each terminal is
-//!   this turn's complete verdict, not an additive fact; a `TurnEnded` with
-//!   no attention (an ordinary successful stop) must not let a stale
-//!   `NeedsYou` badge from an earlier turn survive.
+//!   replaces the turn verdict (`Phase::Idle { verdict }`), including to
+//!   `None`.** Each terminal is this turn's complete verdict, not an additive
+//!   fact; a `TurnEnded` with no attention (an ordinary successful stop) must
+//!   not let a stale `NeedsYou` badge from an earlier turn survive. The
+//!   verdict lives inside `Phase::Idle` by construction — same containment
+//!   as `open_tools` inside `Phase::Running` — so a new turn can never
+//!   inherit the prior turn's verdict: constructing `Phase::Running` cannot
+//!   carry one.
 //! - **`ToolOutcome::Failed` does NOT clear a matching human wait — only
 //!   `Succeeded` does**, per §5.3's literal "a successful terminal also
 //!   clears the active human wait." This differs from the pre-existing
@@ -137,16 +141,18 @@
 //!     alone).
 //!   - T01c: `attention()` publishes `Running` only when `liveness_basis().
 //!     category(now) == Category::Running` — never merely because a turn or
-//!     tool is structurally open. This closes a real gap the old
-//!     unconditional check had: since `apply()` unconditionally renews
-//!     `last_activity_at` on *every* call, a long-expired orphan tool/turn
-//!     could otherwise keep publishing `Running` forever as long as *some*
-//!     unrelated event kept arriving, never itself expiring. The render-time
-//!     counterpart — `shell::reclassify`'s `MAX_LIFETIME`-driven demotion —
-//!     re-decides through the identical `LivenessBasis::category` at a later
+//!     tool is structurally open. At machine time this gate is a consistency
+//!     measure, not the expiry protection: `apply()` renews
+//!     `last_activity_at` to `event.observed_at` before projecting, so
+//!     `category(observed_at)` always reads `Running` while
+//!     `Phase::Running` — any event reaching `apply()`, related or not,
+//!     re-publishes `Running` with a renewed lease (CLAUDE-T9, by design).
+//!     Expiry is detected only by `shell::reclassify`'s render-time
+//!     demotion and `publication.rs`'s heartbeat corrective, both of which
+//!     re-decide through the identical `LivenessBasis::category` at a later
 //!     `now`, using the basis this module captured at publish time, and
-//!     never publishes anything itself (delivery-profile v3: "no expiry path
-//!     can publish `Idle`").
+//!     never publish anything themselves (delivery-profile v3: "no expiry
+//!     path can publish `Idle`").
 //!
 //! EXPECTS:
 //!   - Serialized canonical events (one `apply` call per event, in receipt
@@ -213,15 +219,15 @@
 //!     update it — so a turn already `idle_via_event`-true that a later
 //!     observation reopens (`Turn::NoTurn` → `FirstObservedOpen`, without
 //!     going through `on_turn_started`'s reset) carries that stale `true`
-//!     forward into the freshly published `Running`'s basis. This is now
-//!     display-reachable (T01c): once that `FirstObservedOpen` basis's own
-//!     lease later expires, `LivenessBasis::category` reads it as `Idle`,
-//!     not `Stale` — the CLAUDE-INV2 `Running`↔`Idle`-via-`idle_via_event`
-//!     branch (see `shell::reclassify_lease_tests`). Extending `Category`
-//!     coverage so `apply_observed_turn` resets `idle_via_event` like the
-//!     other four kinds do is left to whichever future milestone wires this
-//!     mechanism into a harness-specific degrade path — not a T01c defect,
-//!     since the current behavior is honest (never a false `Running`).
+//!     forward into the freshly published `Running`'s basis. Currently
+//!     unreachable in practice: `SessionObserved` is emitted only by the
+//!     opencode mapper, whose sessions are admitted with
+//!     `max_lifetime_millis: None`, so `LivenessBasis::category` never
+//!     reaches the `idle_via_event` branch for them; the Claude mapper
+//!     never emits `SessionObserved`, and both of Claude's open paths
+//!     reset the flag. It becomes display-reachable only if a timed
+//!     session ever receives `ObservedTurn::OpenNow`. Left as-is because
+//!     the current behavior is honest (never a false `Running`).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -303,10 +309,17 @@ struct OpenTool {
 /// design.md`, Candidate A: type-enforced containment). `open_tools` exists
 /// only inside `Running` — the compiler enforces that tools cannot outlive a
 /// turn: any transition to `Idle` drops them by construction, replacing the
-/// old design's best-effort `gc_expired_tools` hygiene.
+/// old design's best-effort `gc_expired_tools` hygiene. `verdict` exists only
+/// inside `Idle` — same containment: a prior turn's terminal verdict cannot
+/// survive into a new turn because constructing `Running` cannot carry one.
 #[derive(Debug)]
 enum Phase {
-    Idle,
+    Idle {
+        /// The completed turn's terminal attention verdict, if it ended with
+        /// a question/nudge/permission that needs a reply. `None` after an
+        /// ordinary successful stop or before any turn has completed.
+        verdict: Option<(NeedsKind, Timestamp)>,
+    },
     Running {
         turn_basis: TurnBasis,
         open_tools: HashMap<ToolId, OpenTool>,
@@ -332,13 +345,15 @@ struct HumanWait {
 /// One session's complete semantic state (design §5.1). `phase` replaces the
 /// old flat `turn`/`open_tools` fields (`tasks/2026-09-14-invariant-rebuild/
 /// design.md`) — the containment invariant lives in the `Phase` enum itself,
-/// not in this struct.
+/// not in this struct. The turn's terminal verdict also lives inside `Phase`
+/// (`Phase::Idle { verdict }`) — same containment: a prior turn's verdict
+/// cannot survive into a new turn because constructing `Phase::Running`
+/// cannot carry one.
 #[derive(Debug)]
 struct SessionState {
     descriptor: Descriptor,
     phase: Phase,
     active_human_wait: Option<HumanWait>,
-    terminal_attention: Option<(NeedsKind, Timestamp)>,
     current_action: Option<String>,
     recent_actions: VecDeque<String>,
     files_touched: Vec<String>,
@@ -401,7 +416,7 @@ impl SessionState {
                 Some(max) => now.epoch_millis() - last_activity_at.epoch_millis() <= max,
                 None => true,
             },
-            Phase::Idle => false,
+            Phase::Idle { .. } => false,
         }
     }
 
@@ -416,7 +431,7 @@ impl SessionState {
                     .any(|tool| now.epoch_millis() - tool.started_at.epoch_millis() <= max),
                 None => !open_tools.is_empty(),
             },
-            Phase::Idle => false,
+            Phase::Idle { .. } => false,
         }
     }
 
@@ -438,7 +453,7 @@ impl SessionState {
                 self.idle_via_event,
                 self.max_lifetime_millis,
             ),
-            Phase::Idle => LivenessBasis::new(
+            Phase::Idle { .. } => LivenessBasis::new(
                 false,
                 self.last_semantic_change_at,
                 None,
@@ -472,7 +487,7 @@ impl SessionState {
                 Phase::Running {
                     last_activity_at, ..
                 } => last_activity_at,
-                Phase::Idle => self.last_semantic_change_at,
+                Phase::Idle { .. } => self.last_semantic_change_at,
             }
         } else {
             self.last_semantic_change_at
@@ -636,9 +651,8 @@ impl SessionMachine {
             key,
             state: SessionState {
                 descriptor,
-                phase: Phase::Idle,
+                phase: Phase::Idle { verdict: None },
                 active_human_wait: None,
-                terminal_attention: None,
                 current_action: None,
                 recent_actions: VecDeque::new(),
                 files_touched: Vec::new(),
@@ -857,7 +871,9 @@ impl SessionMachine {
 
     /// Design §4.1/§5.3: `OpenNow` preserves an existing exact basis (never
     /// restarts it, whichever basis kind it is) or creates a first-observed-
-    /// open basis when no turn is open; `ClosedNow` closes only the turn and
+    /// open basis when no turn is open (the prior turn's verdict is dropped
+    /// by construction — it lives inside `Phase::Idle`); `ClosedNow` closes
+    /// only the turn and
     /// records its terminal attention, replacing any prior terminal verdict
     /// wholesale (see the module doc's judgment-call note on why `None`
     /// replaces, not merely "doesn't set"). Repeating an identical
@@ -875,7 +891,7 @@ impl SessionMachine {
             ObservedTurn::NoTurnFact => false,
             ObservedTurn::OpenNow { observed_open_at } => match self.state.phase {
                 Phase::Running { .. } => false,
-                Phase::Idle => {
+                Phase::Idle { .. } => {
                     self.state.phase = Phase::Running {
                         turn_basis: TurnBasis::FirstObservedOpen(observed_open_at),
                         open_tools: HashMap::new(),
@@ -889,16 +905,16 @@ impl SessionMachine {
                 outcome: _,
                 attention,
             } => {
-                let new_terminal = attention.map(|kind| (kind, status_since));
+                let new_verdict = attention.map(|kind| (kind, status_since));
                 let wait_cleared = self.state.active_human_wait.take().is_some();
-                if matches!(self.state.phase, Phase::Idle)
-                    && self.state.terminal_attention == new_terminal
+                if matches!(self.state.phase, Phase::Idle { verdict } if verdict == new_verdict)
                     && !wait_cleared
                 {
                     false
                 } else {
-                    self.state.phase = Phase::Idle;
-                    self.state.terminal_attention = new_terminal;
+                    self.state.phase = Phase::Idle {
+                        verdict: new_verdict,
+                    };
                     true
                 }
             }
@@ -942,8 +958,11 @@ impl SessionMachine {
     /// [`MAX_OPEN_TOOLS_PER_SESSION`] is rejected without evicting anything.
     /// Containment (`tasks/2026-09-14-invariant-rebuild/design.md` D4): a
     /// tool starting while `Idle` implicitly opens a `Running` phase — a
-    /// tool's arrival is itself evidence of an in-progress turn, even absent
-    /// its own `TurnStarted`.
+    /// prior turn's verdict cannot survive (it lives inside `Phase::Idle`,
+    /// dropped by construction), and `active_human_wait` is cleared
+    /// unconditionally (same reasoning as `on_turn_started`: any wait from
+    /// the prior turn is stale). A tool's arrival is itself evidence of an
+    /// in-progress turn, even absent its own `TurnStarted`.
     fn on_tool_started(
         &mut self,
         id: ToolId,
@@ -952,12 +971,15 @@ impl SessionMachine {
         file: Option<String>,
         at: Timestamp,
     ) -> ReduceOutcome {
-        if let Phase::Idle = self.state.phase {
+        if let Phase::Idle { .. } = self.state.phase {
             self.state.phase = Phase::Running {
                 turn_basis: TurnBasis::EventStarted(at),
                 open_tools: HashMap::new(),
                 last_activity_at: at,
             };
+            // Any wait from the prior turn is stale (while Idle there are
+            // no tools, so any wait present is necessarily uncorrelated).
+            self.state.active_human_wait = None;
         }
         let Phase::Running { open_tools, .. } = &mut self.state.phase else {
             unreachable!("just ensured Phase::Running above");
@@ -1042,7 +1064,7 @@ impl SessionMachine {
     fn on_tool_finished(&mut self, id: ToolId, outcome: ToolOutcome) -> ReduceOutcome {
         let removed = match &mut self.state.phase {
             Phase::Running { open_tools, .. } => open_tools.remove(&id).is_some(),
-            Phase::Idle => false,
+            Phase::Idle { .. } => false,
         };
         if !removed {
             return ReduceOutcome::unchanged();
@@ -1090,10 +1112,10 @@ impl SessionMachine {
         }
     }
 
-    /// Design §5.3: closes the open turn, retires an uncorrelated wait, and
-    /// records the mapper-supplied terminal attention/text — wholesale
-    /// replacing the prior terminal verdict (see the module doc's
-    /// judgment-call note). Never touches a correlated wait or
+    /// Design §5.3: closes the open turn, clears the active wait, and
+    /// records the mapper-supplied terminal verdict (`Phase::Idle { verdict }`)
+    /// and text — wholesale replacing the prior verdict (see the module doc's
+    /// judgment-call note). Never touches
     /// `current_action`. A repeated identical `TurnEnded` (turn already
     /// closed, same attention/text) is a semantic no-op. Containment
     /// (`tasks/2026-09-14-invariant-rebuild/design.md`): transitioning to
@@ -1107,7 +1129,14 @@ impl SessionMachine {
         at: Timestamp,
     ) -> ReduceOutcome {
         let was_open = matches!(self.state.phase, Phase::Running { .. });
-        self.state.phase = Phase::Idle;
+        let new_verdict = attention.map(|kind| (kind, at));
+        let verdict_changed = match self.state.phase {
+            Phase::Idle { verdict } => verdict != new_verdict,
+            Phase::Running { .. } => true,
+        };
+        self.state.phase = Phase::Idle {
+            verdict: new_verdict,
+        };
         // Containment: if a tool can't outlive its turn, a wait correlated
         // to that tool can't either -- clear unconditionally, not just an
         // uncorrelated one. Advisor-review finding: a correlated wait left
@@ -1120,10 +1149,6 @@ impl SessionMachine {
         // the spike's Stop handler (turn_open = False; _close_if_nothing_blocks).
         self.state.idle_via_event = true;
 
-        let new_terminal = attention.map(|kind| (kind, at));
-        let terminal_changed = self.state.terminal_attention != new_terminal;
-        self.state.terminal_attention = new_terminal;
-
         let text_changed = match text {
             Some(text) => {
                 let changed = self.state.final_assistant_text.as_deref() != Some(text.as_str());
@@ -1133,7 +1158,7 @@ impl SessionMachine {
             None => false,
         };
 
-        if was_open || wait_cleared || terminal_changed || text_changed {
+        if was_open || wait_cleared || verdict_changed || text_changed {
             ReduceOutcome::changed()
         } else {
             ReduceOutcome::unchanged()
@@ -1169,6 +1194,25 @@ impl SessionMachine {
         at: Timestamp,
     ) -> WaitOutcome {
         let Some(mut existing) = self.state.active_human_wait.take() else {
+            // A generic notification (uncorrelated, Fallback) must not
+            // downgrade or restart a completed turn's terminal verdict of
+            // equal or stronger kind — e.g. an `idle_prompt` Nudge arriving
+            // after a turn that ended on a Question must leave the Question
+            // badge and its clock unchanged. A detailed, live request
+            // (Primary) still replaces any terminal.
+            if related_tool.is_none() && detail == AttentionDetail::Fallback {
+                if let Phase::Idle {
+                    verdict: Some((verdict_kind, _)),
+                } = self.state.phase
+                {
+                    if needs_kind_rank(kind) <= needs_kind_rank(verdict_kind) {
+                        return WaitOutcome {
+                            changed: false,
+                            diagnostic: None,
+                        };
+                    }
+                }
+            }
             self.state.active_human_wait = Some(HumanWait {
                 kind,
                 related_tool,
@@ -1241,17 +1285,18 @@ impl SessionMachine {
     /// branch (see the module doc's judgment-call note). T01c: decides the
     /// `Running` branch through the same [`LivenessBasis::category`]
     /// judgment `category()` uses, rather than the old unconditional
-    /// "turn or tool structurally open" check — closing the gap where a
-    /// long-expired orphan tool/turn (residue past `MAX_LIFETIME_MILLIS`, or
-    /// `idle_via_event` already true) could otherwise still publish
-    /// `Running` forever as long as *some* unrelated event kept arriving
-    /// (every `apply()` call unconditionally renews `last_activity_at`, so
-    /// the old check alone never expired). `now` is the triggering event's
-    /// own `observed_at` (CLAUDE-T3), passed down from [`Self::apply`].
-    /// Containment (`tasks/2026-09-14-invariant-rebuild/design.md`): the old
-    /// "tool open but no turn open" fallback for `turn_started` is gone —
-    /// tools only exist inside `Phase::Running`, which always carries its
-    /// own `turn_basis`.
+    /// "turn or tool structurally open" check. At machine time
+    /// `category(now)` is always `Running` while `Phase::Running`
+    /// (`apply()` just renewed `last_activity_at` to this same `now`), so
+    /// this branch reduces to "in `Phase::Running`"; the shared judgment is
+    /// kept here so machine-time and render-time decide through one
+    /// function, not so this call can ever expire a lease. `now` is the
+    /// triggering event's own `observed_at` (CLAUDE-T3), passed down from
+    /// [`Self::apply`]. Containment
+    /// (`tasks/2026-09-14-invariant-rebuild/design.md`): the old "tool open
+    /// but no turn open" fallback for `turn_started` is gone — tools only
+    /// exist inside `Phase::Running`, which always carries its own
+    /// `turn_basis`.
     fn attention(&self, now: Timestamp) -> AttentionState {
         if let Some(wait) = &self.state.active_human_wait {
             return AttentionState::NeedsYou {
@@ -1268,7 +1313,10 @@ impl SessionMachine {
                 };
             }
         }
-        if let Some((kind, turn_ended)) = self.state.terminal_attention {
+        if let Phase::Idle {
+            verdict: Some((kind, turn_ended)),
+        } = self.state.phase
+        {
             return AttentionState::NeedsYou { kind, turn_ended };
         }
         AttentionState::Idle {
@@ -1313,6 +1361,17 @@ fn apply_observed_field<T: PartialEq>(slot: &mut Option<T>, op: ObservedField<T>
                 true
             }
         }
+    }
+}
+
+/// Display precedence rank for [`NeedsKind`]: a higher value is a stronger
+/// signal. Used only by `apply_wait`'s guard to decide whether an uncorrelated
+/// Fallback wait should override a terminal verdict.
+fn needs_kind_rank(kind: NeedsKind) -> u8 {
+    match kind {
+        NeedsKind::Nudge => 0,
+        NeedsKind::Question => 1,
+        NeedsKind::Permission => 2,
     }
 }
 
