@@ -285,7 +285,10 @@ pub fn build_projects(
                             return None;
                         }
                         Some(SubagentView {
-                            nick: nickname_or_fallback(naming, &k.session_id),
+                            nick: k
+                                .wire_title
+                                .clone()
+                                .unwrap_or_else(|| nickname_or_fallback(naming, &k.session_id)),
                             action: k.current_action.clone().unwrap_or_default(),
                             state,
                         })

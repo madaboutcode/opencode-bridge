@@ -182,7 +182,7 @@ fn every_allowlisted_event_round_trips_with_its_r14_fields() {
             ClaudeEvent::SubagentStart {
                 agent_id: "a1".to_string(),
                 agent_type: Some("general-purpose".to_string()),
-                agent_prompt: "investigate".to_string(),
+                agent_prompt: Some("investigate".to_string()),
             },
         ),
         (
@@ -415,7 +415,7 @@ fn every_optional_combination_round_trips_and_omits_none() {
             ClaudeEvent::SubagentStart {
                 agent_id: "agent-a".to_owned(),
                 agent_type: present.then_some("worker".to_owned()),
-                agent_prompt: "investigate".to_owned(),
+                agent_prompt: Some("investigate".to_owned()),
             },
             vec![("agent_type", present)],
         ));

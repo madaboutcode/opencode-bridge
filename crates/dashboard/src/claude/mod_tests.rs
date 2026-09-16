@@ -145,15 +145,15 @@ fn stop_envelope(
 fn subagent_start_envelope(
     session: &str,
     agent_id: &str,
-    prompt: &str,
+    agent_type: Option<&str>,
     received_at: u64,
 ) -> ClaudeIpcEnvelope {
     envelope(
         session,
         ClaudeEvent::SubagentStart {
             agent_id: agent_id.to_string(),
-            agent_type: None,
-            agent_prompt: prompt.to_string(),
+            agent_type: agent_type.map(str::to_owned),
+            agent_prompt: None,
         },
         received_at,
     )
@@ -333,7 +333,7 @@ async fn subagent_route_binds_child_identity_and_shares_project() {
     tx.send(subagent_start_envelope(
         "sess-1",
         "agent-a",
-        "investigate",
+        Some("worker"),
         R2,
     ))
     .unwrap();
@@ -348,6 +348,11 @@ async fn subagent_route_binds_child_identity_and_shares_project() {
     assert_eq!(child.session_id, SessionId::new(KIND, "sess-1:agent-a"));
     assert_eq!(child.parent_id, Some(SessionId::new(KIND, "sess-1")));
     assert_eq!(child.project_id, top.project_id);
+    assert_eq!(
+        child.wire_title.as_deref(),
+        Some("worker"),
+        "agent_type from SubagentStart becomes wire_title"
+    );
 
     let gone = event_rx.recv().await.unwrap();
     assert_eq!(

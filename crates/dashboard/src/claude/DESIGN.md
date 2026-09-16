@@ -240,10 +240,14 @@ passed straight to snapshot construction.
   retention falls inside the adapter-side staleness/expiry domain
   `claude.md` R17 already defers, not a bug in this mapping; it is not
   fixed here.
-- `wire_title`/`files_touched` have no evidence-backed source field on any
-  of the fifteen events and stay `None`/empty; inventing a mapping for
-  either would violate the same evidence discipline that unblocked this
-  widening.
+- `wire_title` is sourced from `SubagentStart`'s `agent_type` for subagent
+  sessions — set at admission time in `ensure_route` when SubagentStart is
+  the first event for the child route. When a tool event carrying `agent_id`
+  arrives before `SubagentStart` (R17's no-ordering guarantee), the route is
+  admitted defensively with `Descriptor::default()` and the later
+  `SubagentStart`'s `agent_type` is not applied (existing R17 degradation
+  pattern, same as `project_id` sharing). `files_touched` has no
+  evidence-backed source and stays empty.
 - `PermissionDenied`/`ElicitationResult` have no defined effect beyond the
   generic `pending_tool_use_id` clear — no attention/content mapping of
   their own is invented for them, matching the same "don't map what isn't
@@ -295,7 +299,9 @@ passed straight to snapshot construction.
 - A tool event carrying `agent_id` creates and updates a distinct subagent
   session, sharing the parent's project identity; `SubagentStop` tombstones
   it independently of the parent; a subagent tool event that arrives before
-  `SubagentStart` creates the subagent defensively (`state.rs` unit tests).
+  `SubagentStart` creates the subagent defensively with `Descriptor::default()`
+  — wire_title from a later `SubagentStart` is not applied in this case
+  (`state.rs` unit tests).
 - A `StopFailure`/`SessionEnd` on the top-level session behaves exactly as
   before this widening (`state.rs` unit tests + integration).
 - Malformed, unknown-version, and unknown-event wire input emits no event

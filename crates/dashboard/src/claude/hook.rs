@@ -354,7 +354,8 @@ pub enum ClaudeEvent {
         agent_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_type: Option<String>,
-        agent_prompt: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent_prompt: Option<String>,
     },
     SubagentStop {
         agent_id: String,
@@ -878,7 +879,7 @@ fn parse_stop_failure(raw: &Value) -> Result<ClaudeEvent, DropReason> {
 fn parse_subagent_start(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     let agent_id = read_required_label(raw, "agent_id")?;
     let agent_type = read_optional_label(raw, "agent_type")?;
-    let agent_prompt = read_required_text(raw, "agent_prompt")?;
+    let agent_prompt = read_optional_text(raw, "agent_prompt")?;
     Ok(ClaudeEvent::SubagentStart {
         agent_id,
         agent_type,

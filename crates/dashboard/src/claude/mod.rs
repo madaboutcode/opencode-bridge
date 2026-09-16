@@ -275,17 +275,21 @@ fn ensure_route(
     let created_at =
         Timestamp::from_epoch_millis(envelope.record.received_at.epoch_millis() as i64);
     let key = registry.allocate_key();
+    // When the first event for a subagent is SubagentStart, carry the
+    // harness-provided agent_type as the session's wire_title so the
+    // dashboard renders it instead of a generated nickname.
+    let descriptor = match &envelope.record.event {
+        ClaudeEvent::SubagentStart { agent_type, .. } => Descriptor {
+            wire_title: agent_type.clone(),
+        },
+        _ => Descriptor::default(),
+    };
     // Claude's hooks are push-only: a lost hook is otherwise unobservable,
     // so this route keeps the per-session liveness lease that expires an
     // unconfirmed Running badge to Stale (`session_state::registry::
     // SessionRegistry::admit_with_key`'s own doc comment).
     if registry
-        .admit_with_key(
-            key,
-            Descriptor::default(),
-            created_at,
-            Some(MAX_LIFETIME_MILLIS),
-        )
+        .admit_with_key(key, descriptor, created_at, Some(MAX_LIFETIME_MILLIS))
         .is_err()
     {
         return false;

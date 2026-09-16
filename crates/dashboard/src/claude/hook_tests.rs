@@ -785,14 +785,14 @@ fn subagent_start_round_trips_identity_and_prompt() {
         ClaudeEvent::SubagentStart {
             agent_id: "agent-42".to_string(),
             agent_type: Some("general-purpose".to_string()),
-            agent_prompt: "investigate the flaky test".to_string(),
+            agent_prompt: Some("investigate the flaky test".to_string()),
         }
     );
     assert_eq!(record.event.agent_id(), Some("agent-42"));
 }
 
 #[test]
-fn subagent_start_requires_agent_id_and_prompt() {
+fn subagent_start_requires_agent_id() {
     assert_eq!(
         drop_reason(&payload(
             "SubagentStart",
@@ -800,9 +800,21 @@ fn subagent_start_requires_agent_id_and_prompt() {
         )),
         DropReason::MalformedInput
     );
+}
+
+#[test]
+fn subagent_start_accepts_without_agent_prompt() {
+    let record = accepted(parse_hook_input(
+        &payload("SubagentStart", &[("agent_id", Value::from("a"))]),
+        RECEIVED,
+    ));
     assert_eq!(
-        drop_reason(&payload("SubagentStart", &[("agent_id", Value::from("a"))])),
-        DropReason::MalformedInput
+        record.event,
+        ClaudeEvent::SubagentStart {
+            agent_id: "a".to_string(),
+            agent_type: None,
+            agent_prompt: None,
+        }
     );
 }
 
@@ -1380,10 +1392,7 @@ fn transcript_paths_never_survive_any_event_kind() {
             "UserPromptSubmit" => &[("prompt", Value::from("hi"))],
             "Notification" => &[("message", Value::from("hi"))],
             "Stop" => &[("last_assistant_message", Value::from("done"))],
-            "SubagentStart" => &[
-                ("agent_id", Value::from("a")),
-                ("agent_prompt", Value::from("go")),
-            ],
+            "SubagentStart" => &[("agent_id", Value::from("a"))],
             "SubagentStop" => &[
                 ("agent_id", Value::from("a")),
                 ("last_assistant_message", Value::from("done")),
