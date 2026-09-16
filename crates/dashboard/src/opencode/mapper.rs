@@ -124,7 +124,7 @@ use crate::session_state::events::{
     TurnOutcome,
 };
 use crate::session_state::publication::{PublicationOutput, PublicationSink, SinkClosed};
-use crate::snapshot::{NeedsKind, ProjectId, SessionId, Timestamp};
+use crate::snapshot::{NeedsKind, ProjectId, SessionId, Timestamp, Usage};
 use crate::text::{basename, collapse_newlines as collapse_text};
 
 use permission::PermissionLane;
@@ -1699,12 +1699,24 @@ impl OpenCodeIngressMapper {
         }
 
         let kind = observation_kind(&info, &messages, observed_at);
-        MapperOutput::event(CanonicalEvent {
-            target: session.key,
-            observed_at,
-            cause: EventCause::ExternalObservation,
-            kind,
-        })
+        let metadata = metadata_kind(&info);
+        MapperOutput {
+            events: vec![
+                CanonicalEvent {
+                    target: session.key,
+                    observed_at,
+                    cause: EventCause::ExternalObservation,
+                    kind,
+                },
+                CanonicalEvent {
+                    target: session.key,
+                    observed_at,
+                    cause: EventCause::ExternalObservation,
+                    kind: metadata,
+                },
+            ],
+            ..MapperOutput::default()
+        }
     }
 
     fn map_sweep(
@@ -1798,11 +1810,18 @@ impl OpenCodeIngressMapper {
             }
             session.response_watermark = session.response_watermark.max(token.operation_seq);
             let kind = observation_kind(&info, &message_fetch, observed_at);
+            let metadata = metadata_kind(&info);
             output.events.push(CanonicalEvent {
                 target: session.key,
                 observed_at,
                 cause: EventCause::ExternalObservation,
                 kind,
+            });
+            output.events.push(CanonicalEvent {
+                target: session.key,
+                observed_at,
+                cause: EventCause::ExternalObservation,
+                kind: metadata,
             });
         }
 
@@ -2051,6 +2070,35 @@ fn observation_kind(
             last_user_prompt,
             final_assistant_text,
         },
+    }
+}
+
+/// `tasks/2026-09-16-session-metadata/design.md` P3: model/usage, typed from
+/// `SessionInfo` fields the adapter already fetches on every REST detail
+/// refresh and sweep — no new fetching, no new polling. Title is
+/// deliberately `Keep` here — it is already carried by the sibling
+/// `SessionObserved` event's `descriptor.wire_title` (`observation_kind`,
+/// above) built from the same `info`; asserting it a second time through
+/// this event would duplicate, not add, a fact. `usage` is always `Set`:
+/// `tokens` is a required, always-present field on every session response
+/// (verified live against opencode2 v0.0.0-beta-19234, `GET /api/session`),
+/// never something this adapter fails to fetch. `model` is `Keep`, not
+/// `Clear`, when absent — an adapter must not encode "unknown" as proven
+/// absence (design.md's `ObservedField` contract).
+fn metadata_kind(info: &SessionInfo) -> CanonicalEventKind {
+    CanonicalEventKind::SessionMetadataUpdated {
+        title: ObservedField::Keep,
+        model: match info.model.as_ref() {
+            Some(model) => ObservedField::Set(bound_text(&model.id)),
+            None => ObservedField::Keep,
+        },
+        usage: ObservedField::Set(Usage {
+            input_tokens: info.tokens.input,
+            output_tokens: info.tokens.output,
+            cache_read_tokens: info.tokens.cache.read,
+            cache_creation_tokens: info.tokens.cache.write,
+            reasoning_tokens: info.tokens.reasoning,
+        }),
     }
 }
 

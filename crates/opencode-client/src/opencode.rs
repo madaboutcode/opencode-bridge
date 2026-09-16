@@ -33,6 +33,44 @@ pub struct SessionLocation {
     pub directory: String,
 }
 
+/// `tokens.cache` on a session response — prompt-cache read/write counts.
+/// `#[serde(default)]` per sub-field: verified live (`GET /api/session`,
+/// opencode2 v0.0.0-beta-19234) as always `{"read","write"}` on every
+/// session observed, but this shape is not documented anywhere upstream,
+/// only observed, so a provider that omits one half degrades to `0` rather
+/// than failing the whole deserialize.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct TokensCache {
+    #[serde(default)]
+    pub read: u64,
+    #[serde(default)]
+    pub write: u64,
+}
+
+/// `tokens` on a session response (`tasks/2026-09-16-session-metadata/
+/// design.md` P3 — previously an untyped `Value`). Verified live against a
+/// real opencode2 server: every session in `GET /api/session` carries
+/// `{"input","output","reasoning","cache":{"read","write"}}`, reasoning-heavy
+/// sessions included (one observed session: `reasoning: 165216`, larger than
+/// `input`+`output` combined) — `reasoning` is a real, sometimes-dominant
+/// count, which is why the dashboard's shared `Usage` type
+/// (`dashboard::snapshot::Usage`) carries its own `reasoning_tokens` field
+/// rather than folding it into `output`. `#[serde(default)]` per field: this
+/// shape is not documented anywhere upstream, only observed, so a provider
+/// that omits a field degrades to `0` rather than failing the whole
+/// deserialize.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Tokens {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub reasoning: u64,
+    #[serde(default)]
+    pub cache: TokensCache,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionInfo {
     pub id: String,
@@ -40,9 +78,17 @@ pub struct SessionInfo {
     pub outcome: Option<String>,
     pub time: SessionTime,
     pub cost: f64,
-    pub tokens: Value,
+    #[serde(default)]
+    pub tokens: Tokens,
     #[serde(default)]
     pub title: Option<String>,
+    /// The model currently (or most recently) running this session.
+    /// Verified live alongside `tokens` above: every session in `GET
+    /// /api/session` carries `{"id","providerID","variant"}` — `variant` is
+    /// not modeled on `ModelRef` (unused elsewhere), which is harmless since
+    /// this struct has no `deny_unknown_fields`.
+    #[serde(default)]
+    pub model: Option<ModelRef>,
     // --- Additive fields below, added for the dashboard adapter (T09).
     // opencode sends all four on every session response; the bridge simply
     // never had a reason to read them before. `#[serde(default)]` on each
@@ -763,5 +809,77 @@ impl Client {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shape captured live: `opencode2 api get /api/session` against my own
+    /// running opencode2 background service (`opencode2 v0.0.0-beta-19234`),
+    /// `GET /api/session`. Real response excerpt (one session object,
+    /// unedited field shape):
+    ///
+    /// ```json
+    /// {"id":"ses_f54abdb23ffe6OxLXfIgaVKAIE", ...,
+    ///  "model":{"id":"gpt-5.6-luna","providerID":"openai","variant":"xhigh"},
+    ///  "cost":0,
+    ///  "tokens":{"input":126257,"output":1134,"reasoning":11638,
+    ///            "cache":{"read":252928,"write":0}}, ...}
+    /// ```
+    ///
+    /// `reasoning` is deliberately non-zero and independent of
+    /// `input`/`output`/`cache` in this fixture, mirroring the real capture,
+    /// since a smaller/degenerate placeholder would not catch a mistaken
+    /// field mapping (e.g. `reasoning` accidentally read as `output`).
+    fn live_session_json() -> &'static str {
+        r#"{
+            "id": "ses_example",
+            "projectID": "deadbeef",
+            "agent": "build",
+            "model": {"id": "gpt-5.6-sol", "providerID": "openai", "variant": "medium"},
+            "cost": 0,
+            "tokens": {"input": 843, "output": 35, "reasoning": 165216, "cache": {"read": 11648, "write": 3}},
+            "time": {"created": 1789578647144, "updated": 1789578661393},
+            "title": "Example session",
+            "location": {"directory": "/tmp/example"}
+        }"#
+    }
+
+    #[test]
+    fn session_info_types_model_and_tokens_from_a_live_capture() {
+        let info: SessionInfo =
+            serde_json::from_str(live_session_json()).expect("real captured shape must parse");
+
+        let model = info.model.expect("model must be present");
+        assert_eq!(model.id, "gpt-5.6-sol");
+        assert_eq!(model.provider_id, "openai");
+
+        assert_eq!(info.tokens.input, 843);
+        assert_eq!(info.tokens.output, 35);
+        assert_eq!(info.tokens.reasoning, 165216);
+        assert_eq!(info.tokens.cache.read, 11648);
+        assert_eq!(info.tokens.cache.write, 3);
+    }
+
+    /// A session response missing `model`/`tokens` entirely (older server, or
+    /// a session type this adapter has not seen) must not fail to
+    /// deserialize — both fields degrade to their zero/`None` default rather
+    /// than dropping the whole session.
+    #[test]
+    fn session_info_defaults_model_and_tokens_when_absent() {
+        let json = r#"{
+            "id": "ses_bare",
+            "cost": 0,
+            "time": {"created": 0, "updated": 0}
+        }"#;
+        let info: SessionInfo = serde_json::from_str(json).expect("minimal shape must parse");
+        assert!(info.model.is_none());
+        assert_eq!(info.tokens.input, 0);
+        assert_eq!(info.tokens.output, 0);
+        assert_eq!(info.tokens.reasoning, 0);
+        assert_eq!(info.tokens.cache.read, 0);
+        assert_eq!(info.tokens.cache.write, 0);
     }
 }

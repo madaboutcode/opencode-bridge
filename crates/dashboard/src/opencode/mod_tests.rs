@@ -11,6 +11,7 @@ use crate::health::{derive_opencode, health_channel, OpencodeState, SWEEP_FRESH}
 use crate::project_identity::{DirResolver, GitDirResolver};
 use crate::shell::{reclassify::reclassify, window::Window};
 use crate::snapshot::{AttentionState, SessionId};
+use opencode_client::opencode::Tokens;
 use opencode_client::{SessionLocation, SessionTime};
 use std::path::Path;
 use std::sync::{
@@ -49,8 +50,9 @@ fn info(
             idle,
         },
         cost: 0.0,
-        tokens: serde_json::json!({}),
+        tokens: Tokens::default(),
         title: Some("title".to_string()),
+        model: None,
         location: Some(SessionLocation { directory: dir() }),
         project_id: None,
         subpath: None,
@@ -70,6 +72,7 @@ fn wire_info(session: &SessionInfo) -> serde_json::Value {
         "cost": session.cost,
         "tokens": session.tokens,
         "title": session.title,
+        "model": session.model,
         "location": session.location.as_ref().map(|location| {
             serde_json::json!({"directory": location.directory})
         }),

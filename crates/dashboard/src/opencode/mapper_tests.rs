@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
+use opencode_client::opencode::{Tokens, TokensCache};
 use opencode_client::sse::Event;
-use opencode_client::{Message, MessagePart, MessageTime, SessionInfo, SessionTime};
+use opencode_client::{Message, MessagePart, MessageTime, ModelRef, SessionInfo, SessionTime};
 use serde_json::json;
 
 use crate::session_state::events::{
@@ -10,7 +11,7 @@ use crate::session_state::events::{
 use crate::session_state::{
     Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
 };
-use crate::snapshot::{HarnessKind, NeedsKind, ProjectId, SessionId, Timestamp};
+use crate::snapshot::{HarnessKind, NeedsKind, ProjectId, SessionId, Timestamp, Usage};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -79,8 +80,9 @@ fn info(id: &str, outcome: Option<&str>, idle: Option<i64>, updated: i64) -> Ses
             idle,
         },
         cost: 0.0,
-        tokens: json!({}),
+        tokens: Tokens::default(),
         title: Some("title".to_string()),
+        model: None,
         location: None,
         project_id: None,
         subpath: None,
@@ -734,7 +736,7 @@ fn newer_detail_invalidates_prior_detail() {
         messages: MessageFetch::Succeeded(messages("done")),
         observed_at: time(2),
     });
-    assert_eq!(current.events.len(), 1);
+    assert_eq!(current.events.len(), 2);
 }
 
 #[test]
@@ -777,7 +779,7 @@ fn newer_detail_response_blocks_absence_from_an_older_sweep() {
         messages: MessageFetch::NotRequested,
         observed_at: time(1),
     });
-    assert_eq!(detail_output.events.len(), 1);
+    assert_eq!(detail_output.events.len(), 2);
     let sweep_output = mapper.map_rest_observation(RestObservation::Sweep {
         token: sweep,
         sessions: Ok(vec![]),
@@ -856,7 +858,7 @@ fn sweep_absence_is_fenced_per_session() {
         messages: MessageFetch::NotRequested,
         observed_at: time(3),
     });
-    assert_eq!(a_output.events.len(), 1);
+    assert_eq!(a_output.events.len(), 2);
 }
 
 #[test]
@@ -892,7 +894,7 @@ fn newer_sweep_rejects_older_detail_without_regressing_watermarks() {
         messages: MessageFetch::Succeeded(messages("current")),
         observed_at: time(2),
     });
-    assert_eq!(accepted.events.len(), 1);
+    assert_eq!(accepted.events.len(), 2);
 }
 
 #[test]
@@ -921,7 +923,7 @@ fn route_admitted_after_sweep_start_is_not_tombstoned() {
         messages: MessageFetch::NotRequested,
         observed_at: time(2),
     });
-    assert_eq!(accepted.events.len(), 1);
+    assert_eq!(accepted.events.len(), 2);
 }
 
 #[test]
@@ -962,7 +964,7 @@ fn failed_and_malformed_detail_emit_nothing_and_can_not_clear_text() {
         messages: MessageFetch::NotRequested,
         observed_at: time(3),
     });
-    assert_eq!(accepted.events.len(), 1);
+    assert_eq!(accepted.events.len(), 2);
 }
 
 #[test]
@@ -1009,7 +1011,7 @@ fn failed_and_malformed_sweep_preserve_fence_state() {
         limit: 1,
         cursor: Some("done".to_string()),
     });
-    assert_eq!(accepted.events.len(), 1);
+    assert_eq!(accepted.events.len(), 2);
 }
 
 #[test]
@@ -1194,6 +1196,123 @@ fn reconnect_replay_cannot_reopen_completed_tool_and_conflict_is_ignored() {
     assert!(replay.events.is_empty());
 }
 
+/// `tasks/2026-09-16-session-metadata/contracts/T3-opencode-metadata.md`
+/// evidence item 2: a REST detail refresh emits `SessionMetadataUpdated`
+/// alongside `SessionObserved`, mapping each real `tokens`/`model` JSON key
+/// to its `Usage`/model field. The `SessionInfo` here is built with the
+/// exact field names and nesting verified live against a real opencode2
+/// server (`opencode2 api get /api/session`, v0.0.0-beta-19234):
+///
+/// ```json
+/// {"model":{"id":"gpt-5.6-sol","providerID":"openai","variant":"medium"},
+///  "tokens":{"input":843,"output":35,"reasoning":165216,
+///            "cache":{"read":11648,"write":3}}}
+/// ```
+///
+/// mapping: `tokens.input` -> `Usage.input_tokens`, `tokens.output` ->
+/// `Usage.output_tokens`, `tokens.reasoning` -> `Usage.reasoning_tokens`,
+/// `tokens.cache.read` -> `Usage.cache_read_tokens`, `tokens.cache.write` ->
+/// `Usage.cache_creation_tokens`, `model.id` -> the model string (`model.
+/// providerID`/`variant` are not surfaced — `Usage`/the model fact carry no
+/// provider or variant slot). Title stays `Keep` on this event —
+/// `SessionObserved`'s own `descriptor.wire_title` (asserted by other tests)
+/// is the one place that fact is asserted.
+#[test]
+fn detail_refresh_emits_session_metadata_updated_with_typed_model_and_usage() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let detail = mapper.begin_detail_refresh("ses_a").expect("detail");
+    let mut session = info("ses_a", Some("success"), Some(20), 10);
+    session.model = Some(ModelRef {
+        id: "gpt-5.6-sol".to_string(),
+        provider_id: "openai".to_string(),
+    });
+    session.tokens = Tokens {
+        input: 843,
+        output: 35,
+        reasoning: 165216,
+        cache: TokensCache {
+            read: 11648,
+            write: 3,
+        },
+    };
+    let output = mapper.map_rest_observation(RestObservation::Detail {
+        native_id: "ses_a".to_string(),
+        token: detail.token,
+        info: Ok(session),
+        messages: MessageFetch::Succeeded(messages("done")),
+        observed_at: time(1),
+    });
+
+    assert_eq!(output.events.len(), 2);
+    let metadata = output
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event.kind,
+                CanonicalEventKind::SessionMetadataUpdated { .. }
+            )
+        })
+        .expect("a SessionMetadataUpdated event must be present");
+    match &metadata.kind {
+        CanonicalEventKind::SessionMetadataUpdated {
+            title,
+            model,
+            usage,
+        } => {
+            assert_eq!(*title, ObservedField::Keep);
+            assert_eq!(*model, ObservedField::Set("gpt-5.6-sol".to_string()));
+            assert_eq!(
+                *usage,
+                ObservedField::Set(Usage {
+                    input_tokens: 843,
+                    output_tokens: 35,
+                    cache_read_tokens: 11648,
+                    cache_creation_tokens: 3,
+                    reasoning_tokens: 165216,
+                })
+            );
+        }
+        other => panic!("expected SessionMetadataUpdated, got {other:?}"),
+    }
+}
+
+/// A session response with no `model` yet (opencode's own default JSON
+/// shape today has no such fact for a brand new session) must map to
+/// `Keep`, never `Clear` — an adapter must not encode "unknown" as proven
+/// absence.
+#[test]
+fn detail_refresh_keeps_model_when_absent_rather_than_clearing_it() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let detail = mapper.begin_detail_refresh("ses_a").expect("detail");
+    let output = mapper.map_rest_observation(RestObservation::Detail {
+        native_id: "ses_a".to_string(),
+        token: detail.token,
+        info: Ok(info("ses_a", Some("success"), Some(20), 10)),
+        messages: MessageFetch::Succeeded(messages("done")),
+        observed_at: time(1),
+    });
+
+    let metadata = output
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event.kind,
+                CanonicalEventKind::SessionMetadataUpdated { .. }
+            )
+        })
+        .expect("a SessionMetadataUpdated event must be present");
+    match &metadata.kind {
+        CanonicalEventKind::SessionMetadataUpdated { model, .. } => {
+            assert_eq!(*model, ObservedField::Keep);
+        }
+        other => panic!("expected SessionMetadataUpdated, got {other:?}"),
+    }
+}
+
 #[test]
 fn rest_never_fabricates_a_tool_terminal() {
     let mut mapper = OpenCodeIngressMapper::new();
@@ -1206,10 +1325,11 @@ fn rest_never_fabricates_a_tool_terminal() {
         messages: MessageFetch::Succeeded(messages("done")),
         observed_at: time(1),
     });
-    assert!(output
-        .events
-        .iter()
-        .all(|event| matches!(event.kind, CanonicalEventKind::SessionObserved { .. })));
+    assert!(output.events.iter().all(|event| matches!(
+        event.kind,
+        CanonicalEventKind::SessionObserved { .. }
+            | CanonicalEventKind::SessionMetadataUpdated { .. }
+    )));
 }
 
 #[test]
@@ -1257,7 +1377,7 @@ fn capped_limit_500_list_upserts_but_does_not_tombstone() {
         limit: 500,
         cursor: None,
     });
-    assert_eq!(output.events.len(), 1);
+    assert_eq!(output.events.len(), 2);
     assert!(output.tombstones.is_empty());
 }
 
@@ -1413,7 +1533,7 @@ fn complete_absence_invalidates_old_proof_but_new_proof_re_admits() {
         messages: MessageFetch::Succeeded(messages("fresh")),
         observed_at: time(6),
     });
-    assert_eq!(observed.events.len(), 1);
+    assert_eq!(observed.events.len(), 2);
 }
 
 #[test]
@@ -1590,7 +1710,7 @@ fn old_generation_detail_token_is_rejected_after_fresh_readmission() {
         messages: MessageFetch::Succeeded(messages("fresh")),
         observed_at: time(4),
     });
-    assert_eq!(accepted.events.len(), 1);
+    assert_eq!(accepted.events.len(), 2);
 }
 
 #[test]
