@@ -1,11 +1,15 @@
 use super::*;
 
-use crate::claude::hook::{ClaudeHookRecord, ReceivedAt, ENVELOPE_PROTOCOL_VERSION};
+use crate::claude::hook::{
+    ClaudeHookRecord, ReceivedAt, SessionStartSource, ENVELOPE_PROTOCOL_VERSION,
+};
 use crate::session_state::events::{CanonicalEventKind, ToolBehavior};
 use crate::session_state::machine::{Diagnostic, MAX_LIFETIME_MILLIS, MAX_OPEN_TOOLS_PER_SESSION};
 use crate::session_state::{Publication, SessionRegistry};
 use crate::session_state::{PublicationOutput, PublicationShell, PublicationSink, SinkClosed};
-use crate::snapshot::{HarnessKind, ProjectId, SessionId};
+use crate::snapshot::{
+    AttentionState, Category, HarnessKind, ProjectId, SessionId, SessionSnapshot,
+};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -1093,4 +1097,334 @@ fn successful_gone_retires_claude_key_and_requires_a_fresh_admission_key() {
         )
         .unwrap();
     assert!(mapper.bind_session("later", None, fresh));
+}
+
+// -- T2 (tasks/2026-09-16-session-metadata): transcript-derived metadata --
+
+/// Admits and binds a child route ahead of its `SubagentStart`, mirroring
+/// `mod.rs::ensure_route`'s defensive pre-admission in the real adapter
+/// (`map_envelope`'s `SubagentStart` arm expects the route to already be
+/// bound, same as every other event kind).
+fn bind_child(mapper: &mut ClaudeIngressMapper, registry: &mut SessionRegistry, agent_id: &str) {
+    let key = registry.allocate_key();
+    registry
+        .admit_with_key(
+            key,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(0),
+            Some(MAX_LIFETIME_MILLIS),
+        )
+        .unwrap();
+    assert!(mapper.bind_session("top", Some(agent_id.to_owned()), key));
+    assert!(mapper.bind_identity(
+        key,
+        SessionId::new(HarnessKind("claude"), agent_id),
+        Some(SessionId::new(HarnessKind("claude"), "top")),
+        ProjectId::from_canonical(PathBuf::from("/work/project")),
+    ));
+}
+
+fn snapshot_for(events: &Arc<Mutex<Vec<SessionEvent>>>, native_id: &str) -> SessionSnapshot {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            SessionEvent::Snapshot(snapshot) if snapshot.session_id.native_id == native_id => {
+                Some((**snapshot).clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no snapshot ever published for {native_id:?}"))
+}
+
+/// Acceptance criteria 1 and 3: a top-level session's tile shows its real
+/// `ai-title`, and its usage is the `message.id`-keyed fold, not a naive
+/// per-line sum -- exercised with `transcript_decode`'s own measured
+/// duplication fixture (design rule 3).
+#[test]
+fn top_level_session_gets_title_model_and_correctly_folded_usage_from_its_transcript() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    let key = registry.allocate_key();
+    registry
+        .admit_with_key(
+            key,
+            Descriptor::default(),
+            Timestamp::from_epoch_millis(0),
+            Some(MAX_LIFETIME_MILLIS),
+        )
+        .unwrap();
+    assert!(mapper.bind_session("top", None, key));
+    assert!(mapper.bind_identity(
+        key,
+        SessionId::new(HarnessKind("claude"), "top"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/work/project")),
+    ));
+    let mut shell = PublicationShell::new(GenericSink);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut event_sink = HandoffSink {
+        events: events.clone(),
+        fail: false,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("top.jsonl");
+    std::fs::write(
+        &transcript,
+        format!(
+            "{{\"type\":\"ai-title\",\"aiTitle\":\"Fix the flaky retry test\"}}\n{}",
+            crate::claude::transcript_decode::MULTI_BLOCK_MESSAGE_FIXTURE.join("\n") + "\n"
+        ),
+    )
+    .unwrap();
+
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &envelope(
+                ClaudeEvent::SessionStart {
+                    source: Some(SessionStartSource::Startup),
+                    transcript_path: Some(transcript.to_str().unwrap().to_owned()),
+                },
+                10,
+            ),
+            Instant::now(),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+
+    let snapshot = snapshot_for(&events, "top");
+    assert_eq!(
+        snapshot.wire_title.as_deref(),
+        Some("Fix the flaky retry test")
+    );
+    assert_eq!(snapshot.model.as_deref(), Some("claude-sonnet-5"));
+    let usage = snapshot.usage.expect("usage established");
+    // The fixture's three lines are one message.id stamped with the same
+    // input:100/output:50 usage each -- a naive per-line sum would be
+    // 300/150 (the measured 1.65x-2.67x inflation design rule 3 exists to
+    // prevent).
+    assert_eq!(usage.input_tokens, 100);
+    assert_eq!(usage.output_tokens, 50);
+}
+
+/// Acceptance criterion 2: a subagent's tile shows its sidecar title
+/// (falling back `description` -> `name` -> `agentType`) and its model,
+/// while it is still running -- both established at `SubagentStart`, per
+/// design rule 4, never waiting for `SubagentStop`.
+#[test]
+fn subagent_gets_sidecar_title_and_model_while_still_running() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
+    let mut shell = PublicationShell::new(GenericSink);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut event_sink = HandoffSink {
+        events: events.clone(),
+        fail: false,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let parent_transcript = dir.path().join("top.jsonl");
+    std::fs::write(&parent_transcript, "").unwrap();
+    let subagents_dir = dir.path().join("top").join("subagents");
+    std::fs::create_dir_all(&subagents_dir).unwrap();
+    std::fs::write(
+        subagents_dir.join("agent-worker.meta.json"),
+        r#"{"agentType":"general-purpose","description":"Investigate the flaky retry test"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        subagents_dir.join("agent-worker.jsonl"),
+        "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"model\":\"claude-haiku-5\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n",
+    )
+    .unwrap();
+
+    bind_child(&mut mapper, &mut registry, "worker");
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &envelope(
+                ClaudeEvent::SubagentStart {
+                    agent_id: "worker".to_owned(),
+                    agent_type: Some("general-purpose".to_owned()),
+                    agent_prompt: None,
+                    transcript_path: Some(parent_transcript.to_str().unwrap().to_owned()),
+                },
+                10,
+            ),
+            Instant::now(),
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+
+    let snapshot = snapshot_for(&events, "worker");
+    assert_eq!(
+        snapshot.wire_title.as_deref(),
+        Some("Investigate the flaky retry test"),
+        "sidecar description must win over the agent_type fallback"
+    );
+    assert_eq!(snapshot.model.as_deref(), Some("claude-haiku-5"));
+    assert!(
+        matches!(snapshot.attention, AttentionState::Running { .. }),
+        "the subagent must still be Running when its metadata is established"
+    );
+}
+
+/// Design rule 5, from the mapper side: a child's activity updates its
+/// parent's rolled-up usage even though the parent's own events never
+/// observe the child's transcript. Design rule 2: that rollup update is
+/// liveness-neutral -- an unchanged re-observation of the same child usage
+/// must not renew the *parent's* liveness lease, or a dead session's stale
+/// bytes could hand it a fresh `MAX_LIFETIME` extension it never earned.
+#[test]
+fn parent_rollup_renews_liveness_on_real_change_but_not_on_an_unchanged_reread() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
+    let mut shell = PublicationShell::new(GenericSink);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut event_sink = HandoffSink {
+        events: events.clone(),
+        fail: false,
+    };
+    let now = Instant::now();
+
+    // Open a turn on the parent so its liveness lease is meaningful (design
+    // rule 2: "only meaningful while Running").
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &envelope(
+                ClaudeEvent::UserPromptSubmit {
+                    prompt: "go".to_owned(),
+                },
+                0,
+            ),
+            now,
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let parent_transcript = dir.path().join("top.jsonl");
+    std::fs::write(&parent_transcript, "").unwrap();
+    let subagents_dir = dir.path().join("top").join("subagents");
+    std::fs::create_dir_all(&subagents_dir).unwrap();
+    let child_transcript = subagents_dir.join("agent-worker.jsonl");
+
+    bind_child(&mut mapper, &mut registry, "worker");
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &envelope(
+                ClaudeEvent::SubagentStart {
+                    agent_id: "worker".to_owned(),
+                    agent_type: None,
+                    agent_prompt: None,
+                    transcript_path: Some(parent_transcript.to_str().unwrap().to_owned()),
+                },
+                10,
+            ),
+            now,
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+
+    // Genuine new usage: the parent's rollup changes, so its lease renews.
+    std::fs::write(
+        &child_transcript,
+        "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"model\":\"x\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n",
+    )
+    .unwrap();
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &pre("Bash", "call-1", None, Some("worker"), "{}", 20),
+            now,
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+
+    let parent_after_growth = snapshot_for(&events, "top");
+    assert_eq!(parent_after_growth.usage.unwrap().input_tokens, 10);
+    let AttentionState::Running {
+        liveness: liveness_after_growth,
+        ..
+    } = parent_after_growth.attention
+    else {
+        panic!("expected the parent Running after genuine child activity");
+    };
+    // Just inside the lease bound measured from the growth event's own
+    // timestamp (20): only reachable if that event actually renewed
+    // `last_activity_at` to 20 -- if the lease had incorrectly stayed at
+    // the parent's earlier `UserPromptSubmit` (received_at 0), this same
+    // query time would already be expired.
+    let just_within_lease_of_growth = Timestamp::from_epoch_millis(20 + MAX_LIFETIME_MILLIS - 1);
+    assert_eq!(
+        liveness_after_growth.category(just_within_lease_of_growth),
+        Category::Running,
+        "genuine child usage growth must renew the parent's lease"
+    );
+    let far_future = Timestamp::from_epoch_millis(20 + MAX_LIFETIME_MILLIS * 3);
+
+    // A genuine rewrite -- a fresh inode via write-then-rename-over, not
+    // `std::fs::write` onto the existing file (which reuses the same inode
+    // at the same length and would leave the tailer nothing new to read at
+    // all, proving nothing about the fold). The replacement's content
+    // folds to the exact same per-message.id total (design rule 3's
+    // idempotency) via extra whitespace that changes the bytes without
+    // changing what `transcript_decode` extracts, so the tailer genuinely
+    // resyncs from zero and the fold genuinely recomputes -- the reducer's
+    // own equality check is what must hold here, not an unexercised no-op.
+    let replacement = subagents_dir.join("agent-worker.jsonl.new");
+    std::fs::write(
+        &replacement,
+        "{\"type\": \"assistant\", \"message\":{\"id\":\"m1\",\"model\":\"x\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n",
+    )
+    .unwrap();
+    std::fs::rename(&replacement, &child_transcript).unwrap();
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &pre(
+                "Bash",
+                "call-2",
+                None,
+                Some("worker"),
+                "{}",
+                far_future.epoch_millis() as u64,
+            ),
+            now,
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+
+    let parent_after_reread = snapshot_for(&events, "top");
+    assert_eq!(
+        parent_after_reread.usage.unwrap().input_tokens,
+        10,
+        "usage must still read correctly, unchanged"
+    );
+    let AttentionState::Running {
+        liveness: liveness_after_reread,
+        ..
+    } = parent_after_reread.attention
+    else {
+        panic!("expected the parent still Running (badge) after the unchanged re-read");
+    };
+    assert_eq!(
+        liveness_after_reread.category(far_future),
+        Category::Stale,
+        "an unchanged transcript re-read alone must not renew the parent's liveness lease"
+    );
 }

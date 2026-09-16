@@ -5,12 +5,39 @@
 //! the facts that must not leak into `session_state`: native Claude identity,
 //! `agent_id` routing, bounded JSON rendering, special-tool classification,
 //! and the private `prompt_id`/tool binding used for no-ID attention signals.
+//! Widened 2026-09-16 (`tasks/2026-09-16-session-metadata/design.md` P2) to
+//! also own transcript file reading: opening a `transcript_path` the hook
+//! boundary carried, tailing it (`claude::transcript_tail`), decoding its
+//! lines (`claude::transcript_decode`), and folding/rolling up the result
+//! (`claude::transcript_state`) into a title/model/usage companion event —
+//! private wiring exactly like this module's own bounded-JSON action
+//! rendering, never a concept `session_state` or anything outside `claude`
+//! sees.
 //!
 //! CONTRACT: ClaudeIngressMapper (design §8.1; T05 contract version 4)
 //!
 //! GUARANTEES:
-//!   - Emits at most one provider-neutral `CanonicalEvent` for each corrected,
-//!     bounded Claude envelope; unsupported notification subtypes emit none.
+//!   - `map_envelope` maps at most one provider-neutral `CanonicalEvent` for
+//!     each corrected, bounded Claude envelope; unsupported notification
+//!     subtypes map none. `map_and_publish` (the runtime's sole entry point)
+//!     additionally emits up to two more `SessionMetadataUpdated` companions
+//!     from the session's own transcript file(s) once that primary event is
+//!     confirmed applied — one for the envelope's own target, and, when it
+//!     targets a subagent, one more for that subagent's parent's usage
+//!     rollup (`tasks/2026-09-16-session-metadata/design.md` P2, rule 5;
+//!     `refresh_transcripts`/`emit_metadata`). Every companion carries
+//!     `EventCause::ExternalObservation`, never `ExternalEvent` — the shared
+//!     reducer (sealed, `session_state::machine`) is what this depends on to
+//!     keep an unchanged re-observation from renewing a session's liveness
+//!     lease (design rule 2); this module only has to tag the cause
+//!     correctly and fold usage idempotently (see `transcript_state.rs`).
+//!   - `transcript_path` is opened only on `SessionStart`/`SubagentStart`
+//!     (the only two events it ever crosses on, `claude.md` R14) and only to
+//!     learn title/model/token-count facts — never message text, tool
+//!     input, or tool output (`claude::transcript_decode`'s own CONTRACT).
+//!     A subagent's own transcript/sidecar paths are derived from its
+//!     parent's crossed path, never delivered directly (design's "Verified
+//!     facts").
 //!   - Binds native top-level/child routes only to caller-supplied, already
 //!     admitted opaque keys; it never allocates registry machines while
 //!     interpreting an envelope.
@@ -46,10 +73,26 @@
 //!   - Missing or ambiguous correlation stays uncorrelated; no latest-tool or
 //!     order-based fallback is attempted. Invalid/truncated bounded JSON uses
 //!     the existing generic action/permission renderer fallback.
+//!   - A transcript or sidecar file that cannot currently be read (not yet
+//!     created — a real race, since `SubagentStart`'s hook can fire before
+//!     Claude creates the child's transcript file — transiently
+//!     unavailable, or malformed) leaves that fact `Keep` for this refresh;
+//!     it is never a reason to drop the envelope's own primary event or stop
+//!     the adapter task (`claude::transcript_state`'s own FAILURE BEHAVIOR).
 //!
 //! DOES NOT:
-//!   - Parse transcripts, retain raw JSON, expose Claude fields to shared
-//!     state, publish snapshots, or alter the legacy `claude::state` reducer.
+//!   - Retain raw hook JSON, expose Claude fields to shared state, publish
+//!     snapshots directly, or alter the legacy `claude::state` reducer.
+//!   - Read anything out of a transcript beyond title, model, and token
+//!     counts (`claude::transcript_decode`'s own boundary) — message text,
+//!     tool input, and tool output are never read from a transcript line,
+//!     matching the same discipline this module already applies to bounded
+//!     hook fields.
+//!   - Re-read a transcript, or emit its companion event, on
+//!     `SubagentStop`/`SessionEnd` — design rule 4: a subagent's metadata is
+//!     established at/after `SubagentStart` and never re-derived at stop,
+//!     the exact failure this design exists to fix (a model fact landing on
+//!     an already-tombstoned child).
 //!
 //! KNOWN LIMITATIONS:
 //!   - Claude parallel delivery ordering, question-tool failure/cancellation,
@@ -57,8 +100,18 @@
 //!     delivery profile.
 //!   - Retired keys are retained for the life of the process to prevent
 //!     stale-reference aliasing; reclamation occurs only on process restart.
+//!   - Once a session has any transcript involvement, every subsequent
+//!     routed event for it re-emits its metadata companion, whether or not
+//!     the transcript actually changed — a republish, gated only by
+//!     `ClaudeTranscriptState::is_tracked` to spare a session with no
+//!     transcript at all, not by a per-refresh "did anything change" check
+//!     of this module's own. Mirrors `opencode::mapper`'s own
+//!     `metadata_kind` precedent; the shared reducer's own equality check is
+//!     what keeps this from renewing an unchanged session's liveness lease
+//!     (design rule 2), not this module.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde_json::Value;
@@ -66,8 +119,8 @@ use serde_json::Value;
 use crate::adapter::SessionEvent;
 use crate::adapter_identity::{materialize_publication, IdentityError, SessionIdentity};
 use crate::session_state::events::{
-    AttentionDetail, CanonicalEvent, CanonicalEventKind, Descriptor, EventCause, SessionKey,
-    ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
+    AttentionDetail, CanonicalEvent, CanonicalEventKind, Descriptor, EventCause, ObservedField,
+    SessionKey, ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
 };
 #[cfg(test)]
 use crate::session_state::machine::Transition;
@@ -82,6 +135,7 @@ use crate::text::looks_like_question;
 
 use super::action_line;
 use super::hook::{ClaudeEvent, ClaudeIpcEnvelope};
+use super::transcript_state::ClaudeTranscriptState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MapperError {
@@ -325,6 +379,12 @@ impl ClaudeTargetRouter {
 #[derive(Debug, Default)]
 pub(crate) struct ClaudeIngressMapper {
     router: ClaudeTargetRouter,
+    /// Transcript-derived title/model/usage state (`tasks/2026-09-16-
+    /// session-metadata/design.md` P2). Populated and read only from
+    /// `map_and_publish`'s `refresh_transcripts` step, below — `map_envelope`
+    /// itself stays a pure hook-event-to-canonical-event mapping with no file
+    /// I/O, matching every other test entry point in this module.
+    transcripts: ClaudeTranscriptState,
 }
 
 impl ClaudeIngressMapper {
@@ -739,6 +799,19 @@ impl ClaudeIngressMapper {
     /// Authoritative adapter handoff: the event is dispatched once, its
     /// resulting projection is enqueued once, and private Claude state is
     /// committed only from the typed successful receipt.
+    ///
+    /// Additionally performs `tasks/2026-09-16-session-metadata/design.md`
+    /// P2's transcript step (`refresh_transcripts`, below) once the primary
+    /// event is confirmed applied: at most one companion
+    /// `SessionMetadataUpdated` for the envelope's own target, plus — when
+    /// the envelope targets a subagent — one more for its parent's usage
+    /// rollup (design rule 5). Each companion is skipped entirely
+    /// (`ClaudeTranscriptState::is_tracked`) for a session this design never
+    /// touches at all — a session with a transcript involved always gets
+    /// one, whether or not this particular refresh actually changed
+    /// anything; the shared reducer's own equality check (not this module)
+    /// is what keeps an unchanged one from renewing that session's liveness
+    /// lease (design rule 2).
     pub(crate) fn map_and_publish<S, F>(
         &mut self,
         registry: &mut SessionRegistry,
@@ -766,11 +839,148 @@ impl ClaudeIngressMapper {
         match shell.apply_and_publish_with(registry, event.clone(), now, &mut identified_enqueue) {
             Ok(Some(receipt)) => {
                 self.router.commit(&event, &receipt);
+                self.refresh_transcripts(registry, shell, envelope, event.target, now, enqueue)?;
                 Ok(Some(receipt))
             }
             Ok(None) => {
                 self.router.discard_pending(&event);
                 Ok(None)
+            }
+            Err(error) => {
+                self.router.discard_pending(&event);
+                Err(error)
+            }
+        }
+    }
+
+    /// `tasks/2026-09-16-session-metadata/design.md` P2. Registers a new
+    /// transcript reader on `SessionStart`/`SubagentStart` (the only two
+    /// events a `transcript_path` ever crosses on, `claude.md` R14), then
+    /// refreshes and emits `target`'s own current title/model/usage as an
+    /// `ExternalObservation` — liveness-neutral by construction (design rule
+    /// 2, enforced upstream in `session_state::machine`, not here).
+    ///
+    /// Skips entirely for `SubagentStop`/`SessionEnd`: `target` is about to
+    /// be tombstoned this same cycle, and design rule 4 forbids emitting
+    /// subagent metadata at stop (the failure this design exists to fix was
+    /// exactly a model fact landing on an already-tombstoned child).
+    ///
+    /// When the envelope targets a subagent (`ClaudeEvent::agent_id` is
+    /// `Some`), also records that child's current usage under its parent and
+    /// emits the parent's own updated rollup (design rule 5) — the parent's
+    /// *own* events never observe a child's transcript, so without this step
+    /// its displayed usage would only catch up whenever the parent itself
+    /// next did something, not when its child actually spent the tokens.
+    fn refresh_transcripts<S, F>(
+        &mut self,
+        registry: &mut SessionRegistry,
+        shell: &mut PublicationShell<S>,
+        envelope: &ClaudeIpcEnvelope,
+        target: SessionKey,
+        now: Instant,
+        enqueue: &mut F,
+    ) -> Result<(), HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let session_id = envelope.record.session_id.as_str();
+        match &envelope.record.event {
+            ClaudeEvent::SessionStart {
+                transcript_path: Some(path),
+                ..
+            } => {
+                self.transcripts.register(target, PathBuf::from(path));
+            }
+            ClaudeEvent::SubagentStart {
+                agent_id,
+                transcript_path: Some(parent_transcript_path),
+                ..
+            } => {
+                let sidecar_path =
+                    derive_child_sidecar_path(parent_transcript_path, session_id, agent_id);
+                if let Some(title) = read_sidecar_title(&sidecar_path) {
+                    self.transcripts.set_subagent_title(target, title);
+                }
+                let child_transcript_path =
+                    derive_child_transcript_path(parent_transcript_path, session_id, agent_id);
+                self.transcripts.register(target, child_transcript_path);
+            }
+            // Never emit at stop (design rule 4); also the moment to stop
+            // tailing a session whose route is gone. `forget_*` on a key
+            // with no transcript state is a harmless no-op, so this needs
+            // no `Publication::Gone` check the way `router.commit` does —
+            // there is nothing here a redundant terminal could corrupt.
+            ClaudeEvent::SubagentStop { .. } => {
+                self.transcripts.forget_child_reader(target);
+                return Ok(());
+            }
+            ClaudeEvent::SessionEnd { .. } => {
+                self.transcripts.forget_session(target);
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        let observed_at = Timestamp::from_epoch_millis(envelope.record.received_at.0 as i64);
+        self.transcripts.refresh(target);
+        if self.transcripts.is_tracked(target) {
+            self.emit_metadata(registry, shell, target, observed_at, now, enqueue)?;
+        }
+
+        if envelope.record.event.agent_id().is_some() {
+            if let Some(parent) = self.router.key_for_native(session_id, None) {
+                self.transcripts.note_child_usage(parent, target);
+                if self.transcripts.is_tracked(parent) {
+                    self.emit_metadata(registry, shell, parent, observed_at, now, enqueue)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Builds and hands off one `SessionMetadataUpdated` for `target` from
+    /// its current transcript-derived state, whatever that currently is —
+    /// `Keep` on every field when `target` has no reader (or no fact yet),
+    /// which the shared reducer already treats as a semantic no-op.
+    fn emit_metadata<S, F>(
+        &mut self,
+        registry: &mut SessionRegistry,
+        shell: &mut PublicationShell<S>,
+        target: SessionKey,
+        observed_at: Timestamp,
+        now: Instant,
+        enqueue: &mut F,
+    ) -> Result<(), HandoffError>
+    where
+        S: PublicationSink,
+        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+    {
+        let kind = CanonicalEventKind::SessionMetadataUpdated {
+            title: observed_field(self.transcripts.title(target).map(str::to_owned)),
+            model: observed_field(self.transcripts.model(target).map(str::to_owned)),
+            usage: observed_field(self.transcripts.usage_for(target)),
+        };
+        let event = CanonicalEvent {
+            target,
+            observed_at,
+            cause: EventCause::ExternalObservation,
+            kind,
+        };
+        let identities = &self.router.identities;
+        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
+            let event =
+                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
+            enqueue(event).map_err(HandoffError::Sink)
+        };
+        match shell.apply_and_publish_with(registry, event.clone(), now, &mut identified_enqueue) {
+            Ok(Some(receipt)) => {
+                self.router.commit(&event, &receipt);
+                Ok(())
+            }
+            Ok(None) => {
+                self.router.discard_pending(&event);
+                Ok(())
             }
             Err(error) => {
                 self.router.discard_pending(&event);
@@ -847,6 +1057,71 @@ fn publication_outcome(transition: &Transition) -> crate::session_state::Publica
             crate::session_state::PublicationOutcome::Snapshot
         }
         crate::session_state::Publication::Gone => crate::session_state::PublicationOutcome::Gone,
+    }
+}
+
+/// Derives a subagent's own transcript path from the *parent's* crossed
+/// `transcript_path` — `SubagentStart` never carries the child's own path
+/// (design's "Verified facts": confirmed against two concurrently running
+/// subagents, bound correctly by content).
+fn derive_child_transcript_path(
+    parent_transcript_path: &str,
+    parent_session_id: &str,
+    agent_id: &str,
+) -> PathBuf {
+    subagents_dir(parent_transcript_path, parent_session_id).join(format!("agent-{agent_id}.jsonl"))
+}
+
+/// Sibling of the child's own transcript file (design's "Verified facts":
+/// `agent-<agent_id>.meta.json` lives alongside `agent-<agent_id>.jsonl`).
+fn derive_child_sidecar_path(
+    parent_transcript_path: &str,
+    parent_session_id: &str,
+    agent_id: &str,
+) -> PathBuf {
+    subagents_dir(parent_transcript_path, parent_session_id)
+        .join(format!("agent-{agent_id}.meta.json"))
+}
+
+fn subagents_dir(parent_transcript_path: &str, parent_session_id: &str) -> PathBuf {
+    // FALLBACK-OK: `Path::parent()` is `None` only for a path with no
+    // directory component (e.g. a bare filename or "/"), which a real
+    // Claude transcript path never is — but this is externally supplied
+    // hook data, not something this adapter controls (`mod.rs::
+    // resolve_project_id`'s own FALLBACK-OK is the same reasoning). A
+    // degraded derived path that fails to open (harmlessly, via
+    // `TranscriptReader::refresh`'s own I/O-error handling) is preferable to
+    // crashing the whole adapter task over one session's oddly-shaped path.
+    let parent_dir = Path::new(parent_transcript_path)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    parent_dir.join(parent_session_id).join("subagents")
+}
+
+/// Reads a subagent's sidecar metadata once, at `SubagentStart` (design rule
+/// 4: title is established at spawn, never re-read at `SubagentStop`).
+/// `description` -> `name` -> `agentType` fallback chain (acceptance
+/// criterion 2).
+fn read_sidecar_title(sidecar_path: &Path) -> Option<String> {
+    // FALLBACK-OK: any read or parse failure yields `None`, matching
+    // `TranscriptReader::refresh`'s own citation — the sidecar may not exist
+    // yet (the same startup race that module tolerates) or may not carry
+    // any of the three fields; either way the subagent still gets its
+    // existing `agent_type`-sourced wire title from `mod.rs::ensure_route`,
+    // just not this richer one.
+    let raw = std::fs::read_to_string(sidecar_path).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    let field = |key: &str| value.get(key).and_then(Value::as_str);
+    field("description")
+        .or_else(|| field("name"))
+        .or_else(|| field("agentType"))
+        .map(str::to_owned)
+}
+
+fn observed_field<T>(value: Option<T>) -> ObservedField<T> {
+    match value {
+        Some(value) => ObservedField::Set(value),
+        None => ObservedField::Keep,
     }
 }
 

@@ -49,6 +49,13 @@
 //!     string") are serialized to compact JSON text before the same bound
 //!     applies; a string `tool_response` is bounded directly. Neither is
 //!     parsed back into structured data anywhere downstream.
+//!   - `transcript_path` (R14, "(path)", added 2026-09-16) crosses on
+//!     `SessionStart`/`SubagentStart` only. Missing, null, the wrong JSON
+//!     type, empty, or longer than `MAX_TRANSCRIPT_PATH_LEN` UTF-8 bytes all
+//!     yield `None` — unlike a label or bounded field, none of them costs
+//!     more than this one field, never the whole event (R14/R15's path
+//!     field-drop rule). Never truncated: a truncated path names a
+//!     different file, or none at all.
 //!   - `PermissionRequest.tool_use_id` is optional (R14: "optional
 //!     `tool_use_id` (label when present)"). Absent in real captured
 //!     payloads (`tasks/spikes/2026-09-08-question-tool-events.md`); stored
@@ -58,7 +65,7 @@
 //!     `notification_message` in the typed record.
 //!   - A short opaque label (`tool_name`, `tool_use_id`, `prompt_id`, `agent_id`,
 //!     `agent_type`, `notification_type`, `error_type`, `stop_reason`,
-//!     `server_name`, `model`) longer than `MAX_LABEL_LEN`, or missing when
+//!     `server_name`) longer than `MAX_LABEL_LEN`, or missing when
 //!     its event requires it, drops the whole event (R14). `source`/`reason`
 //!     remain closed enums validated against their documented value sets.
 //!   - Every value is bounded; out-of-bound or malformed input is dropped
@@ -80,10 +87,21 @@
 //!   - Missing/unavailable/full listener -> a non-`Sent` `DeliveryOutcome`,
 //!     all of which the helper treats as success.
 //!
+//!   - `transcript_path` (R14/R15, added 2026-09-16, a "(path)" field) is
+//!     forwarded on exactly `SessionStart` and `SubagentStart`, sized like
+//!     `cwd` (4096 UTF-8 bytes) rather than a label, and never truncated: a
+//!     value over the bound, empty, or the wrong JSON type drops only this
+//!     field — every other field on the same event still crosses — never
+//!     the whole event the way an oversized label does. This module never
+//!     opens the path itself; it only carries the string through.
+//!
 //! DOES NOT:
-//!   - Read, write, or consult Claude configuration or transcripts.
-//!   - Ever read or forward `transcript_path`/`agent_transcript_path` under
-//!     any event, even though every hook payload carries them (R14/R17).
+//!   - Read, write, or consult Claude configuration, or ever open a
+//!     transcript file itself — forwarding `transcript_path` (below) is
+//!     carrying a string, not reading the file it names.
+//!   - Ever read or forward `agent_transcript_path` under any event, even
+//!     though every hook payload carries it (R14/R17) — unlike
+//!     `transcript_path`, this field never crosses at all.
 //!   - Forward any field not named in R14's per-event table, or parse
 //!     `tool_input`/`tool_response` back into structured data.
 //!   - Implement a listener, retry, persistent state, or exit-code policy
@@ -136,9 +154,17 @@ pub const MAX_CWD_LEN: usize = 4096;
 /// (`claude.md` R14/R15). Content past this cap is cut, never dropped whole.
 pub const MAX_FIELD_BYTES: usize = 4096;
 
+/// Maximum UTF-8 byte length of a crossed `transcript_path` (`claude.md`
+/// R14/R15, added 2026-09-16) — sized like `cwd`'s path bound, not a label:
+/// Claude Code builds this path by flattening the project directory into one
+/// filename component, so its length tracks project nesting depth, not tool
+/// or agent name length. Unlike every other oversized field in this file,
+/// exceeding this bound drops only the field, never the whole event.
+pub const MAX_TRANSCRIPT_PATH_LEN: usize = 4096;
+
 /// Length bound for an opaque short label — `tool_name`, `tool_use_id`,
 /// `agent_id`, `agent_type`, `notification_type`, `error_type`,
-/// `stop_reason`, `model` (`claude.md` R14). These are documented with
+/// `stop_reason` (`claude.md` R14). These are documented with
 /// "e.g." (open-ended) rather than a closed value set, unlike
 /// `source`/`reason`, so they are validated by length alone. A label beyond
 /// this bound, or missing where its event requires it, drops the whole
@@ -266,8 +292,12 @@ pub enum ClaudeEvent {
     SessionStart {
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<SessionStartSource>,
+        /// The session's own transcript file (`claude.md` R14 "(path)",
+        /// added 2026-09-16). `None` covers both "not carried" and "dropped
+        /// for being empty/oversized" — this record never distinguishes
+        /// them, matching every other optional field in this module.
         #[serde(skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
+        transcript_path: Option<String>,
     },
     UserPromptSubmit {
         prompt: String,
@@ -356,6 +386,12 @@ pub enum ClaudeEvent {
         agent_type: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_prompt: Option<String>,
+        /// The *parent* session's transcript path (`claude.md` R14
+        /// "(path)", added 2026-09-16) — the only one Claude's hook payload
+        /// gives at this moment. The adapter derives the child's own
+        /// transcript path from this value; see `claude::mapper`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        transcript_path: Option<String>,
     },
     SubagentStop {
         agent_id: String,
@@ -695,6 +731,28 @@ fn read_tool_response(raw: &Value) -> Result<String, DropReason> {
     }
 }
 
+/// Reads the optional `transcript_path` "(path)" field (`claude.md`
+/// R14/R15, added 2026-09-16): missing/null is `None`. Unlike every other
+/// typed field in this module, a value of the wrong JSON type is *not*
+/// malformed — R14's "(path)" rule is that only this field is ever lost,
+/// never the whole event, and that covers a wrong type exactly the same as
+/// an out-of-bounds or empty value: none of the three is a reason to drop
+/// `SessionStart`/`SubagentStart`'s other fields. Over
+/// [`MAX_TRANSCRIPT_PATH_LEN`] UTF-8 bytes or empty also drops only this
+/// field. Never truncated: a truncated path names a different file, or none
+/// at all, and the adapter must never open a value it cannot be sure is the
+/// real one.
+fn read_transcript_path(raw: &Value) -> Option<String> {
+    match raw.get("transcript_path") {
+        Some(Value::String(value))
+            if !value.trim().is_empty() && value.len() <= MAX_TRANSCRIPT_PATH_LEN =>
+        {
+            Some(value.clone())
+        }
+        _ => None,
+    }
+}
+
 /// A short opaque label is valid purely by length — these fields are
 /// documented with "e.g." (open-ended), not a closed value set
 /// (`claude.md` R14).
@@ -733,8 +791,11 @@ fn parse_session_start(raw: &Value) -> Result<ClaudeEvent, DropReason> {
         },
         Some(_) => return Err(DropReason::InvalidMetadata),
     };
-    let model = read_optional_label(raw, "model")?;
-    Ok(ClaudeEvent::SessionStart { source, model })
+    let transcript_path = read_transcript_path(raw);
+    Ok(ClaudeEvent::SessionStart {
+        source,
+        transcript_path,
+    })
 }
 
 fn parse_user_prompt_submit(raw: &Value) -> Result<ClaudeEvent, DropReason> {
@@ -880,10 +941,12 @@ fn parse_subagent_start(raw: &Value) -> Result<ClaudeEvent, DropReason> {
     let agent_id = read_required_label(raw, "agent_id")?;
     let agent_type = read_optional_label(raw, "agent_type")?;
     let agent_prompt = read_optional_text(raw, "agent_prompt")?;
+    let transcript_path = read_transcript_path(raw);
     Ok(ClaudeEvent::SubagentStart {
         agent_id,
         agent_type,
         agent_prompt,
+        transcript_path,
     })
 }
 

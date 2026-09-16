@@ -55,13 +55,34 @@ fn parsed(input: &str, received_at: ReceivedAt) -> ClaudeHookRecord {
     }
 }
 
-fn session_start_payload(session_id: &str, cwd: &str, source: Option<&str>) -> String {
+// `transcript_path` is a real, opt-in parameter (currently unused by this
+// file's one caller, which passes `None`) rather than one of this payload's
+// sentinel fields, unlike `stop_failure_payload`/`session_end_payload`
+// below: since `claude.md` R14's 2026-09-16 amendment, `SessionStart` is one
+// of exactly two events this field legitimately crosses on, so asserting a
+// *value* never leaks would assert something the amendment made false.
+// Title/model/usage derivation from a real transcript is covered at the
+// `claude::mapper`/`claude::transcript_state` unit-test layers, not here —
+// this file's own scope is the real socket/wire/live-task path, which a
+// transcript's presence or absence does not change. `prompt` remains a true
+// leak-guard sentinel: `SessionStart` never carries a `prompt` field at all
+// (`claude.md` R14).
+fn session_start_payload(
+    session_id: &str,
+    cwd: &str,
+    source: Option<&str>,
+    transcript_path: Option<&str>,
+) -> String {
     let source = match source {
         Some(source) => format!("\"source\":\"{source}\","),
         None => String::new(),
     };
+    let transcript_path = match transcript_path {
+        Some(path) => format!(",\"transcript_path\":\"{path}\""),
+        None => String::new(),
+    };
     format!(
-        "{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"{session_id}\",\"cwd\":\"{cwd}\",{source} \"transcript_path\":\"SENTINEL_TRANSCRIPT\",\"prompt\":\"SENTINEL_PROMPT\"}}"
+        "{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"{session_id}\",\"cwd\":\"{cwd}\",{source} \"prompt\":\"SENTINEL_PROMPT\"{transcript_path}}}"
     )
 }
 
@@ -173,9 +194,14 @@ async fn feature_real_socket_delivery_reaches_adapter_snapshot_and_gone() {
     let cwd_str = cwd.to_string_lossy().to_string();
 
     // T02 hook payloads (carrying sentinels that must never cross), turned
-    // into records with explicit local receipt timestamps.
+    // into records with explicit local receipt timestamps. No
+    // `transcript_path` here (see `session_start_payload`'s own doc comment)
+    // — `claude::mapper_tests` and `claude::transcript_state_tests` already
+    // cover title/model/usage derivation; this file's own scope is the real
+    // socket/wire/live-task path, unaffected by whether a transcript is
+    // involved.
     let start = parsed(
-        &session_start_payload("sess-feature", &cwd_str, Some("startup")),
+        &session_start_payload("sess-feature", &cwd_str, Some("startup"), None),
         ReceivedAt(R1),
     );
     let stop = parsed(
@@ -309,8 +335,14 @@ async fn duplicate_start_preserves_creation_time_through_the_adapter() {
         .unwrap()
         .to_string_lossy()
         .to_string();
-    let first = parsed(&session_start_payload("dup", &cwd, None), ReceivedAt(R1));
-    let second = parsed(&session_start_payload("dup", &cwd, None), ReceivedAt(R2));
+    let first = parsed(
+        &session_start_payload("dup", &cwd, None, None),
+        ReceivedAt(R1),
+    );
+    let second = parsed(
+        &session_start_payload("dup", &cwd, None, None),
+        ReceivedAt(R2),
+    );
     let (tx, mut events, handle) = spawn_adapter();
     tx.send(dashboard::claude::hook::ClaudeIpcEnvelope::new(first))
         .unwrap();
@@ -342,7 +374,7 @@ async fn missing_project_directory_degrades_one_snapshot_and_adapter_continues()
     // alive for the next record.
     let missing = "/nowhere/project-that-does-not-exist";
     let start = parsed(
-        &session_start_payload("bad-cwd", missing, None),
+        &session_start_payload("bad-cwd", missing, None, None),
         ReceivedAt(R1),
     );
     let end = parsed(
@@ -391,7 +423,7 @@ async fn adapter_survives_an_unknown_protocol_envelope_without_emitting_state() 
     // A record that could not come from the decoder (wrong protocol version),
     // submitted by a future caller.
     let mut bad = dashboard::claude::hook::ClaudeIpcEnvelope::new(parsed(
-        &session_start_payload("sess-bad", &cwd, None),
+        &session_start_payload("sess-bad", &cwd, None, None),
         ReceivedAt(R1),
     ));
     bad.protocol_version = 99;

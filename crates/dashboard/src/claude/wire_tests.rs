@@ -40,7 +40,7 @@ fn decodes_a_hook_serialized_start_envelope_round_trip() {
         decoded.record.event,
         ClaudeEvent::SessionStart {
             source: Some(SessionStartSource::Startup),
-            model: None,
+            transcript_path: None,
         }
     );
 }
@@ -60,17 +60,17 @@ fn trailing_newline_is_accepted_and_embedded_newline_is_not() {
 fn every_allowlisted_event_round_trips_with_its_r14_fields() {
     let cases: Vec<(&str, ClaudeEvent)> = vec![
         (
-            r#"{"hook_event_name":"SessionStart","session_id":"s","cwd":"/w","source":"resume","model":"claude-sonnet"}"#,
+            r#"{"hook_event_name":"SessionStart","session_id":"s","cwd":"/w","source":"resume","transcript_path":"/home/u/.claude/projects/-w/sess.jsonl"}"#,
             ClaudeEvent::SessionStart {
                 source: Some(SessionStartSource::Resume),
-                model: Some("claude-sonnet".to_string()),
+                transcript_path: Some("/home/u/.claude/projects/-w/sess.jsonl".to_string()),
             },
         ),
         (
             r#"{"hook_event_name":"SessionStart","session_id":"s","cwd":"/w"}"#,
             ClaudeEvent::SessionStart {
                 source: None,
-                model: None,
+                transcript_path: None,
             },
         ),
         (
@@ -178,11 +178,12 @@ fn every_allowlisted_event_round_trips_with_its_r14_fields() {
             },
         ),
         (
-            r#"{"hook_event_name":"SubagentStart","session_id":"s","cwd":"/w","agent_id":"a1","agent_type":"general-purpose","agent_prompt":"investigate"}"#,
+            r#"{"hook_event_name":"SubagentStart","session_id":"s","cwd":"/w","agent_id":"a1","agent_type":"general-purpose","agent_prompt":"investigate","transcript_path":"/home/u/.claude/projects/-w/sess.jsonl"}"#,
             ClaudeEvent::SubagentStart {
                 agent_id: "a1".to_string(),
                 agent_type: Some("general-purpose".to_string()),
                 agent_prompt: Some("investigate".to_string()),
+                transcript_path: Some("/home/u/.claude/projects/-w/sess.jsonl".to_string()),
             },
         ),
         (
@@ -279,21 +280,18 @@ fn every_optional_combination_round_trips_and_omits_none() {
     let mut cases: Vec<OptionalFixture> = Vec::new();
 
     for source_present in [false, true] {
-        for model_present in [false, true] {
-            cases.push((
-                format!(
-                    "{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s\",\"cwd\":\"/w\"{}{}{}",
-                    optional("source", "resume", source_present),
-                    optional("model", "model-a", model_present),
-                    "}"
-                ),
-                ClaudeEvent::SessionStart {
-                    source: source_present.then_some(SessionStartSource::Resume),
-                    model: model_present.then_some("model-a".to_owned()),
-                },
-                vec![("source", source_present), ("model", model_present)],
-            ));
-        }
+        cases.push((
+            format!(
+                "{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s\",\"cwd\":\"/w\"{}{}",
+                optional("source", "resume", source_present),
+                "}"
+            ),
+            ClaudeEvent::SessionStart {
+                source: source_present.then_some(SessionStartSource::Resume),
+                transcript_path: None,
+            },
+            vec![("source", source_present)],
+        ));
     }
 
     for (agent_id_present, agent_type_present) in
@@ -416,6 +414,7 @@ fn every_optional_combination_round_trips_and_omits_none() {
                 agent_id: "agent-a".to_owned(),
                 agent_type: present.then_some("worker".to_owned()),
                 agent_prompt: Some("investigate".to_owned()),
+                transcript_path: None,
             },
             vec![("agent_type", present)],
         ));
@@ -477,7 +476,7 @@ fn every_optional_combination_round_trips_and_omits_none() {
         ));
     }
 
-    assert_eq!(cases.len(), 38);
+    assert_eq!(cases.len(), 36);
     for (input, expected, optional_fields) in cases {
         assert_optional_fixture(input, expected, &optional_fields);
     }
@@ -650,6 +649,33 @@ fn out_of_bounds_ids_paths_and_received_at_are_rejected() {
 }
 
 #[test]
+fn oversized_or_empty_transcript_path_is_rejected_on_both_carrying_events() {
+    let oversized = "/".repeat(MAX_TRANSCRIPT_PATH_LEN + 1);
+    for kind in ["session_start", "subagent_start"] {
+        let extra = if kind == "subagent_start" {
+            ",\"agent_id\":\"a1\""
+        } else {
+            ""
+        };
+        let line = format!(
+            "{{\"protocol_version\":1,\"record\":{{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{{\"kind\":\"{kind}\"{extra},\"transcript_path\":\"{oversized}\"}},\"received_at\":1}}}}"
+        );
+        assert_rejected(&line, DecodeError::OutOfBounds);
+
+        let empty_line = format!(
+            "{{\"protocol_version\":1,\"record\":{{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{{\"kind\":\"{kind}\"{extra},\"transcript_path\":\"\"}},\"received_at\":1}}}}"
+        );
+        assert_rejected(&empty_line, DecodeError::OutOfBounds);
+    }
+
+    let bounded = "/".repeat(MAX_TRANSCRIPT_PATH_LEN);
+    let ok_line = format!(
+        "{{\"protocol_version\":1,\"record\":{{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{{\"kind\":\"session_start\",\"transcript_path\":\"{bounded}\"}},\"received_at\":1}}}}"
+    );
+    assert!(decode_envelope(&ok_line).is_ok());
+}
+
+#[test]
 fn oversized_lines_are_rejected_before_parsing() {
     let pad = "x".repeat(MAX_HOOK_INPUT_BYTES + 1);
     let line = format!(
@@ -706,13 +732,13 @@ fn duplicate_keys_use_the_final_value_at_each_wire_object_level() {
     );
     assert_eq!(decode_envelope(&record).unwrap().record.session_id, "s");
 
-    let event = "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"session_start\",\"model\":\"first\",\"model\":\"last\"},\"received_at\":1}}";
+    let event = "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"session_start\",\"source\":\"startup\",\"source\":\"resume\"},\"received_at\":1}}";
     let decoded = decode_envelope(event).unwrap();
     assert_eq!(
         decoded.record.event,
         ClaudeEvent::SessionStart {
-            source: None,
-            model: Some("last".to_owned())
+            source: Some(SessionStartSource::Resume),
+            transcript_path: None,
         }
     );
 

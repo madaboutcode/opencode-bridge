@@ -22,6 +22,19 @@ sharing the question badge. No event, field, or clearing rule changed —
 only how many distinct `NeedsYou` sub-states one `bool` vs. one enum can
 express.
 
+Widened again 2026-09-16 (T2, `tasks/2026-09-16-session-metadata/design.md`
+P2, amending `docs/specs/dashboard/claude.md` R14/R17): `transcript_path`
+now crosses on `SessionStart`/`SubagentStart` (`hook::ClaudeEvent`'s two
+"(path)" fields), and `ClaudeIngressMapper` may open the file it names to
+learn three facts — title, model, token usage — folded into a
+harness-neutral `CanonicalEventKind::SessionMetadataUpdated` companion event
+alongside whatever the envelope's own primary event already was. This does
+not touch the fifteen-event allowlist, R14's per-event field table, or the
+`ClaudeEvent`/wire schema's existing shape beyond adding the one field to
+two variants — see `hook.rs`'s and `wire.rs`'s own CONTRACT blocks. Three
+new modules split the work per the task design's "keep the two mechanisms
+separable" requirement — see their Component Contracts below.
+
 ## Problem Model
 
 `hook` produces a typed, versioned `ClaudeIpcEnvelope` containing exactly the
@@ -183,6 +196,62 @@ last set; `pending_tool_use_id` is the one round-2 field, read and cleared by
 is still never stored: it is always the current event's own receipt time,
 passed straight to snapshot construction.
 
+### `claude::transcript_tail` — `transcript_tail.rs` (T2, 2026-09-16)
+
+- Reads forward over one transcript file and detects that it was rewritten
+  underneath the reader (inode change, or a length shorter than what was
+  already consumed), resyncing from byte zero when it was. A question about
+  bytes only — no JSON, no session, no Claude concept enters this file, which
+  is what makes `transcript_tail_tests.rs`'s real-file rewrite tests (design
+  acceptance criterion 4) exercise this in isolation from everything else.
+- Does not parse a line, retain more than one pending partial line, or
+  decide what to do about an I/O error — that is `transcript_state.rs`'s
+  call.
+- Compaction, unverified at design time, is now verified (real
+  twice-compacted transcript): it appends an `isCompactSummary` line and
+  continues the same file, never rewriting it. This module's rewrite
+  detection defends against other causes (an external process replacing or
+  truncating the file), not against anything compaction does — see
+  `transcript_tail.rs`'s own module doc.
+
+### `claude::transcript_decode` — `transcript_decode.rs` (T2, 2026-09-16)
+
+- A pure function, one transcript line in, `Option<TranscriptFact>` out:
+  `assistant` lines yield `message.id`/`model`/`usage`, `ai-title` lines
+  yield the title, everything else (including a line this design has no
+  evidenced need to read at all) decodes to `None`.
+- Does not read a file, fold anything across lines, or know what session or
+  subagent the line belongs to.
+
+### `claude::transcript_state` — `transcript_state.rs` (T2, 2026-09-16)
+
+- Combines the two mechanisms above per session: keys usage by
+  `message.id`, never sums per line (design rule 3 — a message split across
+  several content-block lines is stamped with the same whole-call usage on
+  each), and computes a session's `usage_for` as its own fold plus every
+  child's last-known usage recorded under it, retained past that child's
+  `forget_child_reader` (design rule 5) — a session with no children reduces
+  to its own fold alone, so `mapper.rs` calls this the same way for a
+  top-level session and a parent.
+- Does not decide *when* to refresh, derive a subagent's transcript/sidecar
+  path, or read the sidecar itself — all `mapper.rs`'s job, since a path
+  derivation formula and a one-shot JSON read are Claude-specific wiring
+  details this module has no need to know.
+
+### `ClaudeIngressMapper` — `mapper.rs` (T2 addition, 2026-09-16)
+
+`mapper.rs`'s own CONTRACT block is authoritative; in brief, its
+`map_and_publish` (the runtime's sole entry point, per the Layer Stack above)
+performs the T2 transcript step immediately after the envelope's primary
+`CanonicalEvent` is confirmed applied: register a reader on
+`SessionStart`/`SubagentStart`, derive a subagent's own transcript/sidecar
+paths from its parent's crossed path, refresh, and emit up to two
+`SessionMetadataUpdated` companions (the target's own, and — for a
+subagent — its parent's usage rollup), each tagged `EventCause::
+ExternalObservation` and gated on `ClaudeTranscriptState::is_tracked` so a
+session with no transcript involvement never gets a companion at all. Skips
+entirely on `SubagentStop`/`SessionEnd` (design rule 4).
+
 ### `ClaudeAdapter` — `mod.rs`
 
 - Guarantees serialized receipt-order processing from its input channel and
@@ -293,9 +362,11 @@ passed straight to snapshot construction.
   (`PermissionRequest` then a matching `PermissionDenied`), and a mismatched
   `tool_use_id` does not clear an unrelated pending permission (`state.rs`
   unit tests, round 2).
-- `transcript_path`/`agent_transcript_path` never survive any event kind,
-  and any field not named in R14's table is discarded even on a known event
-  (`hook.rs`/`wire.rs` unit tests, `tests/claude_ingress.rs`).
+- `agent_transcript_path` never survives any event kind. `transcript_path`
+  survives only on `SessionStart`/`SubagentStart` (amended 2026-09-16, T2)
+  and is dropped exactly as before on the other thirteen; any field not
+  named in R14's table is discarded even on a known event (`hook.rs`/
+  `wire.rs` unit tests, `tests/claude_ingress.rs`).
 - A tool event carrying `agent_id` creates and updates a distinct subagent
   session, sharing the parent's project identity; `SubagentStop` tombstones
   it independently of the parent; a subagent tool event that arrives before
@@ -309,6 +380,19 @@ passed straight to snapshot construction.
 - A missing project directory degrades one snapshot without stopping the
   task (fixture resolver in `state.rs`; real resolver in integration).
 - Same native id across Claude and OpenCode stays distinct.
+- T2 (2026-09-16): a top-level session's tile shows its real `ai-title` and
+  a `message.id`-keyed usage fold, not a naive per-line sum
+  (`mapper_tests.rs`); a subagent's tile shows its sidecar title
+  (`description` -> `name` -> `agentType`) and model while still running,
+  established at `SubagentStart` (`mapper_tests.rs`); a parent's usage rolls
+  up a live and a tombstoned child's last-known usage
+  (`transcript_state_tests.rs`); a real file truncate, shorter-file replace,
+  and inode swap all recover correct totals (`transcript_tail_tests.rs`);
+  and a child's usage growing that does not change the `message.id`-keyed
+  fold, or a rollup update carrying the identical total, does not renew a
+  session's liveness lease, while a genuine change does
+  (`mapper_tests.rs::parent_rollup_renews_liveness_on_real_change_but_not_
+  on_an_unchanged_reread`).
 
 ## Open Questions
 

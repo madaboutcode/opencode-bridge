@@ -49,11 +49,19 @@ fn envelope(session: &str, event: ClaudeEvent, received_at: u64) -> ClaudeIpcEnv
 }
 
 fn start_envelope(session: &str, received_at: u64) -> ClaudeIpcEnvelope {
+    start_envelope_with_transcript(session, None, received_at)
+}
+
+fn start_envelope_with_transcript(
+    session: &str,
+    transcript_path: Option<&str>,
+    received_at: u64,
+) -> ClaudeIpcEnvelope {
     envelope(
         session,
         ClaudeEvent::SessionStart {
             source: Some(SessionStartSource::Startup),
-            model: None,
+            transcript_path: transcript_path.map(str::to_owned),
         },
         received_at,
     )
@@ -148,12 +156,24 @@ fn subagent_start_envelope(
     agent_type: Option<&str>,
     received_at: u64,
 ) -> ClaudeIpcEnvelope {
+    subagent_start_envelope_with_transcript(session, agent_id, agent_type, None, received_at)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn subagent_start_envelope_with_transcript(
+    session: &str,
+    agent_id: &str,
+    agent_type: Option<&str>,
+    transcript_path: Option<&str>,
+    received_at: u64,
+) -> ClaudeIpcEnvelope {
     envelope(
         session,
         ClaudeEvent::SubagentStart {
             agent_id: agent_id.to_string(),
             agent_type: agent_type.map(str::to_owned),
             agent_prompt: None,
+            transcript_path: transcript_path.map(str::to_owned),
         },
         received_at,
     )
