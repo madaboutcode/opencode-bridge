@@ -87,14 +87,22 @@
 //!   reachable state for a query to observe as "ended" — unlike the Python
 //!   spike, which keeps simulating past that point in one long-lived
 //!   struct.
-//! - **`last_activity_at` is renewed unconditionally on every `apply()`
-//!   call, regardless of `EventCause`** — no branch on which harness or
-//!   observation-vs-event kind produced the event, per this module's
-//!   harness-agnostic contract. This is deliberately broader than the
-//!   Claude spike's own model (which only ever sees `ExternalEvent`-shaped
-//!   facts): an opencode `SessionObserved` reaching `apply()` is still real
-//!   evidence the pipeline is alive for this session, so it renews the
-//!   turn lease exactly like a duplicate hook event does (CLAUDE-T9).
+//! - **`last_activity_at` is renewed by every `ExternalEvent`, and by an
+//!   `ExternalObservation` only when applying it changes semantic state**
+//!   (`tasks/2026-09-16-session-metadata/design.md` rule 2, narrowed from
+//!   this module's original unconditional-renewal design). An
+//!   `ExternalEvent` (every event either harness's hooks/SSE stream ever
+//!   emits) still renews on a no-op duplicate exactly as before (CLAUDE-T9)
+//!   — the narrowing only ever removes renewal from an `ExternalObservation`
+//!   that changed nothing. This exists because `SessionMetadataUpdated`
+//!   (opencode's `SessionInfo` re-fetch, Claude's transcript re-read) is an
+//!   `ExternalObservation` that can fire on an unchanged re-read of a
+//!   session nobody is running anymore; renewing the lease off that would
+//!   hand a *dead* session a full `MAX_LIFETIME` extension from stale bytes,
+//!   in the exact branch that exists to stop tiles showing `Running` for
+//!   hours. An opencode `SessionObserved` that *does* change state is
+//!   unaffected — it is still real evidence the pipeline is alive, so it
+//!   still renews the turn lease.
 //!
 //! CONTRACT: session_state::machine (design §8.5)
 //!
@@ -108,6 +116,14 @@
 //!     start without evicting an existing tool.
 //!   - Attention precedence (§5.2) never inspects a tool name; `NeedsKind`
 //!     always comes from the event.
+//!   - `SessionMetadataUpdated` (`tasks/2026-09-16-session-metadata/
+//!     design.md` rule 1, "enforce structurally") writes only
+//!     `descriptor.wire_title`/`model`/`usage`: its reducer arm
+//!     (`apply_session_metadata_update`) is a free function taking `&mut`
+//!     only those three fields, never `&mut self` — it has no expression
+//!     that could name `Phase`/`active_human_wait`, so it cannot alter
+//!     attention or lifecycle even by mistake, not merely refrain from it.
+//!     Hooks/SSE remain the sole authority for both.
 //!   - `activity_revision`, `last_semantic_change_at`, and publication
 //!     freshness stay distinct: every accepted `ExternalEvent` advances
 //!     `activity_revision` exactly once even when semantically refused or a
@@ -115,17 +131,21 @@
 //!     changes state; only a real semantic/lifecycle change updates
 //!     `last_semantic_change_at`. A newer authoritative source timestamp can
 //!     publish freshness without advancing either marker.
-//!   - Liveness lease (`tasks/2026-09-10-liveness-lease-implementation.plan.md`):
-//!     `last_activity_at` is broad — renewed by *any* event reaching
-//!     `apply()`, including an idempotent duplicate that returns
-//!     `ReduceOutcome::unchanged()` (CLAUDE-T9) — and has exactly one write
-//!     site in the whole codebase for this harness-agnostic core: inside
-//!     `apply()`, the same call site `last_semantic_change_at` is
-//!     conditionally updated. `heartbeat_tick`-originated calls never reach
-//!     this site. [`MAX_LIFETIME_MILLIS`] bounds two independent lease
-//!     bases: a tool's own `started_at` (never renewed by anything else,
-//!     CLAUDE-INV1/T2), and an open turn's `last_activity_at` (renewed by
-//!     any accepted event, never a fixed turn-open time — CLAUDE-INV4).
+//!   - Liveness lease (`tasks/2026-09-10-liveness-lease-implementation.plan.md`,
+//!     narrowed by `tasks/2026-09-16-session-metadata/design.md` rule 2):
+//!     `last_activity_at` is renewed by every accepted `ExternalEvent`,
+//!     including an idempotent duplicate that returns
+//!     `ReduceOutcome::unchanged()` (CLAUDE-T9), and by an
+//!     `ExternalObservation` only when applying it changes semantic state —
+//!     never by an `ExternalObservation` alone (e.g. a `SessionMetadataUpdated`
+//!     re-observation that changes nothing). It has exactly one write site in
+//!     the whole codebase for this harness-agnostic core: inside `apply()`,
+//!     the same call site `last_semantic_change_at` is conditionally updated.
+//!     `heartbeat_tick`-originated calls never reach this site.
+//!     [`MAX_LIFETIME_MILLIS`] bounds two independent lease bases: a tool's
+//!     own `started_at` (never renewed by anything else, CLAUDE-INV1/T2), and
+//!     an open turn's `last_activity_at` (renewed by any accepted event that
+//!     advances activity, never a fixed turn-open time — CLAUDE-INV4).
 //!     Past the bound, `heartbeat_eligible(now)` and `category(now)` stop
 //!     vouching for `Running` without removing or mutating the tracked
 //!     `open_tools`/turn entry and without asserting a tool/turn finished
@@ -142,17 +162,26 @@
 //!   - T01c: `attention()` publishes `Running` only when `liveness_basis().
 //!     category(now) == Category::Running` — never merely because a turn or
 //!     tool is structurally open. At machine time this gate is a consistency
-//!     measure, not the expiry protection: `apply()` renews
-//!     `last_activity_at` to `event.observed_at` before projecting, so
-//!     `category(observed_at)` always reads `Running` while
-//!     `Phase::Running` — any event reaching `apply()`, related or not,
-//!     re-publishes `Running` with a renewed lease (CLAUDE-T9, by design).
-//!     Expiry is detected only by `shell::reclassify`'s render-time
-//!     demotion and `publication.rs`'s heartbeat corrective, both of which
-//!     re-decide through the identical `LivenessBasis::category` at a later
-//!     `now`, using the basis this module captured at publish time, and
-//!     never publish anything themselves (delivery-profile v3: "no expiry
-//!     path can publish `Idle`").
+//!     measure, not the expiry protection: `apply()` queries `category` (and
+//!     therefore `attention()`) at `event.observed_at` for every event that
+//!     renews the lease (rule 2's `activity_advanced`), so `category` always
+//!     reads `Running` while `Phase::Running` and the event renews — any
+//!     such event, related or not, re-publishes `Running` with a renewed
+//!     lease (CLAUDE-T9, by design). An `ExternalObservation` that does
+//!     *not* renew the lease (rule 2) is instead queried at the lease's own
+//!     last real renewal time (`last_activity_at` itself, gap zero) rather
+//!     than the observation's own later `observed_at` — reproducing exactly
+//!     what the last real event already judged, never a fresh judgment of
+//!     its own. This is what keeps a non-renewing observation from ever
+//!     manufacturing a machine-time demotion to the generic `Idle` fallback
+//!     off its own lateness — the module's release bar ("no expiry path can
+//!     publish `Idle`") would otherwise break the moment rule 2 let an event
+//!     reach `attention()` without renewing first. Expiry is detected only
+//!     by `shell::reclassify`'s render-time demotion and `publication.rs`'s
+//!     heartbeat corrective, both of which re-decide through the identical
+//!     `LivenessBasis::category` at a real, later wall-clock `now`, using the
+//!     basis this module captured at publish time, and never publish
+//!     anything themselves.
 //!
 //! EXPECTS:
 //!   - Serialized canonical events (one `apply` call per event, in receipt
@@ -232,7 +261,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::snapshot::{AttentionState, Category, LivenessBasis, NeedsKind, Timestamp};
+use crate::snapshot::{AttentionState, Category, LivenessBasis, NeedsKind, Timestamp, Usage};
 
 pub use super::events::SessionKey;
 use super::events::{
@@ -323,7 +352,9 @@ enum Phase {
     Running {
         turn_basis: TurnBasis,
         open_tools: HashMap<ToolId, OpenTool>,
-        /// Renewed by any event reaching `apply()` while Running — the lease
+        /// Renewed while Running by any event that advances activity (rule
+        /// 2's `activity_advanced`: every `ExternalEvent`, or an
+        /// `ExternalObservation` that changed semantic state) — the lease
         /// basis for `MAX_LIFETIME_MILLIS`. Meaningful only while Running
         /// (an Idle session has no lease to check).
         last_activity_at: Timestamp,
@@ -359,6 +390,13 @@ struct SessionState {
     files_touched: Vec<String>,
     last_user_prompt: Option<String>,
     final_assistant_text: Option<String>,
+    /// `SessionMetadataUpdated`'s model/usage facts (`tasks/2026-09-16-
+    /// session-metadata/design.md`). Title shares `descriptor.wire_title`
+    /// rather than a separate slot — one owner for "this session's title",
+    /// mergeable from either `SessionObserved` (opencode's existing path) or
+    /// `SessionMetadataUpdated` (both harnesses, going forward).
+    model: Option<String>,
+    usage: Option<Usage>,
     activity_revision: u64,
     last_semantic_change_at: Timestamp,
     freshness_at: Timestamp,
@@ -527,6 +565,8 @@ pub struct SessionProjection {
     pub last_user_prompt: Option<String>,
     pub final_assistant_text: Option<String>,
     pub wire_title: Option<String>,
+    pub model: Option<String>,
+    pub usage: Option<Usage>,
     pub created_at: Timestamp,
     /// Latest source/event evidence allowed to refresh the active window.
     /// A synthetic heartbeat overrides this only on its emitted snapshot.
@@ -658,6 +698,8 @@ impl SessionMachine {
                 files_touched: Vec::new(),
                 last_user_prompt: None,
                 final_assistant_text: None,
+                model: None,
+                usage: None,
                 activity_revision: 0,
                 last_semantic_change_at: created_at,
                 freshness_at: created_at,
@@ -735,20 +777,36 @@ impl SessionMachine {
         }
         let was_eligible = self.state.heartbeat_eligible(event.observed_at);
         let outcome = self.reduce(event.kind, event.observed_at);
-        // Liveness lease: broad, renewed by any accepted event reaching
-        // apply() -- including an idempotent duplicate (CLAUDE-T9). This is
-        // the ONLY write site for this field in the whole codebase for this
-        // harness-agnostic core (see the module CONTRACT); heartbeat_tick
-        // must never reach this line. Written before `is_eligible` below so
-        // a turn/tool this same event just opened is judged against its own
-        // fresh basis, not a stale pre-event one. Only meaningful while
-        // Running (containment: an Idle session has no lease to renew).
-        if let Phase::Running {
-            ref mut last_activity_at,
-            ..
-        } = self.state.phase
-        {
-            *last_activity_at = event.observed_at;
+        let activity_advanced = match event.cause {
+            EventCause::ExternalEvent => true,
+            EventCause::ExternalObservation => outcome.semantic_change,
+        };
+        // Liveness lease (`tasks/2026-09-16-session-metadata/design.md` rule
+        // 2): renewed only by an `ExternalEvent`, or an `ExternalObservation`
+        // that produced a semantic change -- exactly `activity_advanced`,
+        // computed above. Narrower than the lease's original design (every
+        // event, including a no-op duplicate, CLAUDE-T9): a
+        // `SessionMetadataUpdated` observation re-derived from a transcript
+        // re-read after a file rewrite must not hand a *dead* session a full
+        // `MAX_LIFETIME` extension off stale bytes. An `ExternalEvent`
+        // (every event either harness's hooks/SSE stream ever emits) is
+        // unaffected -- `activity_advanced` is unconditionally `true` for
+        // it, so CLAUDE-T9's "a duplicate ExternalEvent still renews" holds
+        // exactly as before. This is the ONLY write site for this field in
+        // the whole codebase for this harness-agnostic core (see the module
+        // CONTRACT); heartbeat_tick must never reach this line. Written
+        // before `is_eligible` below so a turn/tool this same event just
+        // opened is judged against its own fresh basis, not a stale
+        // pre-event one. Only meaningful while Running (containment: an
+        // Idle session has no lease to renew).
+        if activity_advanced {
+            if let Phase::Running {
+                ref mut last_activity_at,
+                ..
+            } = self.state.phase
+            {
+                *last_activity_at = event.observed_at;
+            }
         }
         if outcome.semantic_change {
             self.state.last_semantic_change_at = event.observed_at;
@@ -763,22 +821,46 @@ impl SessionMachine {
             self.state.next_heartbeat_due = None;
         }
 
-        let activity_advanced = match event.cause {
-            EventCause::ExternalEvent => true,
-            EventCause::ExternalObservation => outcome.semantic_change,
-        };
         if activity_advanced {
             self.state.activity_revision += 1;
         }
+
+        // Rule 2's corollary: when this event did NOT renew the lease
+        // (`!activity_advanced` — an `ExternalObservation` that changed
+        // nothing, the only way this can happen since `ExternalEvent`
+        // always advances), it must not manufacture new staleness in
+        // `attention()`'s `Category` check either, or a late-arriving
+        // no-op observation on an already-open `Phase::Running` session
+        // would let its own (later) `observed_at` read as an elapsed gap
+        // against the *unrenewed* `last_activity_at`, publishing the
+        // generic `Idle` fallback straight from the machine — a real
+        // expiry judgment made at apply() time, which the module CONTRACT
+        // forbids ("no expiry path can publish `Idle`"; that is
+        // `shell::reclassify`/`publication.rs`'s job alone, both of which
+        // decide at a real, later wall-clock `now`, never here). Querying
+        // at the lease's own last real renewal time instead (gap zero)
+        // reproduces exactly what this same transition would have judged
+        // before this narrowing existed. Only `Phase::Running` needs this:
+        // `attention()`'s `Phase::Idle` branch never consults `now`.
+        let projection_now = if activity_advanced {
+            event.observed_at
+        } else {
+            match self.state.phase {
+                Phase::Running {
+                    last_activity_at, ..
+                } => last_activity_at,
+                Phase::Idle { .. } => event.observed_at,
+            }
+        };
 
         let publication = if outcome.gone {
             Publication::Gone
         } else {
             match event.cause {
-                EventCause::ExternalEvent => Publication::Snapshot(self.project(event.observed_at)),
+                EventCause::ExternalEvent => Publication::Snapshot(self.project(projection_now)),
                 EventCause::ExternalObservation => {
                     if outcome.semantic_change || freshness_advanced {
-                        Publication::Snapshot(self.project(event.observed_at))
+                        Publication::Snapshot(self.project(projection_now))
                     } else {
                         Publication::Silent
                     }
@@ -829,6 +911,18 @@ impl SessionMachine {
             CanonicalEventKind::HumanAttentionResolved { related_tool } => {
                 self.on_human_attention_resolved(related_tool)
             }
+            CanonicalEventKind::SessionMetadataUpdated {
+                title,
+                model,
+                usage,
+            } => apply_session_metadata_update(
+                &mut self.state.descriptor,
+                &mut self.state.model,
+                &mut self.state.usage,
+                title,
+                model,
+                usage,
+            ),
             CanonicalEventKind::TurnEnded {
                 outcome,
                 attention,
@@ -1333,6 +1427,8 @@ impl SessionMachine {
             last_user_prompt: self.state.last_user_prompt.clone(),
             final_assistant_text: self.state.final_assistant_text.clone(),
             wire_title: self.state.descriptor.wire_title.clone(),
+            model: self.state.model.clone(),
+            usage: self.state.usage,
             created_at: self.state.created_at,
             freshness_at: self.state.freshness_at,
             activity_revision: self.state.activity_revision,
@@ -1361,6 +1457,39 @@ fn apply_observed_field<T: PartialEq>(slot: &mut Option<T>, op: ObservedField<T>
                 true
             }
         }
+    }
+}
+
+/// `tasks/2026-09-16-session-metadata/design.md` rule 1, enforced
+/// structurally: a free function, not a `SessionMachine`/`SessionState`
+/// method, taking `&mut` only the three fields `SessionMetadataUpdated` may
+/// write. It has no `&mut self` and therefore no expression that could name
+/// `phase` or `active_human_wait` even by mistake — the compiler rejects any
+/// attempt to widen this signature back to `&mut self`-shaped access without
+/// changing the call site (`reduce`'s `SessionMetadataUpdated` arm, which
+/// borrows `self.state.descriptor`/`.model`/`.usage` as three disjoint
+/// fields). This is "unable to write `Phase`/attention", not merely "written
+/// to refrain from it" — the weaker guarantee a `#[test]` alone would give.
+/// Title merges into the same `descriptor.wire_title` slot `SessionObserved`
+/// already merges into (one owner for "this session's title"); model/usage
+/// are this event's own fields. A `Keep` on every field is a semantic no-op.
+fn apply_session_metadata_update(
+    descriptor: &mut Descriptor,
+    model: &mut Option<String>,
+    usage: &mut Option<Usage>,
+    title: ObservedField<String>,
+    new_model: ObservedField<String>,
+    new_usage: ObservedField<Usage>,
+) -> ReduceOutcome {
+    let mut changed = false;
+    changed |= apply_observed_field(&mut descriptor.wire_title, title);
+    changed |= apply_observed_field(model, new_model);
+    changed |= apply_observed_field(usage, new_usage);
+
+    if changed {
+        ReduceOutcome::changed()
+    } else {
+        ReduceOutcome::unchanged()
     }
 }
 

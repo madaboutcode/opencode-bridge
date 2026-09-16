@@ -125,6 +125,8 @@ mod tests {
             attention: AttentionState::running_at(Timestamp::from_epoch_millis(created_at_ms)),
             current_action: None,
             wire_title: None,
+            model: None,
+            usage: None,
             final_assistant_text: None,
             last_user_prompt: None,
             files_touched: vec![],

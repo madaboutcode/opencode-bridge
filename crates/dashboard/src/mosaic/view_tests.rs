@@ -31,6 +31,8 @@ fn base_snapshot(
         attention,
         current_action: None,
         wire_title: None,
+        model: None,
+        usage: None,
         final_assistant_text: None,
         last_user_prompt: None,
         files_touched: vec![],

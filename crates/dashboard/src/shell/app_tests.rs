@@ -15,6 +15,8 @@ fn snap(session: &str, project: &str) -> SessionSnapshot {
         attention: AttentionState::running_at(Timestamp::from_epoch_millis(0)),
         current_action: None,
         wire_title: None,
+        model: None,
+        usage: None,
         final_assistant_text: None,
         last_user_prompt: None,
         files_touched: vec![],

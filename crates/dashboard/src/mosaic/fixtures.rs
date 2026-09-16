@@ -75,6 +75,8 @@ impl Builder {
             attention,
             current_action: current_action.map(String::from),
             wire_title: wire_title.map(String::from),
+            model: None,
+            usage: None,
             final_assistant_text: final_assistant_text.map(String::from),
             last_user_prompt: last_user_prompt.map(String::from),
             files_touched: files_touched.into_iter().map(String::from).collect(),

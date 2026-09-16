@@ -137,6 +137,8 @@ fn snapshot_from(projection: SessionProjection, last_updated: Timestamp) -> Sess
         attention: projection.attention,
         current_action: projection.current_action,
         wire_title: projection.wire_title,
+        model: projection.model,
+        usage: projection.usage,
         final_assistant_text: projection.final_assistant_text,
         last_user_prompt: projection.last_user_prompt,
         files_touched: projection.files_touched,

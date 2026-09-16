@@ -304,6 +304,33 @@ impl LivenessBasis {
     }
 }
 
+/// Token usage totals for one session (`tasks/2026-09-16-session-metadata/
+/// design.md`). Harness-neutral counts, already folded/typed by the adapter
+/// that observed them (Claude: per-`message.id` fold over its transcript;
+/// opencode: `SessionInfo.tokens`, typed instead of left as `Value`) — this
+/// type carries no notion of how it was computed. Display-only: no cost/
+/// dollar figure is derived from these counts (out of scope, design.md
+/// "Out of scope").
+///
+/// `reasoning_tokens` was not in the design's original four-field shape
+/// (modeled on Anthropic's `Message.usage`, which has no such bucket —
+/// Claude counts extended-thinking tokens inside `output_tokens`). Added
+/// after live-verifying opencode2's real `/api/session` response, which
+/// reports `tokens.reasoning` as a distinct count alongside `input`/
+/// `output`/`cache.{read,write}` — sometimes larger than input+output
+/// combined for a reasoning-heavy model. Omitting it would silently
+/// undercount total usage for exactly the harness this field exists to
+/// serve honestly; `0` (via `Default`) is correct for a source (Claude)
+/// that has no such fact.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub reasoning_tokens: u64,
+}
+
 /// `NeedsYou`'s sub-state (widened from a `question: bool` flag): a plain
 /// nudge, an open question, or a permission prompt. Produced by both
 /// adapters: Claude's `claude/mapper.rs` (`PermissionRequest`/
@@ -336,6 +363,16 @@ pub struct SessionSnapshot {
     pub current_action: Option<String>,
     /// The harness's own session title/description, verbatim.
     pub wire_title: Option<String>,
+    /// The model currently (or most recently) running this session
+    /// (`tasks/2026-09-16-session-metadata/design.md`). `None` until the
+    /// harness has reported one.
+    pub model: Option<String>,
+    /// Token usage totals (`tasks/2026-09-16-session-metadata/design.md`).
+    /// For a Claude session with subagents, this is the session's own fold
+    /// plus its children's last-known totals, retained past each child's
+    /// tombstone (design rule 5) — a live child's own tile still shows only
+    /// its own usage. `None` until the harness has reported any.
+    pub usage: Option<Usage>,
     /// The most recent completed turn's final assistant text — feeds the
     /// question/needs-you elastic blocks (`layout.md` R5.3). `None` if no
     /// turn has completed yet, or the adapter hasn't fetched it (see

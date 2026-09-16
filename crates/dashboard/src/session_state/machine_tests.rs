@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::snapshot::{AttentionState, NeedsKind, Timestamp};
+use crate::snapshot::{AttentionState, NeedsKind, Timestamp, Usage};
 
 fn key() -> SessionKey {
     SessionKey::new(1)
@@ -2407,6 +2407,240 @@ fn primary_uncorrelated_nudge_overrides_terminal_question() {
         "a Primary uncorrelated wait is a live prompt and must override any terminal -- got {:?}",
         p.attention
     );
+}
+
+/// `tasks/2026-09-16-session-metadata/design.md` rule 1: the reducer arm
+/// writes only title/model/usage and never touches attention/`Phase` — a
+/// `SessionMetadataUpdated` arriving mid-turn must not move the turn's own
+/// `turn_started` basis or its `Running` badge.
+#[test]
+fn session_metadata_updated_sets_facts_without_touching_attention_or_phase() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+
+    let usage = Usage {
+        input_tokens: 100,
+        output_tokens: 20,
+        cache_read_tokens: 5,
+        cache_creation_tokens: 1,
+        reasoning_tokens: 0,
+    };
+    let t = m.apply(
+        ev(
+            CanonicalEventKind::SessionMetadataUpdated {
+                title: ObservedField::Set("My Session".to_string()),
+                model: ObservedField::Set("claude-opus".to_string()),
+                usage: ObservedField::Set(usage),
+            },
+            5,
+        ),
+        now,
+    );
+    assert!(t.semantic_change);
+    let p = expect_snapshot(t.publication);
+    assert_eq!(p.wire_title.as_deref(), Some("My Session"));
+    assert_eq!(p.model.as_deref(), Some("claude-opus"));
+    assert_eq!(p.usage, Some(usage));
+    match p.attention {
+        AttentionState::Running { turn_started, .. } => {
+            assert_eq!(
+                turn_started,
+                ts(0),
+                "the turn's own basis must not move on a metadata update"
+            );
+        }
+        other => panic!("expected the turn to still be Running, got {other:?}"),
+    }
+}
+
+/// `Keep` on every field is a no-op; `Clear` removes a previously set fact
+/// without disturbing the others.
+#[test]
+fn session_metadata_updated_keep_preserves_and_clear_removes() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    let usage = Usage {
+        input_tokens: 1,
+        output_tokens: 2,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        reasoning_tokens: 0,
+    };
+    m.apply(
+        ev(
+            CanonicalEventKind::SessionMetadataUpdated {
+                title: ObservedField::Set("title".to_string()),
+                model: ObservedField::Set("model-a".to_string()),
+                usage: ObservedField::Set(usage),
+            },
+            0,
+        ),
+        now,
+    );
+
+    let t2 = m.apply(
+        ev(
+            CanonicalEventKind::SessionMetadataUpdated {
+                title: ObservedField::Keep,
+                model: ObservedField::Clear,
+                usage: ObservedField::Keep,
+            },
+            1,
+        ),
+        now,
+    );
+    assert!(t2.semantic_change, "clearing model is a real change");
+    let p2 = expect_snapshot(t2.publication);
+    assert_eq!(
+        p2.wire_title.as_deref(),
+        Some("title"),
+        "Keep must preserve"
+    );
+    assert_eq!(p2.model, None, "Clear must remove");
+    assert_eq!(p2.usage, Some(usage), "Keep must preserve");
+
+    let t3 = m.apply(
+        ev(
+            CanonicalEventKind::SessionMetadataUpdated {
+                title: ObservedField::Keep,
+                model: ObservedField::Keep,
+                usage: ObservedField::Keep,
+            },
+            2,
+        ),
+        now,
+    );
+    assert!(
+        !t3.semantic_change,
+        "an all-Keep update is a semantic no-op"
+    );
+}
+
+/// Design rule 2: a `SessionMetadataUpdated` `ExternalObservation` that
+/// establishes no fact (all `Keep`) must not renew the activity lease, even
+/// though it still advances window freshness (a later `observed_at` than
+/// anything seen so far). This is the exact scenario rule 2 exists to stop:
+/// a transcript re-read on a session nobody is running anymore must not hand
+/// it a fresh `MAX_LIFETIME` extension off stale bytes.
+#[test]
+fn session_metadata_observation_that_changes_nothing_does_not_renew_lease() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    let t1 = m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    assert_eq!(last_activity_at(&m), ts(0));
+
+    let far_future = MAX_LIFETIME_MILLIS + 1000;
+    let t2 = m.apply(
+        observation(
+            far_future,
+            CanonicalEventKind::SessionMetadataUpdated {
+                title: ObservedField::Keep,
+                model: ObservedField::Keep,
+                usage: ObservedField::Keep,
+            },
+        ),
+        now,
+    );
+
+    assert!(
+        !t2.activity_advanced,
+        "a no-op ExternalObservation must not advance activity"
+    );
+    assert!(!t2.semantic_change);
+    assert_eq!(
+        t2.activity_revision, t1.activity_revision,
+        "activity_revision must not move on a non-advancing observation"
+    );
+    assert_eq!(
+        last_activity_at(&m),
+        ts(0),
+        "TARGET rule 2: the lease must not renew off a metadata re-observation \
+         that established no fact"
+    );
+
+    // The observation's own (later) timestamp must not itself manufacture a
+    // machine-time demotion to the generic Idle fallback -- the published
+    // attention must still read exactly what the last real event judged.
+    let p2 = expect_snapshot(t2.publication);
+    match p2.attention {
+        AttentionState::Running { turn_started, .. } => assert_eq!(turn_started, ts(0)),
+        other => panic!(
+            "a non-renewing observation must not demote a live turn to {other:?} \
+             at machine/apply time -- that is shell::reclassify's job alone"
+        ),
+    }
+
+    // A real, later wall-clock query (mirroring shell::reclassify) still
+    // correctly reads the session as stale -- rule 2 stops the metadata
+    // event from *manufacturing* freshness, it does not hide real staleness
+    // from render-time.
+    assert_eq!(
+        m.state.category(ts(far_future)),
+        Category::Stale,
+        "the underlying lease must still be honestly expired for a real, later query"
+    );
+}
+
+/// The narrowing in rule 2 is conditional, not blanket: an `ExternalObservation`
+/// that DOES establish a fact still renews the lease exactly like any other
+/// accepted event.
+#[test]
+fn session_metadata_observation_with_semantic_change_still_renews_lease() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+
+    let t2 = m.apply(
+        observation(
+            100,
+            CanonicalEventKind::SessionMetadataUpdated {
+                title: ObservedField::Keep,
+                model: ObservedField::Set("claude-opus".to_string()),
+                usage: ObservedField::Keep,
+            },
+        ),
+        now,
+    );
+    assert!(t2.semantic_change);
+    assert!(t2.activity_advanced);
+    assert_eq!(last_activity_at(&m), ts(100));
+}
+
+/// Same claim as the sibling test above (rule 2's narrowing is conditional,
+/// not blanket), but with `SessionObserved` as the vehicle instead of
+/// `SessionMetadataUpdated` — the event opencode's production adapter
+/// actually emits as an `ExternalObservation`. The mechanism both tests
+/// exercise is cause-level (`activity_advanced`, gated on `EventCause`/
+/// `semantic_change` alone, never on which `CanonicalEventKind` carried
+/// them), so this is a regression guard for that emitting path specifically,
+/// not a claim that the mechanism itself differs per event kind.
+#[test]
+fn session_observed_with_semantic_change_still_renews_lease() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+
+    let t2 = m.apply(
+        observation(
+            100,
+            CanonicalEventKind::SessionObserved {
+                source_updated_at: ts(100),
+                descriptor: DescriptorObservation {
+                    wire_title: ObservedField::Set("opencode title".to_string()),
+                },
+                turn: ObservedTurn::NoTurnFact,
+                content: ContentObservation {
+                    last_user_prompt: ObservedField::Keep,
+                    final_assistant_text: ObservedField::Keep,
+                },
+            },
+        ),
+        now,
+    );
+    assert!(t2.semantic_change);
+    assert!(t2.activity_advanced);
+    assert_eq!(last_activity_at(&m), ts(100));
 }
 
 #[test]
