@@ -264,7 +264,13 @@ pub fn draw(
     }
 }
 
-fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
+/// `pub(crate)` (not module-private) so `json_stream::dto::build_snapshot`
+/// can reuse this exact TUI aggregate-counting rule for `layout.counts`
+/// (`tasks/2026-09-18-agentgrid-json-state-stream.requirements.md` R29 —
+/// "same aggregate semantics as the TUI") rather than re-deriving it. Pure
+/// visibility change; the function's own logic and this module's other
+/// behavior are unchanged.
+pub(crate) fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
     let mut hc = HeaderCounts::default();
     for project in projects {
         hc.projects += 1;

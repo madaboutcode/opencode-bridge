@@ -1,0 +1,3 @@
+# Deferred findings — agentgrid-json-state-stream
+
+- `project_identity`'s `std::collections::hash_map::DefaultHasher` is not guaranteed stable across Rust compiler/toolchain versions (only within one binary/process) · consequence: a consumer that persists project ids across an `agentgrid` binary upgrade could see silent id changes with no `schema_version` bump · deferral assumption: the v1 first consumer is testing/debugging (delivery profile v1.1 scope), which never persists ids across upgrades · promotion trigger: a consumer requests persistent cross-upgrade project-id stability · source task: T01.

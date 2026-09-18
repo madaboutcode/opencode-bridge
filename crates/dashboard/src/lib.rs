@@ -19,12 +19,18 @@
 //! `logging` is the two-tier debug/observability log
 //! (`logging/DESIGN.md`) — file-only, never stdout/stderr, consumed by
 //! `main.rs` at startup and by ingress/mapper/state-machine call sites in
-//! `opencode`, `claude`, and `session_state`.
+//! `opencode`, `claude`, and `session_state`. `json_stream` is the
+//! `agentgrid --json` public wire contract (`tasks/2026-09-18-agentgrid-
+//! json-state-stream.requirements.md` R6) — its own dedicated DTO types and
+//! the pure mapping function that builds them from `snapshot`/`mosaic`/
+//! `health`'s already-classified state; harness-agnostic, consuming only
+//! those modules' public surfaces.
 
 pub mod adapter;
 mod adapter_identity;
 pub mod claude;
 pub mod health;
+pub mod json_stream;
 pub mod logging;
 pub mod mosaic;
 pub mod naming;
