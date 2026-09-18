@@ -1,14 +1,15 @@
 //! `agentgrid --json` — the versioned public NDJSON state stream
 //! (`tasks/2026-09-18-agentgrid-json-state-stream.requirements.md` R6).
-//! This module owns only the public wire types ([`dto`]) and the pure
-//! mapping function that builds them from the crate's existing classified
-//! state; the event loop, stdout sink, and CLI wiring that turn a stream of
-//! `SessionEvent`s into a stream of these records are a later task's job
-//! (`tasks/2026-09-18-agentgrid-json-state-stream/contracts/T01-json-dto-
-//! and-mapping.md` Boundaries — this task owns `dto.rs`/`mod.rs` only, never
-//! a `sink`/`run` submodule).
+//! [`dto`] owns the public wire types and the pure mapping function that
+//! builds them from the crate's existing classified state (T01); [`sink`]
+//! owns stdout and the M1 one-shot event-loop skeleton that calls it from
+//! real `SessionEvent`s (T02, `tasks/2026-09-18-agentgrid-json-state-
+//! stream/contracts/T02-json-cli-wiring-and-first-snapshot.md`). Repeated
+//! emission on semantic state change (M2) and the error/shutdown record
+//! lifecycle (M3) are later milestones' jobs.
 //!
-//! CONTRACT: json_stream (requirements R6, R13-R15, R17-R31, R40)
+//! CONTRACT: json_stream (requirements R2-R4, R6, R7, R13-R15, R17-R31,
+//! R40, R45, R50)
 //!
 //! GUARANTEES:
 //!   - Every public type in [`dto`] derives `Serialize` only, never
@@ -37,6 +38,13 @@
 //!     needs_you / idle-or-stale) to the wider raw-session input that count
 //!     needs. This is the one aggregate-counting exception, not a second
 //!     attention/layout classifier.
+//!   - [`sink::run`] writes exactly one JSON line to stdout, flushed
+//!     immediately (R4), and nothing else ever reaches stdout (R2, R45) —
+//!     see `sink`'s own CONTRACT block.
+//!   - `main.rs`'s `--json` flag routes to [`sink::run`] instead of
+//!     `dashboard::shell::run` through the exact same opencode2 pairing
+//!     and adapter setup as the TUI path — no separate discovery
+//!     mechanism — and TUI behavior without the flag is unchanged (R50).
 //!
 //! EXPECTS:
 //!   - Callers pass `sessions` already drained from `LiveState` (or
@@ -49,5 +57,7 @@
 //!     fallback the TUI itself falls back to, it does not panic.
 
 pub mod dto;
+pub mod sink;
 
 pub use dto::build_snapshot;
+pub use sink::run;

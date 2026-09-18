@@ -5,6 +5,11 @@
 //! opencode adapter (T09), and hands its event channel to the interactive
 //! shell (T12, `dashboard::shell::run`), which owns the terminal from that
 //! point on.
+//!
+//! T02 (`tasks/2026-09-18-agentgrid-json-state-stream/contracts/
+//! T02-json-cli-wiring-and-first-snapshot.md`): `--json` routes to
+//! `dashboard::json_stream::run` instead, through the exact same pairing/
+//! adapter setup below — no separate discovery mechanism (R50).
 
 use std::process::ExitCode;
 
@@ -88,12 +93,6 @@ fn main() -> ExitCode {
         );
     }
 
-    // Native quota integration performs one startup discovery pass and then
-    // starts the provider-neutral scheduler before the shell owns the thread.
-    // `quota_refresh_tx` is the shell's handle for the manual `r` refresh
-    // key (`docs/specs/dashboard/interactions.md` R8.2).
-    let (quota_rx, quota_refresh_tx) = rt.block_on(dashboard::quota::spawn_native_poller());
-
     // T1's shared reporter constructor hands the same health channel to the
     // adapter; the adapter owns the receiving side of its observations.
     let adapter = Box::new(OpencodeAdapter::with_health_reporter(
@@ -110,11 +109,35 @@ fn main() -> ExitCode {
         adapter.run(tx)
     };
 
-    // Blocking, not async: the shell owns this thread with a classic
-    // poll/tick terminal loop while the adapter's own tasks keep running on
-    // the runtime's other worker threads (`shell::app`'s own doc comment
-    // explains why).
-    let result = dashboard::shell::run(rx, quota_rx, quota_refresh_tx, health_rx);
+    // `--json` (T02) routes to the json_stream sink instead of the TUI,
+    // through the identical setup above — pairing, Claude listener,
+    // opencode adapter — so this is the same real-adapter proof the TUI
+    // path gets, not a second discovery mechanism (R50).
+    let result = if is_json_command() {
+        rt.block_on(dashboard::json_stream::run(
+            rx,
+            health_rx,
+            env!("CARGO_PKG_VERSION"),
+        ))
+    } else {
+        // Native quota integration performs one startup discovery pass and
+        // then starts the provider-neutral scheduler; `quota_refresh_tx` is
+        // the shell's handle for the manual `r` refresh key
+        // (`docs/specs/dashboard/interactions.md` R8.2). Only reached on
+        // the TUI path (T02): quota is a physically separate feature
+        // `json_stream`'s DTOs never surface (R31 excludes token/quota
+        // details), not part of the pairing/adapter setup R50 requires
+        // reuse of — and its Claude provider's macOS Keychain read blocks
+        // indefinitely without a tty to answer an access prompt on, a
+        // real, pre-existing condition (see this task's gate report)
+        // `--json`'s non-interactive contract must never hit.
+        let (quota_rx, quota_refresh_tx) = rt.block_on(dashboard::quota::spawn_native_poller());
+        // Blocking, not async: the shell owns this thread with a classic
+        // poll/tick terminal loop while the adapter's own tasks keep
+        // running on the runtime's other worker threads (`shell::app`'s
+        // own doc comment explains why).
+        dashboard::shell::run(rx, quota_rx, quota_refresh_tx, health_rx)
+    };
 
     // T04: stop the Claude listener and adapter tasks before the runtime
     // drops so their socket cleanup and shutdown are deterministic
@@ -140,6 +163,14 @@ fn main() -> ExitCode {
 /// (`claude.md` R11).
 fn is_claude_hook_command() -> bool {
     std::env::args().nth(1).as_deref() == Some(dashboard::claude::command::HOOK_COMMAND)
+}
+
+/// T02: `--json` anywhere in argv selects `json_stream::run` over the TUI,
+/// same style as `--icons=plain`/`--no-nerd-font` above (`resolve_icon_mode`)
+/// rather than `is_claude_hook_command`'s exact-first-arg match — `--json`
+/// is a mode flag alongside icon flags, not a distinct subcommand.
+fn is_json_command() -> bool {
+    std::env::args().any(|a| a == "--json")
 }
 
 /// T04: bind the Claude user-scoped listener and start both Claude tasks
