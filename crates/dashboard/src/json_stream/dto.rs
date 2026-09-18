@@ -7,22 +7,28 @@
 //! other internal type. Every type derives `Serialize` only, never
 //! `Deserialize` (R14 governs what a *consumer* does with unknown fields;
 //! this crate never parses its own wire format back in).
+//!
+//! [`build_snapshot`] composes the wire [`SnapshotRecord`] from
+//! [`comparable::build_snapshot_core`] (T03's single classification/layout
+//! mapping pass, structurally incapable of holding a volatile field — see
+//! that module's own doc comment) plus the handful of volatile fields
+//! (`sequence`, `emitted_at`, every `*_age_secs`/`*_at`) it samples at this
+//! call site, once, and nowhere else.
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use serde::Serialize;
 
 use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
-use crate::mosaic::compute_header_counts;
 use crate::mosaic::report::HeaderCounts;
-use crate::mosaic::view::{self, ProjectView, SessionView, State as ViewState, SubagentView};
+use crate::mosaic::view::State as ViewState;
 use crate::naming::NamingClaimMap;
-use crate::shell::reclassify::reclassify;
 use crate::shell::window::Window;
 use crate::snapshot::{
     AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
 };
+
+use super::comparable;
 
 /// R13's `schema_version` — bump only alongside a breaking field/type/
 /// semantic change (R15).
@@ -72,7 +78,9 @@ pub enum WindowDto {
 }
 
 impl WindowDto {
-    fn from_window(window: Window) -> Self {
+    /// `pub(crate)`: [`comparable::build_snapshot_core`] is this function's
+    /// only other caller (T03).
+    pub(crate) fn from_window(window: Window) -> Self {
         match window {
             Window::Minutes(minutes) => WindowDto::Minutes {
                 seconds: u64::from(minutes) * 60,
@@ -98,7 +106,7 @@ pub struct ClassificationDto {
 /// project's canonical path (never the path itself — R31 forbids absolute
 /// project paths); `name` is the same generated display name `layout`
 /// shows for this project.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InventoryProjectDto {
     pub id: String,
     pub name: String,
@@ -172,7 +180,7 @@ pub struct InventoryDto {
 /// `mosaic::view::SubagentView`, the type this is mapped from, carries none
 /// either (only `nick`/`action`/`state`); a consumer that needs a subagent's
 /// stable identity reads `inventory.sessions` instead.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LayoutSubagentDto {
     pub name: String,
     pub action: String,
@@ -181,7 +189,7 @@ pub struct LayoutSubagentDto {
 }
 
 /// R25/R26's top-level layout session entry.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LayoutSessionDto {
     pub id: String,
     pub name: String,
@@ -193,14 +201,14 @@ pub struct LayoutSessionDto {
 
 /// R24's layout project entry. Hidden inventory records (all-idle projects,
 /// idle top-level sessions, idle subagents) are absent here (R27).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LayoutProjectDto {
     pub id: String,
     pub name: String,
     pub sessions: Vec<LayoutSessionDto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LayoutDto {
     pub projects: Vec<LayoutProjectDto>,
     pub counts: CountsDto,
@@ -288,12 +296,17 @@ pub struct SnapshotRecord {
 }
 
 /// Builds one complete `snapshot` record (R17) from `sessions` (not yet
-/// reclassified — this function runs `shell::reclassify::reclassify` itself,
-/// exactly once, so every caller gets the same window/liveness demotion),
-/// `naming` (already expected to have claimed every session in `sessions`),
-/// the active `window`, an already-derived `health`, the render-time clock
-/// `now`, the caller-owned `sequence` counter (R13), and the running
-/// `agentgrid_version` string.
+/// reclassified — [`comparable::build_snapshot_core`] runs
+/// `shell::reclassify::reclassify` itself, exactly once, so every caller
+/// gets the same window/liveness demotion), `naming` (already expected to
+/// have claimed every session in `sessions`), the active `window`, an
+/// already-derived `health`, the render-time clock `now`, the caller-owned
+/// `sequence` counter (R13), and the running `agentgrid_version` string.
+///
+/// Composes the wire record from [`comparable::build_snapshot_core`] (the
+/// single classification/layout mapping pass, T03) plus the volatile
+/// fields — `sequence`, `emitted_at`, and every `*_age_secs`/`*_at` pair —
+/// sampled here, at this call site, and nowhere else.
 #[allow(clippy::too_many_arguments)]
 pub fn build_snapshot(
     sessions: Vec<SessionSnapshot>,
@@ -304,133 +317,64 @@ pub fn build_snapshot(
     sequence: u64,
     agentgrid_version: &str,
 ) -> SnapshotRecord {
-    let reclassified = reclassify(sessions, now, window);
+    let core =
+        comparable::build_snapshot_core(sessions, naming, window, health, now, agentgrid_version);
 
-    let inventory_sessions: Vec<InventorySessionDto> = reclassified
-        .iter()
-        .map(|s| inventory_session(s, naming, now))
-        .collect();
-
-    // `build_projects` needs an activity map (`mosaic::ACTIVITY_BUCKETS`
-    // sparkline data) it never uses here — this DTO carries no sparkline
-    // field (out of the R21/R31 field list), so an empty map is correct,
-    // not a stand-in for missing data (mirrors `examples/mosaic_dump.rs`'s
-    // own empty-map fixture use).
-    let activity = HashMap::new();
-    let projects = view::build_projects(&reclassified, naming, now, &activity);
-
-    let inventory_projects: Vec<InventoryProjectDto> = projects
-        .iter()
-        .map(|p| InventoryProjectDto {
-            id: project_identity(&p.project_id),
-            name: p.name.clone(),
-        })
-        .collect();
-
-    let inventory_counts = fold_counts(
-        inventory_sessions.iter().map(|s| s.classification.state),
-        inventory_projects.len(),
-    );
-
-    // Calls the TUI's own header-aggregate function directly (R29 — "same
-    // aggregate semantics as the TUI"), rather than re-deriving the fold:
-    // `layout.counts` and the TUI header consume the exact same `&[
-    // ProjectView]` shape, so there's no reason to duplicate the rule here.
-    let layout_counts = CountsDto::from(compute_header_counts(&projects));
-
-    let layout_projects: Vec<LayoutProjectDto> = projects
-        .iter()
-        .filter(|p| !p.is_all_idle())
-        .map(layout_project)
+    let inventory_sessions: Vec<InventorySessionDto> = core
+        .inventory
+        .sessions
+        .into_iter()
+        .map(|s| decorate_inventory_session(s, now))
         .collect();
 
     SnapshotRecord {
-        schema_version: SCHEMA_VERSION,
-        record_type: "snapshot",
+        schema_version: core.schema_version,
+        record_type: core.record_type,
         sequence,
         emitted_at: iso8601(now),
-        agentgrid_version: agentgrid_version.to_string(),
-        window: WindowDto::from_window(window),
+        agentgrid_version: core.agentgrid_version,
+        window: core.window,
         inventory: InventoryDto {
-            projects: inventory_projects,
+            projects: core.inventory.projects,
             sessions: inventory_sessions,
-            counts: inventory_counts,
+            counts: core.inventory.counts,
         },
-        layout: LayoutDto {
-            projects: layout_projects,
-            counts: layout_counts,
-        },
-        health: health_dto(health, now),
+        layout: core.layout,
+        health: health_dto(&core.health, health, now),
     }
 }
 
-fn inventory_session(
-    snapshot: &SessionSnapshot,
-    naming: &NamingClaimMap,
+/// Adds the one volatile inventory field (`last_activity_age_secs`, R37/
+/// R39) to an already-built [`comparable::InventorySessionCore`] — every
+/// other field is a straight move, not a second derivation.
+fn decorate_inventory_session(
+    core: comparable::InventorySessionCore,
     now: Timestamp,
 ) -> InventorySessionDto {
-    let (state, needs_kind) = from_attention(&snapshot.attention);
     InventorySessionDto {
-        id: session_identity(&snapshot.session_id),
-        source: snapshot.session_id.harness.0.to_string(),
-        project_id: project_identity(&snapshot.project_id),
-        parent_id: snapshot.parent_id.as_ref().map(session_identity),
-        name: display_name(naming, &snapshot.session_id),
-        last_activity_at: snapshot.last_updated.epoch_millis(),
-        last_activity_age_secs: elapsed_secs(now, snapshot.last_updated),
-        created_at: snapshot.created_at.epoch_millis(),
-        current_action: snapshot.current_action.clone(),
-        wire_title: snapshot.wire_title.clone(),
-        model: snapshot.model.clone(),
-        recent_actions: snapshot.recent_actions.clone(),
-        classification: ClassificationDto {
-            state,
-            needs_kind,
-            visible: state != SessionState::Idle,
-        },
-    }
-}
-
-fn layout_project(p: &ProjectView) -> LayoutProjectDto {
-    LayoutProjectDto {
-        id: project_identity(&p.project_id),
-        name: p.name.clone(),
-        sessions: p
-            .sessions
-            .iter()
-            .filter(|s| from_view_state(s.state).0 != SessionState::Idle)
-            .map(layout_session)
-            .collect(),
-    }
-}
-
-fn layout_session(s: &SessionView) -> LayoutSessionDto {
-    let (state, needs_kind) = from_view_state(s.state);
-    LayoutSessionDto {
-        id: session_identity(&s.session_id),
-        name: s.nick.clone(),
-        state,
-        needs_kind,
-        current_action: s.action.clone(),
-        subagents: s.subs.iter().map(layout_subagent).collect(),
-    }
-}
-
-fn layout_subagent(s: &SubagentView) -> LayoutSubagentDto {
-    let (state, needs_kind) = from_view_state(s.state);
-    LayoutSubagentDto {
-        name: s.nick.clone(),
-        action: s.action.clone(),
-        state,
-        needs_kind,
+        id: core.id,
+        source: core.source,
+        project_id: core.project_id,
+        parent_id: core.parent_id,
+        name: core.name,
+        last_activity_at: core.last_activity_at.epoch_millis(),
+        last_activity_age_secs: elapsed_secs(now, core.last_activity_at),
+        created_at: core.created_at.epoch_millis(),
+        current_action: core.current_action,
+        wire_title: core.wire_title,
+        model: core.model,
+        recent_actions: core.recent_actions,
+        classification: core.classification,
     }
 }
 
 /// `AttentionState`'s variant already *is* the classification (post-
 /// `reclassify`, it carries every window/liveness judgment already made) —
 /// this is a format translation into the DTO's public enum, not a second
-/// classifier.
-fn from_attention(attention: &AttentionState) -> (SessionState, Option<NeedsKindDto>) {
+/// classifier. `pub(crate)`: [`comparable::build_snapshot_core`] is this
+/// function's only other caller (T03 — the comparable core and the wire
+/// DTO share one classification translation, never two).
+pub(crate) fn from_attention(attention: &AttentionState) -> (SessionState, Option<NeedsKindDto>) {
     match *attention {
         AttentionState::Running { .. } => (SessionState::Running, None),
         AttentionState::Stale { .. } => (SessionState::Stale, None),
@@ -443,7 +387,8 @@ fn from_attention(attention: &AttentionState) -> (SessionState, Option<NeedsKind
 
 /// Same translation as [`from_attention`], from `mosaic::view::State`
 /// instead — the render-time model `build_projects` already computed.
-fn from_view_state(state: ViewState) -> (SessionState, Option<NeedsKindDto>) {
+/// `pub(crate)` for the same reason as [`from_attention`].
+pub(crate) fn from_view_state(state: ViewState) -> (SessionState, Option<NeedsKindDto>) {
     match state {
         ViewState::Running => (SessionState::Running, None),
         ViewState::Stale => (SessionState::Stale, None),
@@ -464,8 +409,12 @@ fn from_view_state(state: ViewState) -> (SessionState, Option<NeedsKindDto>) {
 /// fold. This function exists only because `compute_header_counts` can't
 /// serve `inventory.counts`: it never looks at `ProjectView.subs`, so an
 /// idle subagent `build_projects` already dropped from its tree would go
-/// uncounted.
-fn fold_counts(states: impl Iterator<Item = SessionState>, projects: usize) -> CountsDto {
+/// uncounted. `pub(crate)`: [`comparable::build_snapshot_core`] is the
+/// caller (T03).
+pub(crate) fn fold_counts(
+    states: impl Iterator<Item = SessionState>,
+    projects: usize,
+) -> CountsDto {
     let mut counts = CountsDto {
         projects,
         ..CountsDto::default()
@@ -486,8 +435,9 @@ fn fold_counts(states: impl Iterator<Item = SessionState>, projects: usize) -> C
 /// so a session's `inventory` name matches what `layout`/the TUI would show
 /// for it even before this crate's naming wiring has claimed it. Not
 /// FALLBACK-OK territory (nothing here is a caught failure) — a display
-/// convenience duplicated because `view.rs`'s copy is private.
-fn display_name(naming: &NamingClaimMap, session_id: &SessionId) -> String {
+/// convenience duplicated because `view.rs`'s copy is private. `pub(crate)`:
+/// [`comparable::build_snapshot_core`] is the caller (T03).
+pub(crate) fn display_name(naming: &NamingClaimMap, session_id: &SessionId) -> String {
     if let Some(nickname) = naming.nickname_of(session_id) {
         return nickname.display_word();
     }
@@ -500,7 +450,8 @@ fn display_name(naming: &NamingClaimMap, session_id: &SessionId) -> String {
     }
 }
 
-fn session_identity(id: &SessionId) -> String {
+/// `pub(crate)`: [`comparable::build_snapshot_core`] is the caller (T03).
+pub(crate) fn session_identity(id: &SessionId) -> String {
     format!("{}:{}", id.harness.0, id.native_id)
 }
 
@@ -508,8 +459,9 @@ fn session_identity(id: &SessionId) -> String {
 /// the path itself (R31 forbids absolute project paths in the schema).
 /// `DefaultHasher::new()` uses fixed keys (unlike `HashMap`'s randomized
 /// `RandomState`), so the same project hashes to the same id across
-/// snapshots and across process restarts.
-fn project_identity(id: &ProjectId) -> String {
+/// snapshots and across process restarts. `pub(crate)`: [`comparable::
+/// build_snapshot_core`] is the caller (T03).
+pub(crate) fn project_identity(id: &ProjectId) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     id.as_path().hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -519,17 +471,17 @@ fn elapsed_secs(now: Timestamp, then: Timestamp) -> u64 {
     (now.epoch_millis() - then.epoch_millis()).max(0) as u64 / 1000
 }
 
-fn health_dto(health: &HealthSnapshot, now: Timestamp) -> HealthDto {
+fn health_dto(core: &comparable::HealthCore, health: &HealthSnapshot, now: Timestamp) -> HealthDto {
     HealthDto {
         opencode: OpencodeHealthDto {
-            state: health.opencode_state.into(),
+            state: core.opencode.state,
             frame_age_secs: health.frame_age.map(|d| d.as_secs()),
             frame_at: health.frame_age.map(|d| epoch_millis_ago(now, d)),
             sweep_age_secs: health.sweep_age.map(|d| d.as_secs()),
             sweep_at: health.sweep_age.map(|d| epoch_millis_ago(now, d)),
         },
         claude: ClaudeHealthDto {
-            state: health.claude_state.into(),
+            state: core.claude.state,
             envelope_age_secs: health.claude_envelope_age.map(|d| d.as_secs()),
             envelope_at: health.claude_envelope_age.map(|d| epoch_millis_ago(now, d)),
         },

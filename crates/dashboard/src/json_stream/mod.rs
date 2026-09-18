@@ -56,6 +56,7 @@
 //!     session with no claimed nickname degrades to the same truncated-id
 //!     fallback the TUI itself falls back to, it does not panic.
 
+pub(crate) mod comparable;
 pub mod dto;
 pub mod sink;
 
