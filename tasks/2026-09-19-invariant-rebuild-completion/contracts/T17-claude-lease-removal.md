@@ -1,0 +1,149 @@
+# T17 — Remove Claude's lease and synthetic heartbeat; PID probing becomes the reaper (Milestone 4b, step two)
+
+**Contract version** — 1 (sealed)
+
+**Review Frame (advisor, v1)** — Context: T17 replaces Claude's only death safety
+net; PID probing must become authoritative without turning process existence into
+attention or leaving unverifiable routes falsely current. Expectations: convert
+checker scheduling into an identity-safe reaper; delete lease comparison/logging;
+define exact Gone, tombstone, and reincarnation ordering; surface incomparable
+identity as per-session Unknown; keep alive probes publication-silent while
+preserving open-turn visibility; delete every lease/heartbeat component without a
+current owner. Depth: full — probe races, late envelopes, active-window
+semantics, one-shot retirement, dead-code ownership, render/JSON/spec cutover,
+and rollback tests are load-bearing.
+
+**Preconditions** — T16 landed (98150f1): process identity crosses the hook
+boundary and the read-only PID checker is proven zero-write. Ajeesh's observation
+window must show **adequate comparable coverage and zero findings of either
+blocking class** — `PID_DEAD_WHILE_ATTENTION_BEARING` or
+`RECYCLED_PID_WHILE_ATTENTION_BEARING` — per T16's window permission condition.
+
+**Why this task exists** — Invariant 4b's second half. With the checker's evidence
+in hand, the ten-minute lease (`MAX_LIFETIME_MILLIS`,
+`session_state/machine.rs:312`) and the 30-second synthetic heartbeat stop being
+Claude's liveness mechanism, and PID probing becomes authoritative. **Rollback
+trigger (binding, mirroring 4a's):** any single instance of a live Claude session
+being retired or demoted while its process is provably alive reverts this deletion
+commit.
+
+**Context** — goal: the second half of "zero periodic sweeps, zero synthetic
+heartbeats", with no loss of the attention signal the lease currently provides ·
+who uses it: Ajeesh's TUI and the `--json` consumer · scale: the Claude adapter,
+the shared lease/publication machinery it was the only user of, and the
+render/JSON paths that consumed its verdicts · criticality: safety-net removal —
+a lost attention signal here is non-deferrable, and the removed mechanism has no
+fallback.
+
+**Boundaries** — owns:
+
+- `crates/dashboard/src/claude/mod.rs` — remove the lease-comparison checker, its
+  cross-product/coverage accounting and its routine comparison logging; convert
+  the surviving PID probe lane into the **authoritative reaper** (see behavior 1);
+  remove the timed lease admission, the 30-second interval and its heartbeat
+  `select!` arm, and the mapper's heartbeat handoff.
+- `crates/dashboard/src/claude/mapper.rs` and its `CONTRACT` block — the heartbeat
+  handoff's removal and the reaper's interactions; `DESIGN.md` in the same change.
+- `crates/dashboard/src/session_state/` — `machine.rs`
+  (`MAX_LIFETIME_MILLIS`, lease category/eligibility, `LivenessBasis::category` as
+  it serves lease expiry), `publication.rs` (the heartbeat scheduler and the
+  timed-expiry corrective publication), `registry.rs` (lease/eligibility
+  queries), and the snapshot/observation surfaces needed to set and clear the
+  per-session Unknown for incomparable identity (T13c's marker, reused — behavior
+  4).
+- `crates/dashboard/src/shell/` — the render-time expiry demotion and **whatever
+  active-window surfaces are required** to express "an alive process keeps an
+  already-open turn visible" (behavior 5). `reclassify.rs` alone may be too
+  narrow; name every file you touch and why.
+- `crates/dashboard/src/json_stream/dto.rs` and the governing JSON requirements —
+  if `Stale` reachability or the state enumeration changes.
+- Specs: `client.md` R1.7, `overview.md` **R3.4** (not `client.md` — R3.4 lives in
+  overview), `claude.md` R17, `visuals.md` R6.9.
+
+Required behavior:
+
+1. **The surviving probe lane is the reaper.** A matching-live probe is
+   **publication-silent and never refreshes activity**; `PID_DEAD` or
+   `RECYCLED_PID` drives the single terminal transition; `INCOMPARABLE`/unknown
+   never retires a route. Log transitions and errors, not every healthy periodic
+   probe. The lease-comparison instrument itself is deleted — the product needs
+   the probe, not a permanent evidence log.
+2. **The terminal is exactly one route retirement.** A confirmed death produces
+   one `SessionGone`-class route retirement publication — **not** a fabricated
+   turn completion — and nothing further for that route. `RECYCLED_PID` takes the
+   same transition as `PID_DEAD`.
+3. **Identity generation and tombstones.** Before applying a dead result, re-check
+   that the route is still bound to the probed identity generation. Tombstone the
+   exact dead `(pid, birth identity)` incarnation: a later envelope carrying that
+   tuple cannot revive it, while a hook presenting a different, newly verified
+   tuple may establish a **new incarnation** — that is not resurrection. A route
+   whose identity changes during a probe must not apply the stale death result.
+4. **Incomparable identity is observable.** Once the lease is gone, an
+   unverifiable route must not be left silently in its prior `Running`/`Idle`
+   state: reuse T13c's explicit per-session Unknown/degraded display (and its JSON
+   form) while process liveness is incomparable, preserving substantive detail and
+   clearing it only on verified matching identity or establishing harness
+   evidence. Never emit `Gone` for it. This falls under the approved
+   unavailable-evidence amendment — no new posture.
+5. **Alive probes preserve open-turn visibility without fabricating activity.** A
+   matching-live probe may preserve the liveness of an **already-open** turn for
+   active-window/render eligibility, but must not advance `last_updated`, emit a
+   snapshot, open a turn, or change `Idle`/`NeedsYou`.
+6. **Clean cutover of the shared machinery.** A hypothetical future adapter is not
+   an owner. T15 established Claude as the only current `Some(lease)` caller and
+   OpenCode as opted out: delete `MAX_LIFETIME_MILLIS`, the lease
+   category/eligibility code, the heartbeat scheduler and its corrective
+   publication, their APIs and their tests — unless the implementation's
+   current-caller inventory shows a **named, existing** runtime caller, which is
+   then stated in the code. "Another adapter could opt in one day" keeps nothing.
+7. **Tests replaced, not dropped.** Lease/heartbeat tests are replaced by
+   process-liveness behavior; no test is left pinning a removed timer.
+
+**must not touch** — the opencode adapter, its divergence checker or the sweep
+deletion (T13/T14's); the permission-lane loop; `is_running`.
+
+**Conventions** — repo `CLAUDE.md`: the adapter owns harness interpretation,
+`CONTRACT` blocks stay in sync, spec R-numbers cited and never renumbered, logs to
+stderr, `make build && make test && make clippy && make fmt` clean.
+
+**Skills to read and apply** — `code-quality`, `software-design`,
+`writing-unit-tests`.
+
+**Acceptance — done when**:
+
+1. **No lease, no synthetic publication.** A healthy long-running turn with no
+   hook traffic is not expired, and no timer-driven synthetic publication is
+   emitted on the Claude path.
+2. **One-shot retirement.** A confirmed dead process yields exactly one terminal
+   route-retirement publication (not a fabricated turn completion); a second probe
+   of that route publishes nothing; `RECYCLED_PID` takes the same transition as
+   `PID_DEAD`.
+3. **Ordering and identity races.** A same-tuple late envelope cannot revive a
+   tombstoned incarnation; a different, newly verified tuple establishes a new
+   incarnation and is not treated as resurrection; an identity change during a
+   probe suppresses the stale death result. Each with a race test.
+4. **Unverifiable routes are visibly Unknown, never retired.** Model, render and
+   JSON tests for the incomparable case; it clears only on verified matching
+   identity or establishing harness evidence; no `Gone` is emitted for it.
+5. **Alive probes are silent but preserve open-turn visibility.** Tests prove no
+   `last_updated` advance, no snapshot emission, no turn opening, and no
+   `Idle`/`NeedsYou` change, while an already-open turn keeps its active-window
+   and render eligibility on the real surfaces.
+6. **The evidence instrument is gone.** The lease-comparison checker, its
+   cross-product/coverage accounting and its routine comparison logging are
+   deleted; the probe lane survives as the reaper and logs transitions/errors
+   only.
+7. **No ownerless machinery remains.** Every lease/heartbeat component without a
+   current runtime caller is deleted, with any retained piece naming its existing
+   caller in the code (criterion checked against an explicit current-caller
+   inventory in the gate report).
+8. **Specs** updated: `client.md` R1.7, `overview.md` R3.4, `claude.md` R17,
+   `visuals.md` R6.9, the governing JSON contract if the state enumeration
+   changed, and no dangling reference to the lease as Claude's liveness.
+9. `make build && make test && make clippy && make fmt` all clean.
+
+**Gate** — report-only (refine-loop) — safety-net removal, no review-skipping.
+
+**Dependencies** — after T16 (gated) and after Ajeesh's observation window permits
+it; before Milestone 6 (final spec sync). T14 (the opencode sweep deletion) is
+independent and may land before or after, each on its own window evidence.
