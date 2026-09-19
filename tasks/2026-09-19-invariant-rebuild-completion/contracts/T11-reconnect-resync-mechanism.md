@@ -1,24 +1,25 @@
 # T11 — Reconnect-triggered full resync (staleness + admission)
 
-**Contract version** — 2 (sealed — amended from v1 during T11's own
-implementation, epoch-reset correction, advisor's own error caught before
-code was written against it; frame below refreshed to match, everything
-else in v1's frame unchanged)
+**Contract version** — 3 (sealed). v1→v2: epoch-reset requirement corrected to
+epoch-preserve (advisor's own error, caught during implementation before any code
+was written against it). v2→v3: Review Frame replaced — v2's header claimed the
+frame had been refreshed, but its expectation (2) still read "epoch reset",
+contradicting v2's acceptance criterion 4; the advisor re-issued the frame and
+added `docs/specs/dashboard/client.md` R1.7/R4 to this task's ownership with a
+matching acceptance criterion (delivery-profile requirement that spec sync land
+in the same change as the behaviour it describes).
 
-**Review Frame (advisor, v1)** — Context: safety-net replacement whose
-correctness rests on one structural property: serialized reconnect (REST
-completes before SSE subscribes). Highest-risk task in the milestone;
-fencing removal is permanent, and epoch reset interacts with Invariant 2.
-Not eligible for review-skipping. Expectations: (1) serialization enforced
-in control flow, not just documented — no code path allows concurrent
-REST+SSE during reconnect; (2) epoch reset at correct sequence point with
-reasoning stated in code; (3) each removed fencing piece truly dead on
-this path — pieces still used by `run_reconcile_sweep` kept with owner
-named; (4) no-fencing test asserts the absence of fencing, not just avoids
-using it; (5) disconnect-window admission case (session starts and
-finishes while SSE is down) covered by test. Depth: full — serialization
-invariant verified structurally in the diff, not by reading comments about
-it.
+**Review Frame (advisor, v3 — supersedes the v1-labelled frame; re-issued after
+the epoch correction and the spec-scope addition)** — Context: T11 replaces
+staleness/admission sweep roles with serialized reconnect resync; correctness
+depends on REST completing before SSE subscription. This restart inherits
+uncommitted, unreviewed work: treat all T11 changes as untrusted, not a reviewed
+baseline. Expectations: prove serialization in control flow; preserve
+tracked-session epochs while initializing only new admissions at 0; verify
+wholesale replacement, disconnect-window admission, and fencing retained only for
+named owners; tests must expose forbidden REST/SSE overlap and fencing bypass.
+Depth: full—review all inherited and new work against v2, structurally and
+behaviorally.
 
 **Known, pre-existing boundary (advisor note, not a defect to chase):**
 `client.list_sessions()` caps at 500 sessions (T08 observed exactly 500 on
@@ -96,6 +97,25 @@ version 1 · task override: none.
   (e.g., `run_reconcile_sweep` itself, before T13/T14 retire it), keep it
   for that caller only and name the remaining owner in a doc comment —
   don't remove something still in active use elsewhere.
+- **Spec sync for the behavior this task lands (advisor ruling, v3):** owns
+  `docs/specs/dashboard/client.md` R1.7 and R4 — those requirements must
+  describe the reconnect-resync behavior this task introduces. They must stay
+  **truthful about coexistence**: at this task's commit the 60-second sweep
+  still runs, so the spec must not claim the sweep has been removed, and must
+  not present the sweep as the durable replacement design either. T13 updates
+  any state-mutating-sweep claim when the sweep becomes a non-mutating
+  checker; T14 removes the obsolete periodic-sweep wording when it lands;
+  Milestone 6 is the final consistency audit, not the first synchronization
+  point.
+- **Files this task may stage at commit** (explicit owns list — the working
+  tree also holds deliberately unrelated modifications that must not be
+  staged): `crates/dashboard/src/opencode/mod.rs`,
+  `crates/dashboard/src/opencode/mod_tests.rs`,
+  `crates/dashboard/src/opencode/mapper.rs`,
+  `crates/dashboard/src/opencode/mapper_tests.rs`,
+  `docs/specs/dashboard/client.md`, plus this task's gate report and
+  `deferred.md`. Not this task's: `Makefile`, `dev/`,
+  `crates/opencode-client/examples/raw_event_tap.rs`.
 - **Acceptance test for the absence of fencing** (advisor's explicit ask):
   a test asserting the reconnect path's resync does *not* go through any
   fenced/watermarked path — i.e., it uses the same ingestion shape cold
@@ -146,6 +166,10 @@ contract; `make build && make test && make clippy && make fmt` clean.
 7. `make build && make test && make clippy && make fmt` all clean.
 8. No change to permission-lane code or to `run_reconcile_sweep`'s own
    deletion (that's T13/T14).
+9. `docs/specs/dashboard/client.md` R1.7 and R4 describe the reconnect-resync
+   behavior landed here, stay truthful that the periodic sweep still runs at
+   this commit, and do not present the sweep as the durable replacement design
+   (advisor ruling, v3).
 
 **Gate** — report-only (refine-loop) — not eligible for review-skipping
 under any triage (advisor's scoping ruling).

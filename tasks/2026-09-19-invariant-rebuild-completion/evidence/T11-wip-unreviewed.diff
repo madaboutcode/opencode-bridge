@@ -1,0 +1,878 @@
+diff --git a/crates/dashboard/src/opencode/mapper.rs b/crates/dashboard/src/opencode/mapper.rs
+index 0ee6c17..1c6d7ad 100644
+--- a/crates/dashboard/src/opencode/mapper.rs
++++ b/crates/dashboard/src/opencode/mapper.rs
+@@ -34,7 +34,16 @@
+ //!     read off the wire. `session_state::machine` rejects an event whose
+ //!     `turn_epoch` is older than the session's currently-recorded one,
+ //!     closing the reordering gap the `durable.seq` gate alone leaves open
+-//!     for the permission and REST lanes.
++//!     for the permission and REST lanes. T11's reconnect resync (see below)
++//!     reads this counter but never advances or resets it: because that
++//!     path only runs with the old SSE connection already torn down and
++//!     the new one not yet subscribed (the serialization invariant
++//!     `opencode/mod.rs::run_sse_loop` enforces), no stale-epoch event from
++//!     the old connection can arrive after a resync — so there is no race
++//!     for a reset to defend against, and resetting would instead make
++//!     `session_state::machine`'s never-decreasing `current_turn_epoch`
++//!     exceed a reset counter's future stamps, silently rejecting every
++//!     later event for that session as stale.
+ //!   - Liveness lease (T01, `tasks/2026-09-10-liveness-lease-implementation.plan.md`):
+ //!     `accept_sse`'s success path is this session's one write site for
+ //!     `SessionFence::last_activity_at`, set to the caller's own
+@@ -58,7 +67,18 @@
+ //!     evicting existing fragments or fabricating a tool.
+ //!   - Uses a private operation sequence, per-session input/detail watermarks,
+ //!     detail generations, and sweep tokens to reject superseded REST work
+-//!     before it can emit an event or an absence tombstone.
++//!     before it can emit an event or an absence tombstone. T11 (`tasks/
++//!     2026-09-19-invariant-rebuild-completion/contracts/
++//!     T11-reconnect-resync-mechanism.md`): `resync_session` deliberately
++//!     does not participate in this dance — its only caller
++//!     (`opencode/mod.rs::run_sse_loop`'s reconnect path) has already torn
++//!     down the old SSE connection and awaits the whole resync before
++//!     opening a new one, so no concurrent SSE frame can race it for the
++//!     same session, the one thing this watermark machinery arbitrates.
++//!     That machinery (`operation_seq`, `begin_sweep_at`/`sweep_snapshot`,
++//!     the pre-fetch-baseline dance) is not dead: `run_reconcile_sweep`
++//!     (its own periodic pass, untouched by T11, T13/T14's territory to
++//!     retire) still owns and depends on all of it.
+ //!   - Converts successful REST data to typed keep/set/clear observations and
+ //!     explicit open/closed turn facts.  REST never emits a per-tool terminal;
+ //!     dependent message-fetch failure keeps existing text unchanged.
+@@ -1930,6 +1950,76 @@ fn map_sweep(
+         self.fence.last_sweep_commit = token.operation_seq;
+         output
+     }
++
++    /// T11 reconnect-triggered resync: maps one already-admitted native
++    /// session's current REST truth straight into a canonical observation,
++    /// deliberately bypassing `SessionFence`'s REST-vs-SSE watermark dance
++    /// (`operation_seq`/`begin_sweep_at`/`begin_detail_refresh_at` and their
++    /// `can_commit_*` staleness checks) — see the module CONTRACT's
++    /// serialization-invariant paragraph for why that dance is unnecessary
++    /// here: the caller (`opencode/mod.rs::run_sse_loop`'s reconnect path)
++    /// awaits the whole resync to completion with the old SSE connection
++    /// already torn down and the new one not yet subscribed, so no
++    /// concurrent SSE frame can race this REST write for the same
++    /// session — the one thing that watermark dance exists to arbitrate.
++    /// `run_reconcile_sweep`'s own periodic pass is untouched by this
++    /// method and keeps using that machinery (T13/T14 retire it, not this
++    /// task).
++    ///
++    /// Invariant 2 (T05): `turn_epoch` is read from the existing fence
++    /// entry, never advanced or reset. Resetting it here would make the
++    /// downstream `SessionMachine::current_turn_epoch` (monotonic,
++    /// never-decreasing per `SessionKey`) exceed this session's future
++    /// stamps, so every subsequent event for this session would be
++    /// silently rejected as stale (`StaleTurnEpoch`) — the serialization
++    /// invariant above already rules out the one race (a stale-epoch event
++    /// arriving from the torn-down connection after resync) a reset would
++    /// otherwise defend against, so there is nothing left for a reset to
++    /// buy (T11 contract v2's "Epoch handling on resync" — v1's reset
++    /// requirement was the advisor's own error, corrected before any code
++    /// was written against it).
++    ///
++    /// A native id not yet bound produces an empty output — the caller
++    /// (mirroring `run_reconcile_sweep`'s own admission block) admits it
++    /// first via `admit_route`, the same way cold start does, before
++    /// calling this. A tombstoned (quarantined) route also produces an
++    /// empty output: REST-proven re-admission stays `map_detail`/
++    /// `map_sweep`'s job, not this fencing-free path's.
++    pub(crate) fn resync_session(
++        &mut self,
++        native_id: &str,
++        info: &SessionInfo,
++        messages: &MessageFetch,
++        observed_at: Timestamp,
++    ) -> MapperOutput {
++        let Some(session) = self.fence.sessions.get(native_id) else {
++            return MapperOutput::default();
++        };
++        if session.tombstoned() {
++            return MapperOutput::default();
++        }
++        let kind = observation_kind(info, messages, observed_at);
++        let metadata = metadata_kind(info);
++        MapperOutput {
++            events: vec![
++                CanonicalEvent {
++                    target: session.key,
++                    observed_at,
++                    cause: EventCause::ExternalObservation,
++                    kind,
++                    turn_epoch: session.turn_epoch,
++                },
++                CanonicalEvent {
++                    target: session.key,
++                    observed_at,
++                    cause: EventCause::ExternalObservation,
++                    kind: metadata,
++                    turn_epoch: session.turn_epoch,
++                },
++            ],
++            ..MapperOutput::default()
++        }
++    }
+ }
+ 
+ fn valid_id(value: &str) -> bool {
+diff --git a/crates/dashboard/src/opencode/mapper_tests.rs b/crates/dashboard/src/opencode/mapper_tests.rs
+index cd1782a..0fee1a5 100644
+--- a/crates/dashboard/src/opencode/mapper_tests.rs
++++ b/crates/dashboard/src/opencode/mapper_tests.rs
+@@ -2322,3 +2322,163 @@ fn permission_reconcile_event_driven_transport_failure_never_clears_the_badge()
+         }
+     );
+ }
++
++/// T11 acceptance #4: an already-tracked session's epoch counter is
++/// *preserved*, not reset, across a reconnect resync — and, more than the
++/// counter's own value, the downstream `SessionMachine` must actually
++/// accept the resync's event rather than reject it as stale. This is the
++/// exact failure a naive "reset to 0" implementation would produce: turn 2
++/// already recorded `current_turn_epoch: 2` in the registry, so an event
++/// stamped `turn_epoch: 0` would be silently dropped
++/// (`Diagnostic::StaleTurnEpoch`) and the resync's "correct current state"
++/// would never reach the published snapshot.
++#[test]
++fn resync_preserves_epoch_and_downstream_machine_accepts_it() {
++    let mut mapper = OpenCodeIngressMapper::new();
++    bind(&mut mapper, "ses_a", 1);
++    let mut registry = SessionRegistry::new();
++    registry
++        .admit_with_key(key(1), Descriptor::default(), time(0), None)
++        .unwrap();
++    assert!(mapper.bind_identity(
++        key(1),
++        SessionId::new(HarnessKind("opencode"), "ses_a"),
++        None,
++        ProjectId::from_canonical(PathBuf::from("/project")),
++    ));
++    let mut shell = PublicationShell::new(GenericSink);
++    let mut event_sink = EventSink::default();
++
++    // Advance to epoch 2 (two real turns), publishing each through the
++    // registry so `SessionMachine::current_turn_epoch` actually reaches 2 —
++    // not just the mapper's own local counter.
++    for seq in [1, 2, 3] {
++        let kind = match seq {
++            1 | 3 => "session.execution.started",
++            _ => "session.execution.succeeded",
++        };
++        let output = mapper.map_sse_fragment(&tool_signal("ses_a", seq, kind, "unused"), time(0));
++        mapper
++            .publish_output(
++                &mut registry,
++                &mut shell,
++                output,
++                Instant::now(),
++                &mut |e| event_sink.enqueue(e),
++            )
++            .unwrap();
++    }
++
++    let resync = mapper.resync_session(
++        "ses_a",
++        &info("ses_a", Some("success"), Some(10), 10),
++        &MessageFetch::Succeeded(messages("done")),
++        time(5),
++    );
++    assert_eq!(
++        resync.events[0].turn_epoch, 2,
++        "resync must carry the session's real current epoch, not reset it"
++    );
++
++    let events_before = event_sink.events.len();
++    let receipts = mapper
++        .publish_output(
++            &mut registry,
++            &mut shell,
++            resync,
++            Instant::now(),
++            &mut |e| event_sink.enqueue(e),
++        )
++        .unwrap();
++    assert!(
++        receipts.iter().all(|r| r.transition.diagnostic
++            != Some(crate::session_state::machine::Diagnostic::StaleTurnEpoch)),
++        "a preserved epoch must never be rejected as stale by the downstream machine"
++    );
++    assert!(
++        event_sink.events.len() > events_before,
++        "the resync's observation must actually publish, not be silently dropped"
++    );
++}
++
++/// T11 acceptance #6: the reconnect-resync path does not participate in
++/// `SessionFence`'s REST-vs-SSE watermark dance at all. Proven structurally,
++/// not by absence of a symptom: the fence's private operation-sequence
++/// counter — the thing every fenced call (`begin_sweep`/
++/// `begin_detail_refresh`) draws from and stamps into its token — must be
++/// completely untouched by any number of `resync_session` calls. Confirmed
++/// by observing the *next* fenced allocation still gets the counter's very
++/// first value.
++#[test]
++fn resync_session_never_advances_the_fenced_operation_sequence() {
++    let mut mapper = OpenCodeIngressMapper::new();
++    bind(&mut mapper, "ses_a", 1);
++    bind(&mut mapper, "ses_b", 2);
++
++    // Binding itself consumes operation-sequence slots (establishing each
++    // route's initial watermark) — irrelevant to what this test proves, so
++    // take a fenced baseline *after* binding and only compare against the
++    // next fenced allocation, isolating whatever happens in between.
++    let baseline = mapper.begin_sweep().operation_seq();
++
++    for _ in 0..5 {
++        mapper.resync_session(
++            "ses_a",
++            &info("ses_a", None, None, 10),
++            &MessageFetch::NotRequested,
++            time(1),
++        );
++        mapper.resync_session(
++            "ses_b",
++            &info("ses_b", Some("success"), Some(10), 10),
++            &MessageFetch::Succeeded(messages("done")),
++            time(1),
++        );
++    }
++
++    let next_fenced_allocation = mapper.begin_sweep();
++    assert_eq!(
++        next_fenced_allocation.operation_seq(),
++        baseline + 1,
++        "no resync_session call between the two fenced allocations may have \
++         consumed an operation-sequence slot"
++    );
++}
++
++/// T11 acceptance #3 (T06's falsification case) at the mapper boundary: a
++/// session admitted from a resync whose turn started *and* finished
++/// entirely during the disconnect window — the caller has never seen an
++/// SSE frame for it — must resync as closed, not stuck open. `resync_session`
++/// itself does not admit (that is the caller's `admit_route` job, mirroring
++/// cold start); this proves the observation it produces immediately after
++/// admission is correct for a session whose only evidence is REST.
++#[test]
++fn resync_reports_closed_for_a_session_first_observed_already_finished() {
++    let mut mapper = OpenCodeIngressMapper::new();
++    assert!(mapper.key_for_native("ses_new").is_none());
++    bind(&mut mapper, "ses_new", 1);
++    assert!(mapper.bind_identity(
++        key(1),
++        SessionId::new(HarnessKind("opencode"), "ses_new"),
++        None,
++        ProjectId::from_canonical(PathBuf::from("/project")),
++    ));
++
++    let output = mapper.resync_session(
++        "ses_new",
++        &info("ses_new", Some("success"), Some(10), 10),
++        &MessageFetch::Succeeded(messages("done")),
++        time(1),
++    );
++    assert!(matches!(
++        output.events[0].kind,
++        CanonicalEventKind::SessionObserved {
++            turn: ObservedTurn::ClosedNow { .. },
++            ..
++        }
++    ));
++    assert_eq!(
++        output.events[0].turn_epoch, 0,
++        "a freshly admitted session starts at epoch 0"
++    );
++}
+diff --git a/crates/dashboard/src/opencode/mod.rs b/crates/dashboard/src/opencode/mod.rs
+index 151f257..0664a64 100644
+--- a/crates/dashboard/src/opencode/mod.rs
++++ b/crates/dashboard/src/opencode/mod.rs
+@@ -9,12 +9,17 @@
+ //! Mechanism (R4): `GET /api/session` (paginated — see the "no pagination
+ //! loop yet" note on [`OpencodeAdapter::run`] below) for the full list,
+ //! `GET /api/event` SSE for latency, and a fixed 60-second reconcile sweep
+-//! as the correctness source, run independently of SSE health. The SSE
+-//! task's only job is to notice a state-changing event sooner than the
+-//! next sweep would and trigger an immediate single-session REST detail
+-//! refresh — it never maintains its own mirror of a session's wire
+-//! metadata; every canonical observation this adapter maps comes from a
+-//! fresh `GET /session/{id}` (or the sweep's bulk list), never from SSE
++//! as one correctness source, run independently of SSE health. The SSE
++//! task's own job, beyond passing frames to the mapper, is to notice a
++//! state-changing event sooner than the next sweep would (triggering an
++//! immediate single-session REST detail refresh) and — T11 — to run a full
++//! `list_sessions()` resync of its own on every reconnect
++//! ([`run_reconnect_resync`]), replacing the sweep's staleness-correction
++//! and new-route-admission roles for that path specifically: reconnect no
++//! longer waits up to 60s for the next sweep tick to notice what happened
++//! while disconnected. Neither task maintains its own mirror of a
++//! session's wire metadata; every canonical observation this adapter maps
++//! comes from a fresh `GET /session/{id}` (or a bulk list), never from SSE
+ //! fields alone.
+ //!
+ //! T08 wires this runtime onto the sealed T06 [`mapper::OpenCodeIngressMapper`]
+@@ -380,11 +385,37 @@ async fn run_sse_loop(
+ ) {
+     let mut backoff = Duration::from_millis(500);
+     let mut stop_rx = shared.stop.subscribe();
++    // T11: false only for the very first connection attempt — there is
++    // nothing to resync against yet, and cold-start population is
++    // `run_reconcile_sweep`'s own immediate first pass, not this loop's
++    // job. Every later iteration follows a lost connection, so it is a
++    // genuine reconnect and must resync first.
++    let mut reconnecting = false;
+     loop {
+         if *stop_rx.borrow() {
+             return;
+         }
+ 
++        if reconnecting {
++            // Serialization invariant (T11 contract, load-bearing): this
++            // `.await` is a plain sequential call in this same task, never
++            // spawned — `client.events()` below cannot run until it
++            // returns, so the old SSE connection (already closed by the
++            // `break` that brought us back here) and the new one can never
++            // be concurrently active with this resync. This non-concurrency
++            // is what lets `resync_session` skip `SessionFence`'s
++            // REST-vs-SSE watermark dance entirely (see mapper.rs's
++            // CONTRACT). If a future change spawns this call or otherwise
++            // lets it run concurrently with SSE, that argument breaks.
++            let stopped = tokio::select! {
++                _ = stop_rx.changed() => return,
++                stopped = run_reconnect_resync(&client, &shared, &sink) => stopped,
++            };
++            if stopped {
++                return;
++            }
++        }
++
+         let connected = tokio::select! {
+             _ = stop_rx.changed() => return,
+             result = client.events() => result,
+@@ -393,6 +424,7 @@ async fn run_sse_loop(
+             Ok(resp) => {
+                 backoff = Duration::from_millis(500);
+                 health.set_reconnecting(false);
++                reconnecting = true;
+                 let mut stream = EventStream::new(resp);
+                 loop {
+                     if *stop_rx.borrow() {
+@@ -432,6 +464,97 @@ async fn run_sse_loop(
+     }
+ }
+ 
++/// T11: on SSE reconnect, replaces `run_reconcile_sweep`'s
++/// staleness-correction and new-route-admission roles for the reconnect
++/// path with one reactive resync — the same enumeration call cold start
++/// uses (`client.list_sessions()`, unfiltered by running state, confirmed
++/// live to include finished sessions), admitting any not-yet-tracked
++/// native id the same way `admit_route` does for cold start and replacing
++/// every listed session's REST-derived state directly via
++/// `resync_session` (mapper.rs), which deliberately bypasses
++/// `SessionFence`'s watermark dance — safe here only because the caller
++/// (`run_sse_loop`) awaits this to completion with the old SSE connection
++/// torn down and the new one not yet subscribed. `run_reconcile_sweep`
++/// itself, and the periodic staleness/admission role it still performs
++/// until T13/T14 retire it, is untouched by this function.
++///
++/// A `list_sessions()` failure leaves existing state untouched and simply
++/// lets the caller proceed to resubscribe to SSE anyway — blocking
++/// reconnect on a transient REST outage would be worse than resubscribing
++/// with state that is stale in exactly the way it already was before this
++/// attempt; the next reconnect (or the independent periodic sweep) tries
++/// again.
++///
++/// Returns `true` when the sink closed and every task sharing `shared`
++/// must stop.
++async fn run_reconnect_resync(
++    client: &Client,
++    shared: &Shared,
++    sink: &UnboundedSender<SessionEvent>,
++) -> bool {
++    let sessions = match client.list_sessions().await {
++        Ok(sessions) => sessions,
++        Err(e) => {
++            eprintln!("[dashboard] opencode adapter: reconnect resync failed: {e}");
++            return false;
++        }
++    };
++
++    let mut messages = HashMap::with_capacity(sessions.len());
++    for info in &sessions {
++        messages.insert(
++            info.id.clone(),
++            resync_message_fetch(client, &info.id).await,
++        );
++    }
++
++    let mut runtime = shared.lock();
++    if runtime.stopped {
++        return true;
++    }
++    for info in &sessions {
++        if runtime.mapper.key_for_native(&info.id).is_none()
++            && !admit_route(&mut runtime, &info.id, info, false)
++        {
++            // Admission failed (registry at capacity) — nothing to resync
++            // for this native id; the same bounded-cost posture every
++            // other admission-exhaustion path in this design already
++            // accepts (`admit_route`'s own doc comment).
++            continue;
++        }
++        let fetch = messages
++            .remove(&info.id)
++            .unwrap_or(MessageFetch::NotRequested);
++        let output = runtime
++            .mapper
++            .resync_session(&info.id, info, &fetch, Timestamp::now());
++        if commit_and_signal(shared, &mut runtime, &output, sink) {
++            return true;
++        }
++    }
++    false
++}
++
++/// T10-corrected probe-then-fetch message shape for one resync-listed
++/// session — mirrors `run_reconcile_sweep`'s and `fetch_and_commit_detail`'s
++/// identical dance (see either's comment for why): a cheap `?limit=1` probe
++/// decides whether the turn is done before paying for the full `GET
++/// /message` history a finished session's card needs.
++async fn resync_message_fetch(client: &Client, native_id: &str) -> MessageFetch {
++    let probe = match client.list_latest_message(native_id).await {
++        Ok(msgs) => MessageFetch::Succeeded(msgs),
++        Err(_) => MessageFetch::Failed(RestFailure::Transport),
++    };
++    if is_running(&probe) {
++        MessageFetch::NotRequested
++    } else {
++        match client.list_messages(native_id).await {
++            Ok(msgs) => MessageFetch::Succeeded(msgs),
++            Err(_) => MessageFetch::Failed(RestFailure::Transport),
++        }
++    }
++}
++
+ /// Maps and publishes one decoded SSE frame. The unknown-route pre-decision
+ /// lives here: SSE carries no project/parent identity contract of its own,
+ /// so a native session this runtime hasn't bound yet gets a current REST
+diff --git a/crates/dashboard/src/opencode/mod_tests.rs b/crates/dashboard/src/opencode/mod_tests.rs
+index 6d2c4fd..bf89c06 100644
+--- a/crates/dashboard/src/opencode/mod_tests.rs
++++ b/crates/dashboard/src/opencode/mod_tests.rs
+@@ -12,10 +12,10 @@
+ use crate::shell::{reclassify::reclassify, window::Window};
+ use crate::snapshot::{AttentionState, SessionId};
+ use opencode_client::opencode::Tokens;
+-use opencode_client::{SessionLocation, SessionTime};
++use opencode_client::{Message, MessagePart, MessageTime, SessionLocation, SessionTime};
+ use std::path::Path;
+ use std::sync::{
+-    atomic::{AtomicBool, Ordering},
++    atomic::{AtomicBool, AtomicUsize, Ordering},
+     Arc,
+ };
+ use tokio::io::{AsyncReadExt, AsyncWriteExt};
+@@ -91,6 +91,208 @@ fn event(session: &str, seq: i64, kind: &str) -> opencode_client::sse::Event {
+     }
+ }
+ 
++/// A finished turn's message pair, mirroring `mapper_tests.rs`'s identical
++/// fixture: T10 reads `finish` on the newest (assistant) message to decide a
++/// turn is done, so this must carry it for a resync fixture to read back as
++/// closed rather than still running.
++fn finished_messages(text: &str) -> Vec<Message> {
++    vec![
++        Message {
++            kind: "user".to_string(),
++            time: MessageTime { created: 1 },
++            content: vec![MessagePart {
++                kind: "text".to_string(),
++                text: Some("choose".to_string()),
++            }],
++            error: None,
++            finish: None,
++        },
++        Message {
++            kind: "assistant".to_string(),
++            time: MessageTime { created: 2 },
++            content: vec![MessagePart {
++                kind: "text".to_string(),
++                text: Some(text.to_string()),
++            }],
++            error: None,
++            finish: Some("stop".to_string()),
++        },
++    ]
++}
++
++fn wire_messages(messages: &[Message]) -> serde_json::Value {
++    serde_json::json!(messages
++        .iter()
++        .map(|m| serde_json::json!({
++            "type": m.kind,
++            "time": {"created": m.time.created},
++            "content": m.content.iter().map(|p| serde_json::json!({
++                "type": p.kind,
++                "text": p.text,
++            })).collect::<Vec<_>>(),
++            "finish": m.finish,
++        }))
++        .collect::<Vec<_>>())
++}
++
++/// Serves a fixed JSON body for each exact request path — for
++/// `run_reconnect_resync` tests, where no blocking/racing behavior is
++/// needed (contrast `controlled_detail_server` and
++/// `reconnect_ordering_fixture` below, which both need one).
++async fn static_json_server(
++    routes: HashMap<String, serde_json::Value>,
++) -> (String, tokio::task::JoinHandle<()>) {
++    let listener = TcpListener::bind(("127.0.0.1", 0))
++        .await
++        .expect("bind fixture");
++    let address = listener.local_addr().expect("fixture address");
++    let routes = Arc::new(routes);
++    let task = tokio::spawn(async move {
++        loop {
++            let Ok((mut stream, _)) = listener.accept().await else {
++                break;
++            };
++            let routes = Arc::clone(&routes);
++            tokio::spawn(async move {
++                let mut request = Vec::new();
++                let mut buffer = [0_u8; 1024];
++                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
++                    let Ok(read) = stream.read(&mut buffer).await else {
++                        return;
++                    };
++                    if read == 0 {
++                        return;
++                    }
++                    request.extend_from_slice(&buffer[..read]);
++                }
++                let path = String::from_utf8_lossy(&request)
++                    .lines()
++                    .next()
++                    .and_then(|line| line.split_whitespace().nth(1))
++                    .unwrap_or("")
++                    .to_string();
++                let body = routes
++                    .get(&path)
++                    .cloned()
++                    .unwrap_or_else(|| serde_json::json!({"data": []}));
++                let body = body.to_string();
++                let response = format!(
++                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
++                    body.len(), body
++                );
++                let _ = stream.write_all(response.as_bytes()).await;
++            });
++        }
++    });
++    (format!("http://{address}/api"), task)
++}
++
++/// Serves `/api/session?limit=500` (the T11 resync's enumeration call),
++/// blocking its *first* response on a gate the test controls, and counts
++/// every hit on `/api/event` (the SSE reconnect endpoint), which it always
++/// answers immediately with a response that closes right away — enough for
++/// `client.events()` to succeed and the resulting `EventStream` to see EOF
++/// on its very first read, so `run_sse_loop` cycles back to reconnect
++/// quickly. Every other path gets an empty `{"data": []}}` — this fixture
++/// exists to prove ordering, not per-session content.
++async fn reconnect_ordering_fixture(
++    sessions_body: serde_json::Value,
++) -> (
++    String,
++    oneshot::Receiver<()>,
++    oneshot::Sender<()>,
++    Arc<AtomicUsize>,
++    tokio::task::JoinHandle<()>,
++) {
++    let listener = TcpListener::bind(("127.0.0.1", 0))
++        .await
++        .expect("bind fixture");
++    let address = listener.local_addr().expect("fixture address");
++    let (reached_tx, reached_rx) = oneshot::channel();
++    let reached_tx = Arc::new(std::sync::Mutex::new(Some(reached_tx)));
++    let (release_tx, release_rx) = oneshot::channel();
++    let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
++    let first_session_call = Arc::new(AtomicBool::new(true));
++    let sse_hits = Arc::new(AtomicUsize::new(0));
++    let task = {
++        let sse_hits = Arc::clone(&sse_hits);
++        tokio::spawn(async move {
++            loop {
++                let Ok((mut stream, _)) = listener.accept().await else {
++                    break;
++                };
++                let reached_tx = Arc::clone(&reached_tx);
++                let release_rx = Arc::clone(&release_rx);
++                let first_session_call = Arc::clone(&first_session_call);
++                let sse_hits = Arc::clone(&sse_hits);
++                let sessions_body = sessions_body.clone();
++                tokio::spawn(async move {
++                    let mut request = Vec::new();
++                    let mut buffer = [0_u8; 1024];
++                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
++                        let Ok(read) = stream.read(&mut buffer).await else {
++                            return;
++                        };
++                        if read == 0 {
++                            return;
++                        }
++                        request.extend_from_slice(&buffer[..read]);
++                    }
++                    let path = String::from_utf8_lossy(&request)
++                        .lines()
++                        .next()
++                        .and_then(|line| line.split_whitespace().nth(1))
++                        .unwrap_or("")
++                        .to_string();
++                    if path == "/api/event" {
++                        sse_hits.fetch_add(1, Ordering::SeqCst);
++                        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
++                        let _ = stream.write_all(response.as_bytes()).await;
++                        return;
++                    }
++                    if path == "/api/session?limit=500" {
++                        let is_first = first_session_call
++                            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
++                            .is_ok();
++                        if is_first {
++                            reached_tx
++                                .lock()
++                                .unwrap()
++                                .take()
++                                .expect("single blocked resync")
++                                .send(())
++                                .expect("test still waiting for the resync handshake");
++                            let receiver =
++                                release_rx.lock().unwrap().take().expect("single release");
++                            receiver.await.expect("release the blocked resync");
++                        }
++                        let body = sessions_body.to_string();
++                        let response = format!(
++                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
++                            body.len(), body
++                        );
++                        let _ = stream.write_all(response.as_bytes()).await;
++                        return;
++                    }
++                    let body = serde_json::json!({"data": []}).to_string();
++                    let response = format!(
++                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
++                        body.len(), body
++                    );
++                    let _ = stream.write_all(response.as_bytes()).await;
++                });
++            }
++        })
++    };
++    (
++        format!("http://{address}/api"),
++        reached_rx,
++        release_tx,
++        sse_hits,
++        task,
++    )
++}
++
+ async fn controlled_detail_server(
+     stale: SessionInfo,
+     fresh: SessionInfo,
+@@ -460,3 +662,123 @@ async fn rest_observed_open_turn_does_not_acquire_a_heartbeat_lease() {
+         Timestamp::from_epoch_millis(running.time.updated)
+     );
+ }
++
++/// T11 acceptance #3 (T06's falsification case), end to end through
++/// `run_reconnect_resync`: a session this runtime has never seen, whose
++/// entire turn started *and* finished during the disconnect window, is
++/// discovered via `list_sessions()` — the same unfiltered, full-history
++/// call cold start uses (not `/api/session/active`'s active-only view,
++/// which would never have listed it) — admitted, and published as closed,
++/// not left stuck running.
++#[tokio::test]
++async fn run_reconnect_resync_admits_and_closes_a_session_that_finished_during_the_disconnect() {
++    let finished = info("ses_new", Some("success"), Some(10), 10, 1);
++    let wire_msgs = wire_messages(&finished_messages("done"));
++    let mut routes = HashMap::new();
++    routes.insert(
++        "/api/session?limit=500".to_string(),
++        serde_json::json!({"data": [wire_info(&finished)]}),
++    );
++    routes.insert(
++        "/api/session/ses_new/message?limit=1".to_string(),
++        serde_json::json!({"data": wire_msgs}),
++    );
++    routes.insert(
++        "/api/session/ses_new/message".to_string(),
++        serde_json::json!({"data": wire_msgs}),
++    );
++    let (base_url, server) = static_json_server(routes).await;
++    let client = Client::new(
++        "opencode2".to_string(),
++        opencode_client::Creds {
++            base_url,
++            username: "u".to_string(),
++            password: "p".to_string(),
++        },
++    );
++    let shared = Shared::new();
++    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
++
++    let stopped = run_reconnect_resync(&client, &shared, &tx).await;
++    assert!(!stopped);
++
++    let mut latest_snapshot = None;
++    while let Ok(event) = rx.try_recv() {
++        if let SessionEvent::Snapshot(snapshot) = event {
++            latest_snapshot = Some(snapshot);
++        }
++    }
++    let snapshot =
++        latest_snapshot.expect("a never-seen, already-finished session must still publish");
++    assert_eq!(snapshot.session_id, SessionId::new(KIND, "ses_new"));
++    assert!(
++        !matches!(snapshot.attention, AttentionState::Running { .. }),
++        "a session whose turn finished entirely during the disconnect window \
++         must not resync as running: {:?}",
++        snapshot.attention
++    );
++
++    let runtime = shared.lock();
++    assert!(
++        runtime.mapper.key_for_native("ses_new").is_some(),
++        "resync must admit a native id it has never tracked before"
++    );
++    server.abort();
++}
++
++/// T11 acceptance #1: the serialization invariant. Proven against the real
++/// `run_sse_loop`, not a reimplementation of its control flow: while the
++/// reconnect resync's `/api/session?limit=500` request is deliberately held
++/// open, the new SSE subscription (`/api/event`) must not have been
++/// attempted a second time — only after the resync response is released
++/// does the loop resubscribe.
++#[tokio::test]
++async fn reconnect_resync_fully_completes_before_the_new_sse_subscription_begins() {
++    let (base_url, reached, release, sse_hits, server) =
++        reconnect_ordering_fixture(serde_json::json!({"data": []})).await;
++    let client = Arc::new(Client::new(
++        "opencode2".to_string(),
++        opencode_client::Creds {
++            base_url,
++            username: "u".to_string(),
++            password: "p".to_string(),
++        },
++    ));
++    let (health, _, _receiver) = health_channel();
++    let shared = Arc::new(Shared::new());
++    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
++
++    let loop_handle = tokio::spawn(run_sse_loop(
++        Arc::clone(&client),
++        Arc::clone(&shared),
++        tx,
++        health,
++    ));
++
++    // The first connect (not a reconnect — nothing to resync against yet)
++    // hits `/api/event` once, closes immediately, and the loop backs off
++    // before starting the reconnect path, which blocks here.
++    tokio::time::timeout(std::time::Duration::from_secs(2), reached)
++        .await
++        .expect("timed out waiting for the reconnect resync to reach the fixture")
++        .expect("fixture dropped the resync handshake");
++
++    assert_eq!(
++        sse_hits.load(Ordering::SeqCst),
++        1,
++        "the new SSE subscription must not start until the reconnect resync completes"
++    );
++
++    release.send(()).expect("release the blocked resync");
++
++    tokio::time::timeout(std::time::Duration::from_secs(2), async {
++        while sse_hits.load(Ordering::SeqCst) < 2 {
++            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
++        }
++    })
++    .await
++    .expect("timed out waiting for the resubscription that follows resync completion");
++
++    loop_handle.abort();
++    server.abort();
++}
+diff --git a/docs/specs/dashboard/client.md b/docs/specs/dashboard/client.md
+index 7f0b758..b897bf6 100644
+--- a/docs/specs/dashboard/client.md
++++ b/docs/specs/dashboard/client.md
+@@ -301,10 +301,12 @@ final on-screen form.
+   past a threshold as stale rather than assuming it is still accurate forever.
+   An evidenced open turn/tool is the explicit exception described below: it
+   remains publication-fresh until its own terminal, even if that terminal is
+-  lost. The opencode adapter gets a free safety net
+-  from its own 60-second REST reconcile sweep (R4) — a dropped SSE
+-  connection self-corrects on the next sweep regardless of this rule. The
+-  opt-in Claude hook adapter is push-only: it has no REST to reconcile
++  lost. The opencode adapter gets a free safety net from its own 60-second
++  REST reconcile sweep (R4) and, since T11, from its reconnect-triggered
++  resync: a dropped SSE connection self-corrects as soon as the adapter
++  reconnects (idle-timeout-driven, typically within 60s), not only on the
++  next independent sweep tick. The opt-in Claude hook adapter is push-only:
++  it has no REST to reconcile
+   against, so this rule is what keeps its sessions from freezing on a
+   missed message forever. The core's active-window reclassification (R3)
+   currently treats long-quiet Claude sessions as idle; the adapter itself
+@@ -422,10 +424,18 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
+ 
+ - **R4** — The opencode adapter fetches sessions via one
+   `GET /api/session?limit=500` request (no cursor pagination is implemented)
+-  and per-session details on zoom, then keeps them live via
+-  `GET /api/event` SSE plus a 60-second periodic reconcile sweep, emitting
+-  session snapshots (R1.4) from the result. Correctness comes from the
+-  polling/sweep side; SSE exists for latency, not as the sole source of
++  and per-session details on zoom, then keeps them live via `GET
++  /api/event` SSE plus a 60-second periodic reconcile sweep, emitting
++  session snapshots (R1.4) from the result. On every SSE reconnect (T11:
++  `tasks/2026-09-19-invariant-rebuild-completion/contracts/
++  T11-reconnect-resync-mechanism.md`), the adapter tears down the old
++  connection, runs one full resync via the same unfiltered
++  `list_sessions()` call cold start uses — replacing every listed
++  session's state from that result, admitting any native id not yet
++  tracked the same way cold start does — and only then re-subscribes to
++  SSE; the two REST and SSE phases of a reconnect never run concurrently.
++  Correctness comes from the polling/sweep and reconnect-resync sides; SSE
++  exists for latency, not as the sole source of
+   truth (same pattern as the existing MCP bridge, `SPEC.md:7`). This
+   reconcile mechanism exists only because opencode happens to expose a
+   pollable REST API — a push-only adapter (e.g. a hook-based harness) has no
+@@ -476,9 +486,21 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
+   new epoch.
+ 
+   Scenario: Given the opencode adapter's SSE connection silently drops
+-  without either side detecting the break, when the next 60-second reconcile
+-  sweep runs, then it re-fetches session state via REST and corrects any
+-  snapshot that the dropped SSE connection would otherwise have left stale.
++  without either side detecting the break at the transport level, when the
++  adapter's own idle-read timeout (60s of no bytes) elapses and the
++  connection is torn down, then the adapter runs one full `list_sessions()`
++  resync — the same call cold start uses — correcting any snapshot the
++  dropped connection would otherwise have left stale, and only then
++  re-subscribes to SSE; independently, the periodic 60-second reconcile
++  sweep continues to run regardless of connection state and would also have
++  corrected it on its own next tick.
++
++  Scenario: Given the opencode adapter reconnects after any SSE break, when
++  its reconnect resync is still in flight, then no new SSE subscription
++  exists yet — the two are never concurrently active for the same
++  reconnect, which is what lets the resync replace session state wholesale
++  from the REST result without needing to fence it against a racing SSE
++  frame.
+ 
+   Scenario: Given a session has one open tool and an active turn, when a
+   REST response reports the turn's terminal, then the tool closes along with

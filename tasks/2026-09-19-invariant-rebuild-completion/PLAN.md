@@ -196,6 +196,17 @@ call), not as unstarted work.
    Not eligible for review-skipping under any triage (advisor's hard
    constraint — safety-net removal always gets a reviewer).
 
+   **Spec-wording obligations carried into T13/T14 (advisor ruling, 2026-09-19
+   resume):** T11's commit leaves `client.md` truthfully describing the sweep as
+   still running (the sweep only becomes a checker at T13 and is deleted at
+   T14). T13's contract must therefore require updating any
+   state-mutating-sweep claim in `client.md` R4/R1.7 when the sweep becomes a
+   non-mutating checker, and T14's must require removing the obsolete
+   periodic-sweep wording when deletion lands. Milestone 6 is the final
+   consistency audit, not the first sync point. When T13/T14 contracts are
+   drafted, these obligations go into their acceptance criteria — they are why
+   the spec text T11 lands is provisional in wording, not in behavior.
+
    **`FirstObservedOpen` display fix — pulled out, shipped standalone ahead
    of this run (Ajeesh's decision, 2026-09-19, reversing the earlier fold-in
    after the advisor found the fold-in argument didn't hold: the fix is
@@ -238,13 +249,19 @@ call), not as unstarted work.
 
 ## Roles (this run's config)
 
-- **advisor** — the persistent `advisor` agent already running this
-  session (Opus), reused rather than respawned (same session).
-- **implementer** — `coder`, one spawned per reviewed task; reads
-  `refine-loop` itself and spawns its own reviewer.
-- **reviewer** — spawned by each implementer per `refine-loop`'s own rules.
-- **bookkeeper** — `clerk`, persistent for the run, not yet spawned; seeded
-  from `references/bookkeeper.md` + this run's dir + state file path.
+- **advisor** — persistent `advisor` agent; respawned this session on `sol`
+  (the Opus advisor from the 2026-09-19 session is gone). Caller protocol:
+  `advisor` skill; seed: `advisor-brief.md` + `delivery-profile.md` +
+  `decisions.md` + `deferred.md`.
+- **implementer** — one spawned per reviewed task; this session's binding is
+  `sol` (earlier sessions used `coder` — role unchanged, agent type differs in
+  this harness). Reads `refine-loop` itself and spawns its own reviewer.
+- **reviewer** — spawned by each implementer per `refine-loop`'s own rules
+  (`reviewer` agent).
+- **bookkeeper** — persistent `bookkeeper` agent for the run, respawned this
+  session on `deepseek-flash` (a `sonic` clerk-class spawn failed at the
+  provider with an HTTP 400 before writing anything). Seeded from
+  `references/bookkeeper.md` + this run's dir + state file path.
 
 ## Git policy
 
@@ -281,7 +298,19 @@ for this run):
 
 ## Next action
 
-Milestone 4a: T11 (reconnect-resync mechanism) dispatched to coder implementer, gate report-only (refine-loop), not eligible for review-skipping. T12 (permission backstop) sealed and queued, starts once T11 gates. After both: T13 (demote run_reconcile_sweep to non-mutating divergence-logging checker) and the observation window, then T14 (delete the sweep).
+Milestone 4a: T11 (reconnect-resync mechanism) is a **restart**, not a continuation. The 2026-09-19
+session ended with T11's implementer mid-flight; its work sits ungated and uncommitted in the working
+tree (`crates/dashboard/src/opencode/{mod,mod_tests,mapper,mapper_tests}.rs`,
+`docs/specs/dashboard/client.md`, snapshot `evidence/T11-wip-unreviewed.diff`). That tree state is
+**untrusted input** to the new implementer, not a result: it must be audited against contract v2
+(the predecessor's epoch handling may still implement v1's reset, which v2 forbids) and the only gate
+is the new implementer's own refine-loop report. Blocking prerequisite: the advisor re-issues T11's
+Review Frame for contract v2 — the v1-labelled frame's expectation 2 still said "epoch reset",
+contradicting v2 acceptance criterion 4 (preserve). Implementer binding for this session: `sol`
+(recorded in Roles below; was `coder`). Gate report-only (refine-loop), not eligible for
+review-skipping. T12 (permission backstop) sealed and queued, starts once T11 gates. After both:
+T13 (demote run_reconcile_sweep to non-mutating divergence-logging checker) and the observation
+window, then T14 (delete the sweep).
 
 ## Run log
 
@@ -305,3 +334,4 @@ Milestone 4a: T11 (reconnect-resync mechanism) dispatched to coder implementer, 
 | 2026-09-19 | T10 gated PASS (1d179d9) — live is_running() defect fixed: both copies now read a cheap message-probe instead of the unreliable outcome/time.idle fields. T11/T12 unblocked. | execution | 4a | this session |
 | 2026-09-19 | T11 (reconnect-resync mechanism) and T12 (permission backstop) sealed with advisor Review Frames. T11 dispatched to coder. T12 queued pending T11's gate. | decomposition | 4a | this session |
 | 2026-09-19 | T11 contract amended v1→v2 mid-implementation: epoch-reset requirement was wrong (would break all future events for a resynced session), corrected to epoch-preserve for already-tracked sessions. Caught by implementer, corrected by advisor, before any code was written against it. | execution | 4a | this session |
+| 2026-09-19 | resumed from session handoff: advisor+bookkeeper respawned, T11 predecessor's ungated WIP retained in tree as untrusted input (snapshot evidence/T11-wip-unreviewed.diff), stale Review Frame (v1 'epoch reset' wording vs contract v2's preserve requirement) returned to the advisor for refresh before T11 dispatch | execution | 4a | this session |
