@@ -1,21 +1,22 @@
 # T12 — Decoupled permission-lane reconciliation
 
-**Contract version** — 1 (sealed)
+**Contract version** — 2 (sealed). v1→v2: Review Frame replaced and the
+writer-overlap invariant added, per the advisor's T11-escalation disposition
+(2026-09-19) — T11's frame over-claimed its serialization proof: serialization
+excludes concurrent old-SSE/new-SSE overlap but does not by itself exclude
+independent writers, and T11's resync and the still-running sweep coexist as
+mutating writers until T14. This task is where the remaining writer overlaps get
+reasoned about explicitly instead of inherited.
 
-**Review Frame (advisor, v1)** — Context: last of the sweep's three roles,
-extracted into its own independent loop. The one deliberate remaining
-periodic REST dependency — justified by the confirmed absence of any
-reactive signal for dropped permission frames (T07). Mechanism is
-unchanged; only its lifecycle is new. Expectations: (1) session set
-sourced from live tracked state (T11's mechanism), not a separate
-`list_sessions()` call; (2) cadence chosen and justified in gate report —
-not just a number, but a reason; (3) loop lifecycle truly independent of
-`run_reconcile_sweep` — no shared timing or state; (4) old sweep's
-permission code removed without breaking its remaining not-yet-deleted
-roles. Depth: standard — correctness of extraction, not mechanism design.
-Full on session-set sourcing (expectation 1) — getting this wrong
-reintroduces a hidden `list_sessions()` dependency the resync design
-eliminated.
+**Review Frame (advisor, v2 — supersedes the v1-labelled frame)** — Context: T12
+extracts the sole deliberate periodic REST backstop while T11's resync, live SSE,
+SSE detail refresh, and the old sweep still coexist as mutating writers.
+Expectations: source sessions only from tracked state; justify cadence; inventory
+every writer in the module CONTRACT; for each overlap, prove writes are disjoint,
+serialized, or generation/fence-ordered, especially responses begun before
+resync; preserve independently owned fences; remove only the sweep's permission
+role. Depth: full on writer overlap and session sourcing, standard on mechanical
+extraction—review behavior and tests, not comments alone.
 
 **Context** — goal: extract `run_reconcile_sweep`'s permission-lane
 reconciliation (`mod.rs:284-309`, `begin_permission_reconcile_at`/
@@ -49,6 +50,18 @@ it does not need to match the old 60s `RECONCILE_INTERVAL`; a narrower or
 wider interval is fine if reasoned (this loop's whole job is being the
 backstop for a specific narrow risk, not a general staleness sweep).
 
+**Writer-overlap invariant (advisor, v2):** this task also owns the module
+`CONTRACT` block and `crates/dashboard/src/opencode/mapper.rs`'s
+permission-reconciliation ordering seam (`begin_permission_reconcile_at` /
+`apply_permission_reconcile`) solely as needed to preserve ordering. The
+`CONTRACT` block must inventory the mutating writers that coexist here: the new
+permission loop, reconnect resync, live SSE, SSE detail refresh, and the
+still-running sweep. For every overlap, state whether writes are field-disjoint,
+serialized, or ordered by an existing generation/fence. A permission REST
+response begun before a reconnect resync or newer permission SSE event must not
+overwrite the newer resulting truth. Reuse the existing ordering owner where
+needed; do not create a competing generation or redesign T11's resync.
+
 must not touch: `run_sse_loop`, the resync mechanism (T11's territory);
 `is_running`/finished-check logic (T10's territory); `run_reconcile_sweep`
 itself is not deleted by this task (T13/T14's territory) — this task only
@@ -78,8 +91,17 @@ make clippy && make fmt` clean.
    admission, remain in the old function, both now dead in favor of T11 —
    confirming the old function is fully ready for T13/T14's retirement,
    without this task deleting it directly).
-5. `make build && make test && make clippy && make fmt` all clean.
-6. No change to `run_sse_loop`, T11's resync mechanism, or `is_running`.
+5. The module `CONTRACT` block contains the complete mutating-writer inventory
+   and the overlap disposition for each writer (field-disjoint, serialized, or
+   ordered by an existing generation/fence); the gate report cites that durable
+   reasoning rather than being its sole home.
+6. Every non-disjoint overlap involving permission reconciliation has an
+   enforced ordering guarantee and a regression test proving that an older REST
+   permission response cannot overwrite newer truth from reconnect resync or
+   live SSE. Independently owned sweep and SSE-detail fences remain attributed
+   to their actual owners.
+7. `make build && make test && make clippy && make fmt` all clean.
+8. No change to `run_sse_loop`, T11's resync mechanism, or `is_running`.
 
 **Gate** — report-only (refine-loop) — not eligible for review-skipping
 under any triage.
