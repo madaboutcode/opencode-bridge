@@ -2191,6 +2191,116 @@ fn permission_reconcile_stale_after_a_local_mutation_is_discarded() {
 }
 
 #[test]
+fn permission_reconcile_started_before_resync_cannot_overwrite_newer_truth() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    let token = mapper
+        .begin_permission_reconcile("ses_a")
+        .expect("bound, non-quarantined route");
+
+    let resync = mapper.resync_session(
+        "ses_a",
+        &info("ses_a", None, None, 10),
+        &MessageFetch::NotRequested,
+        time(2),
+    );
+    assert_eq!(resync.events.len(), 2);
+
+    let stale = mapper.apply_permission_reconcile(
+        "ses_a",
+        token,
+        PermissionReconcileFetch::Current(vec![]),
+        time(3),
+    );
+    assert!(
+        stale.events.is_empty(),
+        "a permission response whose baseline predates resync must be discarded"
+    );
+    let replied = mapper.map_sse_fragment(&permission_replied("ses_a", "per_1", "once"), time(4));
+    assert_eq!(
+        replied.events[0].kind,
+        CanonicalEventKind::HumanAttentionResolved {
+            related_tool: ToolId::new("per_1"),
+        },
+        "discarding the stale response must preserve the live permission gate"
+    );
+}
+
+#[test]
+fn first_permission_rest_commit_invalidates_an_overlapping_response() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let older = mapper
+        .begin_permission_reconcile("ses_a")
+        .expect("bound, non-quarantined route");
+    let newer = mapper
+        .begin_permission_reconcile("ses_a")
+        .expect("same current baseline");
+
+    let current = mapper.apply_permission_reconcile(
+        "ses_a",
+        newer,
+        PermissionReconcileFetch::Current(vec![]),
+        time(1),
+    );
+    assert!(current.events.is_empty());
+
+    let stale = mapper.apply_permission_reconcile(
+        "ses_a",
+        older,
+        PermissionReconcileFetch::Current(vec![PermissionGate {
+            id: "per_stale".to_string(),
+            correlation: "per_stale".to_string(),
+        }]),
+        time(2),
+    );
+    assert!(
+        stale.events.is_empty(),
+        "only the first permission response from a shared baseline may commit"
+    );
+    let replied =
+        mapper.map_sse_fragment(&permission_replied("ses_a", "per_stale", "once"), time(3));
+    assert!(
+        replied.events.is_empty(),
+        "the later stale response must not have opened a permission gate"
+    );
+}
+
+#[test]
+fn permission_commit_does_not_invalidate_disjoint_sweep_status_baseline() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let sweep_snapshot = mapper.sweep_snapshot();
+    let sweep = mapper.begin_sweep_at(sweep_snapshot);
+    let permission = mapper
+        .begin_permission_reconcile("ses_a")
+        .expect("bound, non-quarantined route");
+
+    let permission_output = mapper.apply_permission_reconcile(
+        "ses_a",
+        permission,
+        PermissionReconcileFetch::Current(vec![]),
+        time(1),
+    );
+    assert!(permission_output.events.is_empty());
+
+    let sweep_output = mapper.map_rest_observation(RestObservation::Sweep {
+        token: sweep,
+        sessions: Ok(vec![info("ses_a", None, None, 10)]),
+        messages: HashMap::new(),
+        observed_at: time(2),
+        limit: 500,
+        cursor: None,
+    });
+    assert_eq!(
+        sweep_output.events.len(),
+        2,
+        "permission-only state must not invalidate the sweep's status/metadata baseline"
+    );
+}
+
+#[test]
 fn permission_reconcile_stale_session_gone_does_not_tombstone_after_live_mutation() {
     let mut mapper = OpenCodeIngressMapper::new();
     bind(&mut mapper, "ses_a", 1);
@@ -2222,7 +2332,9 @@ fn permission_reconcile_stale_transport_failure_does_not_mutate_after_live_mutat
         let output = mapper.apply_permission_reconcile(
             "ses_a",
             token,
-            PermissionReconcileFetch::TransportFailed { sweep_paced: true },
+            PermissionReconcileFetch::TransportFailed {
+                periodic_paced: true,
+            },
             time(1),
         );
         assert!(output.events.is_empty());
@@ -2240,7 +2352,9 @@ fn permission_reconcile_stale_transport_failure_does_not_mutate_after_live_mutat
     let output = mapper.apply_permission_reconcile(
         "ses_a",
         token,
-        PermissionReconcileFetch::TransportFailed { sweep_paced: true },
+        PermissionReconcileFetch::TransportFailed {
+            periodic_paced: true,
+        },
         time(2),
     );
     assert!(output.tombstones.is_empty());
@@ -2275,7 +2389,7 @@ fn permission_reconcile_against_a_since_removed_route_is_discarded() {
 }
 
 #[test]
-fn permission_reconcile_sweep_paced_transport_failure_eventually_clears_the_badge() {
+fn permission_reconcile_periodic_transport_failure_eventually_clears_the_badge() {
     let mut mapper = OpenCodeIngressMapper::new();
     bind(&mut mapper, "ses_a", 1);
     mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
@@ -2286,7 +2400,9 @@ fn permission_reconcile_sweep_paced_transport_failure_eventually_clears_the_badg
         last = mapper.apply_permission_reconcile(
             "ses_a",
             token,
-            PermissionReconcileFetch::TransportFailed { sweep_paced: true },
+            PermissionReconcileFetch::TransportFailed {
+                periodic_paced: true,
+            },
             time(2),
         );
     }
@@ -2309,7 +2425,9 @@ fn permission_reconcile_event_driven_transport_failure_never_clears_the_badge() 
         let output = mapper.apply_permission_reconcile(
             "ses_a",
             token,
-            PermissionReconcileFetch::TransportFailed { sweep_paced: false },
+            PermissionReconcileFetch::TransportFailed {
+                periodic_paced: false,
+            },
             time(2),
         );
         assert!(output.events.is_empty());

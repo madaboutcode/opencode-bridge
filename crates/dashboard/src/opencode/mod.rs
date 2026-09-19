@@ -7,49 +7,56 @@
 //! cross (`adapter.rs`, `snapshot.rs`).
 //!
 //! Mechanism (R4): `GET /api/session` (paginated — see the "no pagination
-//! loop yet" note on [`OpencodeAdapter::run`] below) for the full list,
-//! `GET /api/event` SSE for latency, and a fixed 60-second reconcile sweep
-//! as one correctness source, run independently of SSE health. The SSE
-//! task's own job, beyond passing frames to the mapper, is to notice a
-//! state-changing event sooner than the next sweep would (triggering an
-//! immediate single-session REST detail refresh) and — T11 — to run a full
-//! `list_sessions()` resync of its own on every reconnect
-//! ([`run_reconnect_resync`]), replacing the sweep's staleness-correction
-//! and new-route-admission roles for that path specifically: reconnect no
-//! longer waits up to 60s for the next sweep tick to notice what happened
-//! while disconnected. Neither task maintains its own mirror of a
-//! session's wire metadata; every canonical observation this adapter maps
-//! comes from a fresh `GET /session/{id}` (or a bulk list), never from SSE
-//! fields alone.
+//! loop yet" note on [`OpencodeAdapter::run`] below) for cold-start discovery,
+//! `GET /api/event` SSE for latency, and — while T13/T14 have not retired it —
+//! a fixed 60-second reconcile sweep for staleness and admission. The SSE task
+//! runs a full `list_sessions()` resync on every reconnect
+//! ([`run_reconnect_resync`]), replacing those two sweep roles for reconnects.
+//! Permission events carry no sequence number, so one deliberately retained
+//! periodic REST dependency remains: [`run_permission_reconcile_loop`] checks
+//! the permission lane for the currently tracked session set without doing its
+//! own session enumeration (R4; T07/T09 and the bridge precedent recorded in
+//! `tasks/2026-09-19-invariant-rebuild-completion/decisions.md`).
 //!
-//! CONTRACT: OpenCode reconnect resync (`client.md` R4)
+//! CONTRACT: OpenCode adapter mutating-writer ordering (`client.md` R4)
 //!
 //! GUARANTEES:
-//!   - After an established SSE connection ends, its replacement is not
-//!     opened until a complete REST resync has succeeded. The old SSE
-//!     stream, reconnect resync, and new SSE stream execute serially in one
-//!     task; making any of them concurrent invalidates the unfenced resync
-//!     path's correctness argument.
-//!   - A reconnect resync determines every listed session's current turn
-//!     status before publishing its REST observation. A failed list or
-//!     message request leaves state unchanged and is retried before SSE
-//!     subscription.
-//!   - Existing routes retain their adapter-local turn epoch across resync;
-//!     only routes first admitted from the resync begin at epoch zero.
+//!   - Every mapper/registry/publication commit is serialized by [`Shared`]'s
+//!     one runtime mutex. Network requests may overlap; the ordering seams
+//!     below decide whether their results may commit.
+//!   - Reconnect resync is serialized with the old and new SSE streams inside
+//!     `run_sse_loop`. It writes session status/metadata and advances the
+//!     existing response watermark, invalidating sweep and permission
+//!     baselines captured before the resync. It allocates no fence token.
+//!   - Live SSE is durable-sequence ordered. Its permission events additionally
+//!     advance `PermissionLane`'s generation, invalidating an older permission
+//!     REST response; other SSE mutations and a permission commit are applied
+//!     serially to the shared state machine.
+//!   - SSE detail refresh owns the detail generation/fence for its
+//!     status/metadata response. That response advances the existing response
+//!     watermark and invalidates an older permission fetch. Its permission
+//!     sub-response and the periodic permission loop order against each other
+//!     with `PermissionLane`'s generation; their permission-only writes are
+//!     field-disjoint from status/metadata.
+//!   - The transitional reconcile sweep remains the sole owner of sweep
+//!     fencing while it exists. Its status/metadata writes are field-disjoint
+//!     from permission state; a committed sweep response invalidates an older
+//!     permission fetch, while permission commits do not alter sweep baselines.
+//!     The sweep no longer fetches or applies permission state.
+//!   - The periodic permission loop snapshots only currently tracked native
+//!     routes. It never calls `list_sessions()` and cannot admit a route.
 //!
 //! EXPECTS:
-//!   - `run_reconcile_sweep` remains the sole owner of sweep fencing while
-//!     it exists; reconnect resync never allocates or consumes a fence token.
+//!   - Removing the transitional sweep must preserve the independently owned
+//!     SSE detail fence and the response/permission ordering used by the
+//!     retained permission loop.
 //!
 //! T08 wires this runtime onto the sealed T06 [`mapper::OpenCodeIngressMapper`]
 //! and the shared `session_state` registry/publication seam
 //! (`tasks/2026-09-08-session-state-machine.design.md`): one mutex-serialized
 //! [`Runtime`] holds the mapper, the [`crate::session_state::SessionRegistry`],
 //! the [`crate::session_state::PublicationShell`], and the project-identity
-//! cache; the sweep, SSE, and heartbeat tasks below are the only three
-//! callers, and every one of their commits goes through that one mutex so
-//! sweep, SSE, detail-refresh, and heartbeat output can never interleave
-//! mid-commit (T08 acceptance §2).
+//! cache.
 
 mod mapper;
 
@@ -86,6 +93,12 @@ pub(crate) const KIND: HarnessKind = HarnessKind("opencode");
 /// connection state (this is the whole point of the sweep: a dropped SSE
 /// connection self-heals here regardless of how it dropped).
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
+/// The sole periodic REST backstop retained after sweep retirement. Permission
+/// events have no sequence number, so a healthy-looking stream cannot reveal a
+/// dropped asked/replied frame. Sixty seconds preserves the existing maximum
+/// undetected window and request load while decoupling this narrow check from
+/// the transitional general sweep (R4; T07/T09).
+const PERMISSION_RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// A half-open TCP connection produces no bytes forever; force a reconnect
 /// if nothing (data or keepalive) arrives in this long. Matches
@@ -189,12 +202,11 @@ impl HarnessAdapter for OpencodeAdapter {
         KIND
     }
 
-    /// Starts the reconcile sweep, the SSE listener, and the heartbeat lane
-    /// as three independent tasks sharing one [`Shared`] runtime, and returns
-    /// the supervisor's handle. None of the three depends on another's
-    /// health for liveness — an SSE disconnect never stops the sweep or the
-    /// heartbeat, and vice versa — but all three stop, cooperatively, the
-    /// moment any one of them observes the sink close (`Shared::stop`).
+    /// Starts the transitional reconcile sweep, permission backstop, SSE
+    /// listener, and heartbeat lane as independent tasks sharing one
+    /// [`Shared`] runtime. None depends on another's health for liveness, but
+    /// all stop cooperatively the moment any one observes the sink close
+    /// (`Shared::stop`).
     ///
     /// Known scope limit, not required by any T08/T09 acceptance criterion:
     /// `GET /api/session` pagination (R4 says "paginated") isn't looped —
@@ -216,11 +228,21 @@ impl HarnessAdapter for OpencodeAdapter {
                 sink.clone(),
                 health.clone(),
             ));
+            let permission_handle = tokio::spawn(run_permission_reconcile_loop(
+                client.clone(),
+                shared.clone(),
+                sink.clone(),
+            ));
             let sse_handle =
                 tokio::spawn(run_sse_loop(client, shared.clone(), sink.clone(), health));
             let heartbeat_handle = tokio::spawn(run_heartbeat_loop(shared, sink));
 
-            let _ = tokio::join!(sweep_handle, sse_handle, heartbeat_handle);
+            let _ = tokio::join!(
+                sweep_handle,
+                permission_handle,
+                sse_handle,
+                heartbeat_handle
+            );
         })
     }
 }
@@ -264,13 +286,6 @@ async fn run_reconcile_sweep(
                 // preserving the original cost intent this loop was written
                 // for, now gated on a signal that actually reflects reality.
                 let mut messages = HashMap::new();
-                // Permission-list reconciliation (design §7): unconditional,
-                // unlike `list_messages` above — a gated session's own
-                // `status` field isn't yet confirmed to differ from plain
-                // `running` (design §8's tracked assumption), so gating this
-                // fetch on `is_running` risks silently never reconciling the
-                // one population this feature exists for.
-                let mut permissions = HashMap::new();
                 for info in &sessions {
                     let probe = match client.list_latest_message(&info.id).await {
                         Ok(msgs) => MessageFetch::Succeeded(msgs),
@@ -283,7 +298,6 @@ async fn run_reconcile_sweep(
                         };
                         messages.insert(info.id.clone(), fetch);
                     }
-                    permissions.insert(info.id.clone(), client.get_permissions(&info.id).await);
                 }
 
                 let mut runtime = shared.lock();
@@ -313,33 +327,6 @@ async fn run_reconcile_sweep(
                         admit_route(&mut runtime, &re_admission.native_id, info, true);
                     }
                 }
-
-                // Applied after the sweep's own observation/re-admission
-                // handling above, so each token reflects this pass's
-                // freshest route identity.
-                for info in &sessions {
-                    let Some(token) = runtime.mapper.begin_permission_reconcile_at(
-                        &info.id,
-                        sweep_snapshot.permission_snapshot(&info.id),
-                    ) else {
-                        // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
-                        // routes without a pre-fetch permission snapshot are dropped this pass.
-                        continue;
-                    };
-                    let Some(result) = permissions.remove(&info.id) else {
-                        continue;
-                    };
-                    let fetch = permission_reconcile_fetch(result, true);
-                    let output = runtime.mapper.apply_permission_reconcile(
-                        &info.id,
-                        token,
-                        fetch,
-                        Timestamp::now(),
-                    );
-                    if commit_and_signal(&shared, &mut runtime, &output, &sink) {
-                        return;
-                    }
-                }
             }
             Err(e) => {
                 eprintln!("[dashboard] opencode adapter: reconcile sweep failed: {e}");
@@ -360,38 +347,69 @@ async fn run_reconcile_sweep(
                 if commit_and_signal(&shared, &mut runtime, &output, &sink) {
                     return;
                 }
-
-                // Design §7's "global failure counts too": `list_sessions`
-                // itself failed, so no per-session permission fetch happens
-                // this pass at all — fan one `TransportFailed` out to every
-                // currently-tracked session's `PermissionLane` so the
-                // sweep-paced failure bound still advances during a total
-                // outage instead of never reaching a per-session fetch.
-                for native_id in runtime.mapper.tracked_native_ids() {
-                    let Some(token) = runtime.mapper.begin_permission_reconcile_at(
-                        &native_id,
-                        sweep_snapshot.permission_snapshot(&native_id),
-                    ) else {
-                        // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
-                        // routes without a pre-fetch permission snapshot are dropped this pass.
-                        continue;
-                    };
-                    let output = runtime.mapper.apply_permission_reconcile(
-                        &native_id,
-                        token,
-                        PermissionReconcileFetch::TransportFailed { sweep_paced: true },
-                        Timestamp::now(),
-                    );
-                    if commit_and_signal(&shared, &mut runtime, &output, &sink) {
-                        return;
-                    }
-                }
             }
         }
 
         tokio::select! {
             _ = stop_rx.changed() => return,
             _ = tokio::time::sleep(RECONCILE_INTERVAL) => {}
+        }
+    }
+}
+/// Reconciles the permission lane independently of the transitional general
+/// sweep. Each pass captures the route's existing permission/REST baseline
+/// before issuing network requests, so reconnect resync, live permission SSE,
+/// detail refresh, or another REST writer can invalidate an in-flight result.
+async fn run_permission_reconcile_loop(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    sink: UnboundedSender<SessionEvent>,
+) {
+    let mut stop_rx = shared.stop.subscribe();
+    loop {
+        if *stop_rx.borrow() {
+            return;
+        }
+
+        let targets = {
+            let runtime = shared.lock();
+            if runtime.stopped {
+                return;
+            }
+            runtime
+                .mapper
+                .tracked_native_ids()
+                .into_iter()
+                .filter_map(|native_id| {
+                    let snapshot = runtime.mapper.detail_snapshot(&native_id);
+                    runtime
+                        .mapper
+                        .begin_permission_reconcile_at(&native_id, Some(snapshot))
+                        .map(|token| (native_id, token))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for (native_id, token) in targets {
+            let result = client.get_permissions(&native_id).await;
+            let mut runtime = shared.lock();
+            if runtime.stopped {
+                return;
+            }
+            let output = runtime.mapper.apply_permission_reconcile(
+                &native_id,
+                token,
+                permission_reconcile_fetch(result, true),
+                Timestamp::now(),
+            );
+            if commit_and_signal(&shared, &mut runtime, &output, &sink) {
+                return;
+            }
+        }
+
+        tokio::select! {
+            _ = stop_rx.changed() => return,
+            _ = tokio::time::sleep(PERMISSION_RECONCILE_INTERVAL) => {}
         }
     }
 }
@@ -746,9 +764,9 @@ async fn fetch_and_commit_detail(
     }
 
     // This call site is event-driven (can fire many times in a burst under
-    // a gap storm), unlike the sweep's naturally rate-limited pass — a
-    // `TransportFailed` here never counts toward the failure bound
-    // (`permission_reconcile_fetch`'s `sweep_paced: false`).
+    // a gap storm), unlike the periodic backstop — a `TransportFailed` here
+    // never counts toward the failure bound
+    // (`permission_reconcile_fetch`'s `periodic_paced: false`).
     if let Some(token) = runtime
         .mapper
         .begin_permission_reconcile_at(native_id, Some(detail_snapshot))
@@ -986,20 +1004,20 @@ fn log_category(message: &str) {
 }
 
 /// Translates one `GET /session/{id}/permission` result into the mapper's
-/// typed three-way outcome (design §7). `sweep_paced` distinguishes
-/// `run_reconcile_sweep`'s naturally rate-limited attempts from
-/// `fetch_and_commit_detail`'s event-driven ones — see
-/// `PermissionLane::on_reconcile_transport_failed`'s own doc for why that
-/// distinction exists.
+/// typed three-way outcome (design §7). `periodic_paced` distinguishes the
+/// naturally rate-limited permission backstop from `fetch_and_commit_detail`'s
+/// event-driven attempts — see
+/// `PermissionLane::on_reconcile_transport_failed` for why that distinction
+/// exists.
 fn permission_reconcile_fetch(
     result: Result<Vec<PermissionRequest>, GetPermissionsError>,
-    sweep_paced: bool,
+    periodic_paced: bool,
 ) -> PermissionReconcileFetch {
     match result {
         Ok(requests) => PermissionReconcileFetch::Current(to_permission_gates(requests)),
         Err(GetPermissionsError::SessionGone) => PermissionReconcileFetch::SessionGone,
         Err(GetPermissionsError::Transport(_)) => {
-            PermissionReconcileFetch::TransportFailed { sweep_paced }
+            PermissionReconcileFetch::TransportFailed { periodic_paced }
         }
     }
 }

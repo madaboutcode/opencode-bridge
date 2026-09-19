@@ -69,12 +69,16 @@
 //!     watermarks to reject superseded REST work. The periodic
 //!     `run_reconcile_sweep` owns sweep tokens, snapshots, and absence
 //!     fencing; the SSE lane's `fetch_and_commit_detail` owns detail tokens
-//!     and detail-response supersession. Reconnect resync allocates neither:
-//!     its caller awaits the whole resync after the old SSE connection ends
-//!     and before the new one opens. It only advances the route's response
-//!     generation so a sweep fetched before the resync cannot later overwrite
-//!     the newer observation. Removing the sweep must not remove the detail
-//!     fence while SSE-triggered detail refreshes remain.
+//!     and detail-response supersession. Permission reconciliation captures
+//!     the route's existing response watermark, so reconnect resync or a
+//!     status/metadata REST response invalidates a permission request begun
+//!     from older truth. Permission REST writers order among themselves with
+//!     `PermissionLane`'s existing generation. Reconnect resync allocates no
+//!     fence token: its caller awaits the whole resync after the old SSE
+//!     connection ends and before the new one opens, then advances the
+//!     response watermark to invalidate older sweep and permission baselines.
+//!     Removing the sweep must not remove the detail or permission ordering
+//!     seams while their writers remain.
 //!   - Converts successful REST data to typed keep/set/clear observations and
 //!     explicit open/closed turn facts.  REST never emits a per-tool terminal;
 //!     dependent message-fetch failure keeps existing text unchanged.
@@ -227,15 +231,16 @@ impl SweepToken {
 
 /// The token returned when a permission-gate reconciliation fetch is
 /// started (design §7's reconciliation extension). Distinct from
-/// `DetailToken`/`SweepToken`: it fences `PermissionLane`'s own generation
-/// against the *sequenced* fence's route identity (`key`/
-/// `admission_generation`), since the lane's own generation alone resets to
-/// zero on every fresh route and cannot by itself tell two different
-/// sessions that occupy the same native id at different times apart.
+/// `DetailToken`/`SweepToken`: it uses the existing REST response watermark
+/// alongside `PermissionLane`'s own generation and the sequenced fence's route
+/// identity. Thus reconnect resync or another accepted REST completion
+/// invalidates an older permission result without a competing generation,
+/// while a newer permission SSE mutation is rejected by the lane generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PermissionReconcileToken {
     key: SessionKey,
     admission_generation: u64,
+    response_watermark: u64,
     permission_generation: u64,
 }
 
@@ -246,6 +251,7 @@ pub(crate) enum DetailSnapshot {
         admission_generation: u64,
         input_watermark: u64,
         sweep_watermark: u64,
+        response_watermark: u64,
         permission_generation: u64,
     },
     Absent,
@@ -255,26 +261,19 @@ pub(crate) enum DetailSnapshot {
 pub(crate) struct SweepSnapshot {
     baselines: HashMap<String, SweepBaseline>,
     route_operation_watermark: u64,
-    permissions: HashMap<String, DetailSnapshot>,
-}
-
-impl SweepSnapshot {
-    pub(crate) fn permission_snapshot(&self, native_id: &str) -> Option<DetailSnapshot> {
-        self.permissions.get(native_id).copied()
-    }
 }
 
 /// The typed outcome of one permission-list REST fetch (design §7's
 /// three-way outcome: `Current`/`SessionGone`/`TransportFailed`, never a
-/// binary success/failure). `sweep_paced` on `TransportFailed` distinguishes
-/// `run_reconcile_sweep`'s naturally rate-limited attempts (which count
-/// toward the failure bound) from `fetch_and_commit_detail`'s event-driven
-/// ones (which never do).
+/// binary success/failure). `periodic_paced` on `TransportFailed` distinguishes
+/// the periodic permission backstop's naturally rate-limited attempts (which
+/// count toward the failure bound) from `fetch_and_commit_detail`'s
+/// event-driven ones (which never do).
 #[derive(Debug, Clone)]
 pub(crate) enum PermissionReconcileFetch {
     Current(Vec<PermissionGate>),
     SessionGone,
-    TransportFailed { sweep_paced: bool },
+    TransportFailed { periodic_paced: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,11 +507,11 @@ impl SessionFence {
         }
     }
 
-    /// Marks a successful REST response without requiring every response
+    /// Marks an accepted status/metadata REST response without requiring every
     /// source to allocate from the operation-sequence fence. `operation_seq`
     /// preserves the existing ordering when one exists; the independent
-    /// increment ensures an unfenced reconnect resync still invalidates a
-    /// sweep whose baseline predates it.
+    /// increment ensures an unfenced reconnect resync still invalidates older
+    /// sweep and permission baselines.
     fn note_rest_response(&mut self, operation_seq: Option<u64>) {
         let next = self
             .response_watermark
@@ -772,6 +771,7 @@ impl OpenCodeRefreshFence {
             admission_generation: session.admission_generation,
             input_watermark: session.input_watermark,
             sweep_watermark: session.sweep_watermark,
+            response_watermark: session.response_watermark,
             permission_generation: session.permission.generation(),
         }
     }
@@ -819,31 +819,9 @@ impl OpenCodeRefreshFence {
     }
 
     fn sweep_snapshot(&self) -> SweepSnapshot {
-        let route_operation_watermark = self.operation_seq;
-        let baselines = self.baselines();
-        let permissions = self
-            .sessions
-            .iter()
-            .filter_map(|(id, s)| {
-                if s.tombstoned() {
-                    return None;
-                }
-                Some((
-                    id.clone(),
-                    DetailSnapshot::Known {
-                        key: s.key,
-                        admission_generation: s.admission_generation,
-                        input_watermark: s.input_watermark,
-                        sweep_watermark: s.sweep_watermark,
-                        permission_generation: s.permission.generation(),
-                    },
-                ))
-            })
-            .collect();
         SweepSnapshot {
-            baselines,
-            route_operation_watermark,
-            permissions,
+            route_operation_watermark: self.operation_seq,
+            baselines: self.baselines(),
         }
     }
 
@@ -1592,12 +1570,12 @@ impl OpenCodeIngressMapper {
     }
 
     /// Begins a permission-gate reconciliation fetch for `native_id`: the
-    /// token captures this session's identity (`key`/`admission_generation`)
-    /// and its `PermissionLane`'s own generation, so a response that arrives
-    /// after either the route or the lane moved on is caught and discarded
-    /// by [`Self::apply_permission_reconcile`]. `None` when the route is
-    /// unknown or quarantined — no reconciliation for a route this mapper
-    /// cannot currently trust.
+    /// token captures this session's identity (`key`/`admission_generation`),
+    /// the shared REST response watermark, and `PermissionLane`'s own
+    /// generation. [`Self::apply_permission_reconcile`] discards the result if
+    /// the route, any accepted REST completion, or the permission lane moved
+    /// on. `None` when the route is unknown or quarantined — no reconciliation
+    /// for a route this mapper cannot currently trust.
     pub(crate) fn begin_permission_reconcile_at(
         &self,
         _native_id: &str,
@@ -1606,6 +1584,7 @@ impl OpenCodeIngressMapper {
         let DetailSnapshot::Known {
             key,
             admission_generation,
+            response_watermark,
             permission_generation,
             ..
         } = snapshot?
@@ -1617,6 +1596,7 @@ impl OpenCodeIngressMapper {
         Some(PermissionReconcileToken {
             key,
             admission_generation,
+            response_watermark,
             permission_generation,
         })
     }
@@ -1641,6 +1621,10 @@ impl OpenCodeIngressMapper {
         };
         if session.key != token.key || session.admission_generation != token.admission_generation {
             crate::logging::log_dropped_frame("stale_route", "permission.reconcile");
+            return MapperOutput::default();
+        }
+        if session.response_watermark != token.response_watermark {
+            crate::logging::log_dropped_frame("stale_rest_response", "permission.reconcile");
             return MapperOutput::default();
         }
         if session.permission.generation() != token.permission_generation {
@@ -1693,10 +1677,11 @@ impl OpenCodeIngressMapper {
                     }
                 }
             }
-            PermissionReconcileFetch::TransportFailed { sweep_paced } => {
-                let decision = session
-                    .permission
-                    .on_reconcile_transport_failed(sweep_paced, PERMISSION_RECONCILE_FAILURE_BOUND);
+            PermissionReconcileFetch::TransportFailed { periodic_paced } => {
+                let decision = session.permission.on_reconcile_transport_failed(
+                    periodic_paced,
+                    PERMISSION_RECONCILE_FAILURE_BOUND,
+                );
                 log_permission_decision(&decision, "permission.reconcile_transport_failed");
                 match permission_event(
                     key,

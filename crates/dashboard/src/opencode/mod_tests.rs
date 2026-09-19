@@ -10,7 +10,7 @@ use super::*;
 use crate::health::{derive_opencode, health_channel, OpencodeState, SWEEP_FRESH};
 use crate::project_identity::{DirResolver, GitDirResolver};
 use crate::shell::{reclassify::reclassify, window::Window};
-use crate::snapshot::{AttentionState, SessionId};
+use crate::snapshot::{AttentionState, NeedsKind, SessionId};
 use opencode_client::opencode::Tokens;
 use opencode_client::{Message, MessagePart, MessageTime, SessionLocation, SessionTime};
 use std::path::Path;
@@ -663,6 +663,72 @@ async fn rest_observed_open_turn_does_not_acquire_a_heartbeat_lease() {
         snapshot.last_updated,
         Timestamp::from_epoch_millis(running.time.updated)
     );
+}
+
+/// The retained permission backstop must operate from the already-tracked
+/// route set and publish a gate that the stream never reported. The fixture
+/// exposes only the per-session permission endpoint: no session enumeration is
+/// needed for this pass.
+#[tokio::test]
+async fn permission_reconcile_loop_discovers_gate_for_tracked_session() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/session/ses_1/permission".to_string(),
+        serde_json::json!({"data": [{"id": "per_1"}]}),
+    );
+    let (base_url, server) = static_json_server(routes).await;
+    let client = Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ));
+    let shared = Arc::new(Shared::new());
+    {
+        let mut runtime = shared.lock();
+        assert!(admit_route(
+            &mut runtime,
+            "ses_1",
+            &info("ses_1", None, None, 1, 1),
+            false
+        ));
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    let loop_handle = tokio::spawn(run_permission_reconcile_loop(
+        client,
+        Arc::clone(&shared),
+        tx,
+    ));
+
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timed out waiting for permission reconciliation")
+        .expect("permission loop stopped before publishing");
+    let SessionEvent::Snapshot(snapshot) = event else {
+        panic!("expected a permission snapshot");
+    };
+    assert!(
+        matches!(
+            snapshot.attention,
+            AttentionState::NeedsYou {
+                kind: NeedsKind::Permission,
+                ..
+            }
+        ),
+        "a REST-only permission gate must become visible"
+    );
+
+    shared
+        .stop
+        .send(true)
+        .expect("permission loop holds a stop receiver");
+    tokio::time::timeout(std::time::Duration::from_secs(2), loop_handle)
+        .await
+        .expect("permission loop did not stop")
+        .expect("permission loop panicked");
+    server.abort();
 }
 
 /// T11 acceptance #3 (T06's falsification case), end to end through

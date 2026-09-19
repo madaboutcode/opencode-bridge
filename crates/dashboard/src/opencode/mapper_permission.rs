@@ -32,8 +32,10 @@
 //!     shape, confirmed live during the design's investigation.
 //!   - A reconcile response is applied only if the caller's captured
 //!     generation is still current; otherwise the whole response is
-//!     discarded (`Stale`) and `reconcile_wanted` is set so the next
-//!     eligible trigger reconciles again unconditionally.
+//!     discarded (`Stale`) and `reconcile_wanted` is set. Every accepted
+//!     reconcile completion advances that same generation, including a no-op
+//!     current response or transport outcome, so overlapping REST permission
+//!     writers cannot later apply from the same baseline.
 //!   - Cap behavior is drop-new: a newly-observed gate id beyond
 //!     [`MAX_PENDING_PERMISSIONS_PER_SESSION`] is not tracked. Evicting an
 //!     existing tracked id is never done — that risks a false `Retired`,
@@ -76,7 +78,7 @@ use std::collections::HashSet;
 /// without ever resolving them cannot grow this table unboundedly.
 pub(crate) const MAX_PENDING_PERMISSIONS_PER_SESSION: usize = 256;
 
-/// Consecutive sweep-paced `TransportFailed` reconciliation results before
+/// Consecutive periodically paced `TransportFailed` reconciliation results before
 /// the pending set is cleared defensively (design §7's reconciliation
 /// contract: "bounded, not indefinite"). Self-healing — any further live
 /// `permission.asked` re-asserts the badge normally.
@@ -150,17 +152,16 @@ impl PermissionLane {
 
     /// Whether a stale-discarded reconcile (or a transport failure) left
     /// this session worth reconciling again at the very next eligible
-    /// trigger, rather than waiting out a full sweep interval.
+    /// trigger, rather than waiting out a full periodic interval.
     ///
-    /// Not read by any production caller today: this implementation made
-    /// both `run_reconcile_sweep` and `fetch_and_commit_detail` fetch the
-    /// permission list unconditionally on every invocation (design §6/§8),
-    /// which already fully subsumes this flag's stated purpose — there is
-    /// no remaining "should I refetch" decision left for it to gate. Kept
-    /// (not deleted) because `PermissionLane`'s own contract still specifies
-    /// it and its state machine is unit-tested directly; see this crate's
-    /// `RestFailure::Malformed`/`MessageFetch::Failed` for the established
-    /// precedent of "not yet consumed, not deleted-on-purpose."
+    /// Not read by any production caller today: both the independent
+    /// permission backstop and `fetch_and_commit_detail` fetch the permission
+    /// list unconditionally on every invocation (design §6/§8), which fully
+    /// subsumes this flag's stated purpose. Kept because `PermissionLane`'s
+    /// own contract still specifies it and its state machine is unit-tested
+    /// directly; see this crate's `RestFailure::Malformed`/
+    /// `MessageFetch::Failed` precedent for "not yet consumed, not
+    /// deleted-on-purpose."
     #[allow(dead_code)]
     pub(crate) fn reconcile_wanted(&self) -> bool {
         self.reconcile_wanted
@@ -243,6 +244,7 @@ impl PermissionLane {
             self.reconcile_wanted = true;
             return PermissionReconcileOutcome::Stale;
         }
+        self.bump_generation();
         self.consecutive_failures = 0;
         self.reconcile_wanted = false;
 
@@ -260,7 +262,6 @@ impl PermissionLane {
 
         let was_empty = self.pending.is_empty();
         self.pending = new_pending;
-        self.bump_generation();
         let now_empty = self.pending.is_empty();
 
         let decision = if was_empty && !now_empty {
@@ -284,22 +285,23 @@ impl PermissionLane {
         PermissionReconcileOutcome::Applied { decision, capped }
     }
 
-    /// A `TransportFailed` reconcile outcome. `sweep_paced` distinguishes
-    /// `run_reconcile_sweep`'s naturally-rate-limited attempts (which count
-    /// toward `bound`) from `fetch_and_commit_detail`'s event-driven ones
-    /// (which never do — they have no pacing of their own, and counting them
-    /// would let a one-second connectivity blip burn through the bound and
-    /// clear a live badge). Always sets `reconcile_wanted`. Past `bound`
-    /// consecutive sweep-paced failures, the pending set is cleared
-    /// defensively and the counter resets — self-healing, since any further
-    /// live `permission.asked` re-asserts the badge normally.
+    /// A `TransportFailed` reconcile outcome. `periodic_paced` distinguishes
+    /// the periodic permission loop's naturally rate-limited attempts (which
+    /// count toward `bound`) from `fetch_and_commit_detail`'s event-driven
+    /// ones (which never do — they have no pacing of their own, and counting
+    /// them would let a one-second connectivity blip burn through the bound
+    /// and clear a live badge). Always sets `reconcile_wanted`. Past `bound`
+    /// consecutive paced failures, the pending set is cleared defensively and
+    /// the counter resets — self-healing, since any further live
+    /// `permission.asked` re-asserts the badge normally.
     pub(crate) fn on_reconcile_transport_failed(
         &mut self,
-        sweep_paced: bool,
+        periodic_paced: bool,
         bound: u32,
     ) -> PermissionDecision {
         self.reconcile_wanted = true;
-        if !sweep_paced {
+        self.bump_generation();
+        if !periodic_paced {
             return PermissionDecision::NoOp;
         }
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
@@ -311,7 +313,6 @@ impl PermissionLane {
             return PermissionDecision::NoOp;
         }
         self.pending.clear();
-        self.bump_generation();
         let correlation = self
             .asserted_correlation
             .take()
