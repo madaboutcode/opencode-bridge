@@ -1,6 +1,19 @@
 # T13c — Unavailable observation is displayed as unknown, not guessed
 
-**Contract version** — 1 (sealed)
+**Contract version** — 2 (sealed). v1→v2: **conductor boundary re-cut, no change
+of substance to the task or its Review Frame.** v1's owns list could not
+implement its own entry semantics: `NotRequested` is produced both when a probe
+succeeded and reported a still-running turn (genuine known-running) and when the
+probe/fetch failed and the failure was dropped rather than recorded
+(`run_reconcile_sweep`'s per-session loop, `mod.rs:319-340`; the detail path,
+`mod.rs:967-980`). Verified at those lines during T13c's pre-coding review. The
+owns list therefore gains the producers' observation-outcome **plumbing** —
+language, not structure; the sweep's own logic and its deletion stay T13/T14's.
+This matches the advisor's recorded intent that the failed-observation
+truthfulness behavior is T13c's and must not be absorbed by a neighbouring
+boundary. The advisor's Review Frame is unchanged and remains in force; this
+re-cut is a conductor decomposition correction, recorded in `decisions.md`, and
+is confirmed with the advisor at the next milestone review.
 
 **Review Frame (advisor, v1)** — Context: T13c adds explicit per-session Unknown
 for unavailable evidence, the approved resolution of the no-false-state versus
@@ -49,9 +62,14 @@ observation window trustworthy.
   clear the marker from the adapter's observation outcome.
 - `crates/dashboard/src/opencode/mapper.rs` and `mapper_tests.rs` — the inference
   this task removes and the observation-outcome path that sets/clears the marker.
-- `crates/dashboard/src/opencode/mod.rs` — **only** T13b's selective-failure
-  reporting seam, so a selectively failing session's preserved snapshot carries
-  the Unknown marker (see the narrowed prohibition below).
+- `crates/dashboard/src/opencode/mod.rs` —
+  (a) **observation-outcome plumbing in both producers**: `run_reconcile_sweep`'s
+  per-session probe/full-fetch handling (`319-340`) and the detail-refresh path
+  (`967-980`). The minimum change: record an unavailable observation distinctly
+  instead of dropping it into `NotRequested`. Plumbing only — do not restructure
+  the sweep's logic, and do not touch its deletion (T13/T14's);
+  (b) **only** T13b's selective-failure reporting seam, so a selectively failing
+  session's preserved snapshot carries the marker.
 - `crates/dashboard/src/json_stream/dto.rs` — the `--json` representation.
 - `crates/dashboard/src/mosaic/view.rs` (and `mosaic/block.rs` as needed) — the
   rendered form on the session card.
@@ -94,12 +112,22 @@ Required behavior:
 7. **Existing display honesty preserved.** The landed `turn_start_is_exact`
    behavior (a `FirstObservedOpen`-basis `Running` withholds its duration) must
    not regress.
-8. The global connection-health marker's meaning is unchanged.
+8. The global connection-health marker's meaning is unchanged. `is_running`'s
+   admission conservatism (T10) is unchanged — this task separates *display*
+   truthfulness from the admission decision, and must not flip `is_running`.
+9. **Producer distinction (v2).** `NotRequested` must mean only what it says:
+   the producer observed the session and needed no further fetch (probe evidence
+   of a still-running turn). A failed probe, a failed full fetch, or a failed
+   session-info fetch must be recorded as an unavailable observation, not
+   collapsed into `NotRequested`. A genuinely running session whose probe
+   succeeded must keep displaying `Running` — the marker must not swallow
+   known-running.
 
 **must not touch** — T13b's isolation behavior, subscription handling, retry
 cadence or lifecycle (only its selective-failure *reporting* seam may be touched,
 and only to set or clear the Unknown marker); permission-lane reconciliation and
-its ordering seam (T12's); `run_reconcile_sweep` and its deletion (T13/T14's);
+its ordering seam (T12's); `run_reconcile_sweep`'s structure or deletion beyond
+the observation-outcome plumbing named in the owns list (T13/T14's);
 `is_running`/finished-check logic (T10's).
 
 **Conventions** — repo `CLAUDE.md`: domain language is `AttentionState`
@@ -131,11 +159,15 @@ sync with the behavior they describe; cite spec R-numbers, never renumber;
 5. **Render-time demotion.** Through the real `reclassify` path the marker is
    neither demoted to `Idle` nor used to promote a parent, and the
    `turn_start_is_exact` withholding behavior still holds.
-6. `client.md` — and `visuals.md`/`layout.md` where the rendering changed — state
+6. **Counter-falsification (v2).** A session whose probe succeeded and reported a
+   still-running turn displays `Running`, not the marker — the producer
+   distinction does not over-apply. A probe failure and a full-fetch failure are
+   covered separately, each producing the marker rather than `Running`.
+7. `client.md` — and `visuals.md`/`layout.md` where the rendering changed — state
    the entry/exit rules and the rendered form.
-7. No change to T13b's isolation, subscription or retry lifecycle, permission-lane
-   code, the sweep's logic or deletion, or `is_running`.
-8. `make build && make test && make clippy && make fmt` all clean.
+8. No change to T13b's isolation, subscription or retry lifecycle, permission-lane
+   code, the sweep's structure or deletion, or `is_running`.
+9. `make build && make test && make clippy && make fmt` all clean.
 
 **Known limitation to state in the gate report (not a defect to fix here):** while
 the marker is shown, the session's true state is genuinely unknown, so a session

@@ -133,3 +133,15 @@ Why: the alternative — a permission-specific generation — is exactly what th
 Limitations: permission-lane truth can be up to one interval stale after a concurrent status/metadata commit; that is the same window the backstop already accepts for dropped permission frames.
 
 Reversal: reopens if T13/T14's fence retirement work shows the read-side coupling blocking a needed cleanup, or if a permission-lane staleness incident is observed.
+
+## 2026-09-19 — T13c boundary re-cut (conductor): producers must distinguish unavailable from known-running
+
+Considered: T13c's sealed contract claimed the mapper's failed-observation handling while forbidding changes to `run_reconcile_sweep`, where the distinguishing fact is produced. The implementer and its independent reviewer each reproduced, before any code was written, that `NotRequested` carries two meanings — known-running (probe succeeded and proved the turn open) and genuinely unavailable (probe failure dropped, so no entry reaches the mapper) — collapsed at the sweep's probe loop (`mod.rs:319-340`). Criterion 1 could therefore not be met either way within the boundary: remapping `NotRequested` to unknown would regress every genuinely running sweep-observed session, and leaving it as `OpenNow` leaves the primary defect unfixed.
+
+Chosen: re-cut T13c to contract v2 — a conductor decomposition correction. The owns list gains the observation-outcome plumbing in both producers (sweep probe loop, detail path) as plumbing only; required behavior 9 names the producer distinction; a counter-falsification acceptance criterion protects known-running; the must-not-touch clause is narrowed to forbid restructuring the sweep or touching its deletion. The advisor's Review Frame is unchanged and remains in force. This matches the advisor's recorded intent that the failed-observation truthfulness behavior belongs to T13c and must not be absorbed by a neighbouring boundary.
+
+Why: the alternatives were to ship a contract that cannot implement its own primary acceptance criterion, or to stall the milestone on an unavailable model. The independent reviewer had already recommended the same amendment, no acceptance criterion was loosened, and the artifact is still judged by an independent reviewer.
+
+Limitations: the amendment adds write surface on code whose deletion is already scheduled (T14); the plumbing is deliberately minimal and the sweep's structure is untouched. The advisor has not confirmed this correction in its own voice — it is tabled for the next milestone review and its verdict there supersedes.
+
+Reversal: if the advisor rejects the re-cut at the milestone review, T13c returns to v1 semantics and the direction-A acceptance is re-scoped to the detail and resync paths only.
