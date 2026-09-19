@@ -281,7 +281,7 @@ for this run):
 
 ## Next action
 
-Milestone 4a: T10 (is_running fix) dispatched to coder implementer, gate report-only (refine-loop). T11 (reconnect-resync mechanism) and T12 (permission-only backstop) contracts pending — must not start until T10 gates, since T11 depends on its corrected finished-check.
+Milestone 4a: T10 done and gated (live defect fixed). T11 (reconnect-resync mechanism) and T12 (permission-only backstop) contracts are drafted, going to advisor for Review Frames now, then dispatched sequentially (shared write surface in opencode/mod.rs).
 
 ## Run log
 
@@ -302,3 +302,4 @@ Milestone 4a: T10 (is_running fix) dispatched to coder implementer, gate report-
 | 2026-09-19 | Ajeesh proposed M4a design: reconnect triggers full REST resync (same as cold start), state replaced wholesale. Advisor: sound, stronger than PLAN.md's design, requires serialized reconnect (REST completes before new SSE subscribes) to stay race-free; existing fencing/watermark logic becomes removable dead code under this design. Two remaining unknowns before drafting M4a's contract: does list_sessions() include already-finished sessions (T08), and can a permission event actually be dropped on a healthy SSE connection (T09, same shape as the M3 subsumption question). Both dispatched to coder, gate bare, parallel. | decomposition | 4a | this session |
 | 2026-09-19 | T08 gated PASS. All four M4a pre-decomposition investigations (T06-T09) now complete. T08 surfaced a likely-live production defect (is_running() always evaluates true on the actual running server version, beta-17823) — escalating to Ajeesh directly before drafting M4a's contract. | decomposition | 4a | this session |
 | 2026-09-19 | T10 (is_running live defect fix) sealed and dispatched to coder, gate refine-loop. T11 (reconnect resync)/T12 (permission backstop) drafting next, blocked on T10's gate per advisor's condition. | decomposition | 4a | this session |
+| 2026-09-19 | T10 gated PASS (1d179d9) — live is_running() defect fixed: both copies now read a cheap message-probe instead of the unreliable outcome/time.idle fields. T11/T12 unblocked. | execution | 4a | this session |
