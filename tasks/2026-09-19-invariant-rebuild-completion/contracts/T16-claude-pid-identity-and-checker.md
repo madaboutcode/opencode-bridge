@@ -1,16 +1,25 @@
 # T16 — Claude process identity at ingress + non-mutating PID checker (Milestone 4b, step one)
 
-**Contract version** — 1 (sealed)
+**Contract version** — 2 (sealed). v1→v2, after T16's pass-1 review and the
+advisor's ruling: the deletion-blocking predicate is defined explicitly as
+**confirmed original-process death × attention-bearing lease**, which *both*
+`PID_DEAD` and `RECYCLED_PID` satisfy; `RECYCLED_PID_WHILE_ATTENTION_BEARING`
+becomes its own named blocking finding, and the window's permission condition
+requires zero findings of either class. The v1 Review Frame incorrectly grouped
+recycled-pid cases with incomparable ones (the advisor's own wording error,
+conflicting with the four-class model it approved); it is replaced.
 
-**Review Frame (advisor, v1)** — Context: T16 establishes process identity and
-evidence for deleting Claude's lease without changing product behavior; process
-existence and turn freshness are distinct facts. Expectations: capture direct
-hook-parent identity conservatively; bind routes only to their observed tuples;
-encode capture failure explicitly; use mutually exclusive probe classes and a
-defined lease cross-product; make pipeline, recycled-PID, identity-change, and
-TOCTOU cases incomparable; prove stable sampling, zero writes, route isolation,
-and meaningful coverage. Depth: full — identity provenance, wire validation,
-process races, classification semantics, and deletion evidence are load-bearing.
+**Review Frame (advisor, v2 — supersedes the v1 frame)** — Context: T16
+establishes process identity and evidence for deleting Claude's lease without
+changing product behavior; process existence and turn freshness are distinct
+facts. Expectations: capture direct hook-parent identity conservatively; bind
+routes only to observed tuples; encode capture failure explicitly; use mutually
+exclusive probe classes and a defined lease cross-product; treat recycled PID as
+confirmed original-process death, while pipeline, identity-change, and TOCTOU
+remain incomparable; prove stable sampling, zero writes, route isolation,
+meaningful coverage, and complete blocking-cell accounting. Depth: full — identity
+provenance, wire validation, process races, classification, and deletion
+permission are load-bearing.
 
 **Why this task exists** — Milestone 4b replaces Claude's lease and synthetic
 heartbeat with process liveness, under the same two-step deletion as 4a (demote
@@ -91,17 +100,26 @@ Required behavior:
    be folded into the probe class. The checker must not publish, remove or admit
    a route, finalize `Gone`, advance a heartbeat schedule, or mutate health —
    proven, not asserted.
-5. **Cross-product coverage and named safety findings.** Counts are reported over
-   the probe-class × raw-lease-category cross-product so the record shows what was
-   actually compared, plus explicitly named findings, at minimum:
-   - **`PID_DEAD_WHILE_ATTENTION_BEARING`** — probe says dead while the lease would
-     still present a current, attention-bearing route. This is a safety finding
-     and the class that blocks the deletion step.
-   - **`PID_ALIVE_WHILE_EXPIRED_OR_STALE`** — evidence about replacing time
-     expiry, **not** proof that a turn is running.
-   The contract must state, per cell, which cells block T17 and which are merely
-   recorded; "zero under-report"-style claims come from the cross-product, never
-   from a merged verdict. Lines and summary on **stderr** only.
+5. **Cross-product coverage and named safety findings (v2).** Counts are reported
+   over the probe-class × raw-lease-category cross-product so the record shows what
+   was actually compared, plus explicitly named findings:
+   - **`PID_DEAD_WHILE_ATTENTION_BEARING`** — no process at that pid while the
+     lease would still present a current, attention-bearing route.
+   - **`RECYCLED_PID_WHILE_ATTENTION_BEARING`** — a process exists at that pid
+     with a *different* birth identity while the lease would still present a
+     current, attention-bearing route. Same hazard, distinct evidence: the record
+     must keep "process gone, pid free" and "process gone, pid reused" separately
+     named rather than folded together.
+   - **`PID_ALIVE_WHILE_EXPIRED_OR_STALE`** — evidence about replacing time expiry,
+     **not** proof that a turn is running.
+   The blocking predicate is **confirmed original-process death × attention-bearing
+   lease**; it is satisfied by either dead class, and both go into
+   `safety_findings`. A `RECYCLED_PID` sample whose raw lease category is *not*
+   attention-bearing stays recorded in its own cross-product cell and is not
+   promoted to a safety finding merely by pid reuse. The contract states, per cell,
+   which cells block T17 and which are merely recorded; coverage claims come from
+   the cross-product, never from a merged verdict. Lines and summary on **stderr**
+   only.
 6. **Cadence and lifecycle justified.** The checker's interval and lifecycle are
    stated with reasons in the gate report (what window it must cover, what cost it
    adds), not asserted.
@@ -141,10 +159,13 @@ R-numbers are stable identifiers — cite, never renumber; `make build && make t
    `INCOMPARABLE`; a process that exits mid-probe → `INCOMPARABLE`, never a
    fabricated `Gone`; an identity change during the probe → `INCOMPARABLE` rather
    than a stale comparison.
-3. **Cross-product accounting.** The report shows probe class against raw lease
-   category, with `PID_DEAD_WHILE_ATTENTION_BEARING` named as the safety finding
-   and every cell's blocking status stated; a test pins the distinction between
-   "zero safety findings across N comparisons" and "nothing comparable".
+3. **Cross-product accounting (v2).** The report shows probe class against raw
+   lease category with every cell's blocking status stated, and both
+   `PID_DEAD_WHILE_ATTENTION_BEARING` and `RECYCLED_PID_WHILE_ATTENTION_BEARING`
+   named as safety findings; a test pins that a recycled pid with an
+   attention-bearing lease is a finding while a recycled pid with a
+   non-attention-bearing lease is not promoted; and a test pins the distinction
+   between "zero safety findings across N comparisons" and "nothing comparable".
 4. **No-write proof.** Driving the checker over routes in each class changes
    nothing: registry, routes, publications, `last_updated`/freshness, health, the
    heartbeat scheduler, and every fence/generation.
@@ -168,6 +189,9 @@ R-numbers are stable identifiers — cite, never renumber; `make build && make t
 (advisor's standing constraint for Invariant 4a and 4b alike).
 
 **Dependencies** — after T15 (gated). T17 (the deletion step) follows only after
-Ajeesh's observation window on this checker's record permits it, and it carries the
-same rollback trigger shape as 4a: a `PID_DEAD_WHILE_ATTENTION_BEARING` finding
-that the lease would have presented differently blocks the deletion.
+Ajeesh's observation window on this checker's record permits it. **Window
+permission condition (v2):** the window must show adequate comparable coverage
+*and* zero findings of either blocking class —
+`PID_DEAD_WHILE_ATTENTION_BEARING` or `RECYCLED_PID_WHILE_ATTENTION_BEARING`. A
+window containing a recycled-pid blocking finding cannot authorize T17, however
+many other successful comparisons it contains.

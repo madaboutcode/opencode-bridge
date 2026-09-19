@@ -205,3 +205,15 @@ Why: a merged "liveness conclusion" would let a live-but-idle Claude process rea
 Limitations: the pipeline hook shape remains unsupported and classified incomparable; identity provenance is only as good as the hook's parent query at capture time; the deletion step's ordering questions remain open by design.
 
 Reversal: reopens if T16's fixtures show the exact-tuple grouping is too coarse in practice (for example two concurrent sessions sharing one Claude process), or if the hook binary cannot sample a birth identity reliably on this host.
+
+## 2026-09-19 — T16 escalation closed: the blocking predicate is confirmed original-process death × attention-bearing lease (contract v2)
+
+Considered: T16's cross-product marked only `PID_DEAD` × attention-bearing lease as blocking the deletion step (T17), while `RECYCLED_PID` × attention-bearing — where the captured pid now belongs to an unrelated process — landed in `RECORDED_ONLY`. Since the observation window's permission condition is what authorizes deleting Claude's lease, a blocking safety case could sit unflagged in the record. The pass-1 reviewer raised it as a contract gap the conductor had authored.
+
+Chosen (advisor): the blocking predicate is **confirmed original-process death × attention-bearing lease**, satisfied by either dead class. `RECYCLED_PID_WHILE_ATTENTION_BEARING` becomes its own named blocking finding alongside `PID_DEAD_WHILE_ATTENTION_BEARING`, deliberately not folded together so the record preserves "process gone, pid free" versus "process gone, pid reused". A `RECYCLED_PID` sample with a non-attention-bearing lease category stays recorded in its own cross-product cell and is not promoted merely by pid reuse. The window's permission condition requires adequate comparable coverage and zero findings of either blocking class — a window containing a recycled-pid blocking finding cannot authorize T17 regardless of its other comparisons. Contract bumped to v2 with a re-issued frame; the v1 frame had wrongly grouped recycled-pid cases with incomparable ones (the advisor's own wording error, conflicting with the four-class model it approved).
+
+Why: `RECYCLED_PID` is strictly stronger evidence than `PID_DEAD` — it proves the original process is gone and that the pid now belongs to something else — so excluding it from the blocking class would have made the deletion gate blind to the hazard the four-class model exists to catch.
+
+Limitations: the predicate is defined over the lease's raw category, so its force depends on the lease still existing during the window — which is precisely the window's regime, since T17 removes it.
+
+Reversal: reopens if the window shows the attention-bearing categorisation itself is the weak link (cases where the lease would not have called a route attention-bearing while the product displayed one).
