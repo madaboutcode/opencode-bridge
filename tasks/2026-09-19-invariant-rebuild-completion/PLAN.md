@@ -277,7 +277,10 @@ call), not as unstarted work.
 - **advisor** — persistent `advisor` agent; respawned this session on `sol`
   (the Opus advisor from the 2026-09-19 session is gone). Caller protocol:
   `advisor` skill; seed: `advisor-brief.md` + `delivery-profile.md` +
-  `decisions.md` + `deferred.md`.
+  `decisions.md` + `deferred.md`. 2026-09-19: unavailable (sol provider usage
+  limit); Ajeesh chose to wait for the reset rather than switch models — do not
+  substitute a weaker model for advisor judgment. If a gate needs the advisor
+  before it recovers, pause and tell him.
 - **implementer** — one spawned per reviewed task; this session's binding is
   `sol` (earlier sessions used `coder` — role unchanged, agent type differs in
   this harness). Reads `refine-loop` itself and spawns its own reviewer.
@@ -373,3 +376,5 @@ window, then T14 (delete the sweep).
 | 2026-09-19 | T13c escalation closed — Ajeesh approved option (b), an observable degraded/unknown per-session state for an unavailable observation (false Running and false Idle both rejected as posture); T13c re-cut to own the state model, render path, --json DTO and specs; advisor frame requested for the revised contract; T13 stays blocked behind T13b and the revised T13c | escalation | 4a | this session |
 | 2026-09-19 | Provider failure: the `sol` model (openai-codex/gpt-5.6-sol) hit its usage limit, killing the T12 implementer mid-loop after it had fixed the pass-1 finding and was rechecking formatting (12m29s). Its work is preserved uncommitted in `crates/dashboard/src/opencode/{mod,mod_tests,mapper,mapper_permission,mapper_tests}.rs`, snapshot at evidence/T12-wip-unreviewed.diff; the reviewer is alive and idle with full context, and T12 resumes with a replacement implementer on a different model | execution | 4a | this session |
 | 2026-09-19 | Provider failure: the persistent advisor (`sol`) also hit the same usage limit and cannot be woken for new judgment until it resets or its model is changed by Ajeesh. Advisor output already in hand and sealed: T13b and T13c Review Frames, the T13c boundary corrections, and the delivery-profile amendment text | execution | 4a | this session |
+| 2026-09-19 | Ajeesh chose to keep the advisor on `sol` and wait for its provider usage limit to reset rather than switch models; advisor-dependent gates (milestone reviews, escalations) pause until it recovers, and T12's completion does not need it | execution | 4a | this session |
+| 2026-09-19 | T12 gated PASS (713fecb) — permission-lane reconciliation extracted into its own independent 60s loop with a five-writer CONTRACT inventory and ordering regressions; criterion 7 verified (936 passed / 0 failed, clippy -D warnings clean, fmt clean); the loop was finished by a replacement implementer after the sol provider failure, committed diff byte-identical to the failure snapshot | execution | 4a | this session |

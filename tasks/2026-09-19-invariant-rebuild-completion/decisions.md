@@ -121,3 +121,15 @@ Why: it is the only posture that satisfies both non-deferrable bars at once; the
 Limitations: T13c's scope grows beyond the mapper/mod ownership originally drafted (owned now: state/snapshot model, render path, JSON DTO, specs). The per-session marker must remain distinct from the existing global connection-health marker (`◐ opencode-degraded`). Entry and exit conditions are the contract's business, not this entry's.
 
 Reversal: reopens if the marker proves indistinguishable from Idle in practice (missable the same way), or if rendering it disturbs the existing attention badges' meaning.
+
+## 2026-09-19 — T12 frame challenge accepted: read-side watermark coupling on permission fetches
+
+Considered: the refine-loop reviewer's challenge that T12's Review Frame — which mandates reusing an existing ordering owner and forbids a competing generation — forces the class-agnostic REST response watermark onto permission fetches, so a status/metadata or detail commit can reject an in-flight permission reconcile response.
+
+Chosen: accept the coupling, with the write-side half removed. Permission commits no longer advance the shared watermark (pass-1 finding, fixed and verified), leaving a read-side-only coupling; a rejected in-flight permission response is retried by the loop on its next 60-second pass.
+
+Why: the alternative — a permission-specific generation — is exactly what the frame prohibits, and the coupling is self-healing at the loop's cadence rather than lossy. Removing the write side was still required: it was silently defeating the sweep's remaining status/absence roles, which criterion 4 says stay structurally intact until T13/T14.
+
+Limitations: permission-lane truth can be up to one interval stale after a concurrent status/metadata commit; that is the same window the backstop already accepts for dropped permission frames.
+
+Reversal: reopens if T13/T14's fence retirement work shows the read-side coupling blocking a needed cleanup, or if a permission-lane staleness incident is observed.
