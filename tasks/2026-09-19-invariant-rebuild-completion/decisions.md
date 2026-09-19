@@ -23,3 +23,11 @@ Chosen: skip — T01's investigation (`evidence/T01-invariant3-subsumption.md`) 
 Why: PLAN.md's own Milestone 3 boundary said "only if Reconciliation finds it not subsumed" — Reconciliation found it subsumed.
 Limitations: T01 flagged (out of its own boundary) that display/history fields (`current_action`, `recent_actions`, `files_touched`) aren't cleared by `ClosedNow` — not a gap in Invariant 3 itself, but worth checking during Milestone 1's spec sync so `client.md` doesn't over-claim about those fields.
 Reversal: reopens if Milestone 1's spec sync or later work finds a REST-observed-closed session retaining open tool state through a path T01 didn't examine.
+
+## 2026-09-19 — Milestone 2 (Monotonic Epoch) blocking condition satisfied
+
+Considered: whether Milestone 2 can enter Decomposition, per the advisor's scoping condition that Invariant 2's falsification observable and injection seam be named first (PLAN.md line 58-64).
+Chosen: condition satisfied — T02 (`evidence/T02-epoch-and-seam.md`) names the observable per harness and confirms both adapters already expose a `pub(crate)` mapping function with test helpers that fully control the ordering-relevant field (`received_at` for Claude, `seq` for OpenCode). No new injection seam needs building.
+Why: an adapter-local epoch is not just feasible but the only option — Claude's hook contract has no field an epoch could be read from (confirmed against the full R14 field table).
+Limitations: the real OpenCode falsification case lives specifically in the un-seq-gated `permission.asked`/`permission.replied` lane, not in ordinary SSE reordering (already guarded by the existing fence) — Milestone 2's implementer should target that lane, not assume the existing fence needs strengthening generally. Both mappers' CONTRACT/KNOWN LIMITATIONS blocks need reconciling with the new epoch mechanism in the same change.
+Reversal: reopens if Milestone 2's implementer finds the proposed `turn_epoch` counter placement (adapter router / `canonical()` helper for Claude) doesn't fit once actually implemented.
