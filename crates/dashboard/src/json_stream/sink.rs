@@ -71,6 +71,19 @@ pub async fn run(
     let mut sequence: u64 = 0;
     let mut previous: Option<SnapshotCore> = None;
 
+    // Held across every iteration (never reconstructed) so a SIGINT that
+    // arrives while `build_turn` is running, or during any iteration whose
+    // `select!` picks the sleep arm, is never missed. A prior version called
+    // `tokio::signal::ctrl_c()` fresh inside `select!` each iteration; the
+    // losing arm's future is dropped when `select!` returns, so a signal
+    // landing in the gap between that drop and the next iteration's fresh
+    // registration could be lost — reproduced as a real, indefinite hang
+    // (escalation-T05.md, ~20% of runs of the idle-case process-level test).
+    // Pinning once and selecting on `&mut sigint` polls the same underlying
+    // registration for the whole process lifetime; `select!` only ever drops
+    // the borrow, never the future it borrows from.
+    let mut sigint = std::pin::pin!(tokio::signal::ctrl_c());
+
     loop {
         let (core, record) = build_turn(
             &mut live,
@@ -89,7 +102,7 @@ pub async fn run(
         }
 
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => return Ok(()),
+            _ = &mut sigint => return Ok(()),
             _ = tokio::time::sleep(change_detect::WAKE_INTERVAL) => {}
         }
     }

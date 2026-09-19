@@ -8,6 +8,22 @@ The user approved `delivery-profile.md` version 1 as drafted: the 3-milestone sc
 
 The advisor granted scoping sign-off: all definition-of-ready items hold (boundaries, out-of-scope, project ground truth, real milestones in PLAN.md, roles bound and shown to the user, git policy set, delivery profile approved, bookkeeper spawned). No write-surface collision identified with the two other concurrent runs in this source tree. Two non-blocking annotations were applied to delivery-profile.md (now v1.1): the role-bindings table now separates runner from implementer correctly, and explicit milestone sequencing (M1 -> M2 -> M3, strictly sequential) was added. Execution may begin.
 
+## 2026-09-19 — escalation-T05: SIGINT hang, correct now
+
+**Considered:** correct now (targeted fix + re-verify) vs. contract-ambiguous vs. decomposition flaw vs. defer with trigger. Full case: `escalation-T05.md`.
+
+**Chosen:** correct now, scope limited to `sink.rs`'s `run` signal-handling loop.
+
+**Why:** T05's own required idle-case process-level test hung ~20% of runs — confirmed as a genuine indefinite hang (orphaned live process, not a slow-timeout) rather than a flaky-test artifact. Root cause: `tokio::signal::ctrl_c()` was reconstructed fresh inside `select!` every loop iteration; the losing `sleep` arm dropped that iteration's future, and a synchronous `build_turn()` call ran before the next one was built, leaving a gap where an arriving SIGINT could be missed. This directly violates R11 (SIGINT exits 0), a criterion both T02 and T05 were gated as meeting — the gate was wrong because the test's timing at gate time happened not to hit the gap. Not a contract ambiguity (the criterion is unqualified and clear); not a decomposition flaw (T03/T04 and the emission-semantics design are unaffected — this is signal-handling wiring inside one function).
+
+**Fix:** hold one long-lived, pinned `ctrl_c()` future across all loop iterations (`std::pin::pin!`, select on `&mut sigint`) instead of reconstructing it inside `select!` each time. Touches only `crates/dashboard/src/json_stream/sink.rs`.
+
+**Verification:** build/clippy/fmt clean. Both required process-level tests (idle-case and positive-case) run 30 consecutive times each post-fix — 0 failures, 0 leaked processes (advisor required ≥20 clean runs each; exceeded on both). Sibling T02 SIGINT test and full workspace suite re-verified clean.
+
+**Limitations:** this authorizes exactly this fix shape (persistent signal future) for `sink.rs`'s `run` loop. It does not authorize touching `dto.rs`, `change_detect.rs`, `comparable.rs`, or any file outside T05's original boundary, and does not reopen T03/T04/M1's gates. M2's own sign-off stands unchanged — R11 was never in M2's gated scope (R32-R39).
+
+**Reversal:** if a future signal-handling path in this codebase (M3's SIGTERM/shutdown-record work) needs a different idiom than "one pinned future held across a loop," treat that as a new decision, not an extension of this one. If the 30/30-clean evidence above is ever contradicted (a hang recurs), treat this fix as unproven, not as a settled precedent.
+
 ## 2026-09-18 — T01: mosaic visibility-widening precedent
 
 **Finding:** T01's contract had an internal contradiction — Boundaries said "must not touch mosaic/*" while Acceptance required calling `mosaic::compute_header_counts` (private at the time) to satisfy R41 reuse.
