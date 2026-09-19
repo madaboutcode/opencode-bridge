@@ -59,3 +59,17 @@ Why: Adding a field to a struct used across shared core is a compilation-breakin
 Limitations: Unlikely to recur for Milestones 4a/4b, which are deletions, not struct additions. General rule for any future contract in this run: when a task's acceptance criteria require a new field on a shared struct, name that struct's defining file in "owns" even when no acceptance criterion names it directly.
 
 Reversal: None — forward-looking calibration for future contract drafting, not a decision with a trigger to undo.
+
+## 2026-09-19 — APPROVAL: fix is_running() live defect in this run; M4a keeps narrow permission-only backstop
+
+APPROVAL: Ajeesh approved (2026-09-19), verbatim: "yes fix it and go" — in response to two items presented together: (1) fix the live is_running() defect (mod.rs:792, mapper.rs:2162 — always evaluates true on the actual running opencode2 server, beta-17823, because outcome/time.idle never populate there) as part of this run, not filed separately; (2) proceed with Milestone 4a's design as: reconnect-triggered full resync (replace state wholesale, matching cold start, per Ajeesh's own stated constraint) for staleness+admission, using a message-level completion check instead of the unreliable outcome/time.idle fields, plus a narrow periodic backstop retained specifically for permission-lane reconciliation (T09 inconclusive on whether permission events can be silently dropped on a healthy connection; this project's own bridge component already keeps an analogous backstop for the same class of risk).
+
+Considered: Whether to defer the is_running() fix to a separate future task, and whether to chase true zero-polling for permission reconciliation given T09's inconclusive finding.
+
+Chosen: Fix is_running() now, in this run. Keep a narrow permission-only backstop rather than pursuing zero-polling for that one path.
+
+Why: is_running() sits in the exact subsystem (OpenCode REST-observation → ObservedTurn construction) this run is already rebuilding, and its current behavior directly violates this run's own non-deferrable release bar ("no false state"). For permission reconciliation, T09 could not establish the failure mode is impossible, and this codebase's own bridge component already made the same call (reconnect-triggered check plus an independent backstop) for the same reason — precedent, not new caution.
+
+Limitations: The permission-lane backstop is a real, if narrow, exception to "zero sweeps" — Milestone 4a will not fully eliminate periodic REST calls, only shrink their scope to the one job with no reactive alternative.
+
+Reversal: If a future investigation proves permission events cannot be silently dropped on a healthy connection (resolving T09's open question), the permission backstop can be removed and Invariant 4 achieves true zero-sweeps.
