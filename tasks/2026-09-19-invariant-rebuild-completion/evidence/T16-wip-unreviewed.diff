@@ -1,0 +1,1451 @@
+diff --git a/crates/dashboard/src/claude/DESIGN.md b/crates/dashboard/src/claude/DESIGN.md
+index 9effb9c..87d11eb 100644
+--- a/crates/dashboard/src/claude/DESIGN.md
++++ b/crates/dashboard/src/claude/DESIGN.md
+@@ -261,6 +261,13 @@ entirely on `SubagentStop`/`SessionEnd` (design rule 4).
+ - Stops cleanly when its input channel closes; a bad decoded record (a
+   non-version-1 protocol, which the decoder makes unreachable from the wire)
+   is a category-only drop that cannot panic the task or emit partial state.
++- T16 retains each route's own hook-observed `ProcessIdentity`, including
++  child routes, and marks a contradictory tuple `IDENTITY_CHANGED` without
++  rebinding it.
++- The non-mutating checker classifies exactly `PID_ALIVE`, `PID_DEAD`,
++  `RECYCLED_PID`, or `INCOMPARABLE`; raw lease category is a separate
++  cross-product dimension. It only logs to stderr and leaves the lease,
++  heartbeat, publication, registry, and health surfaces untouched.
+ - Does not own the listener, configuration, persistence, session control, or
+   authenticated completeness claims.
+ 
+diff --git a/crates/dashboard/src/claude/command.rs b/crates/dashboard/src/claude/command.rs
+index 3b8b625..8ea55e7 100644
+--- a/crates/dashboard/src/claude/command.rs
++++ b/crates/dashboard/src/claude/command.rs
+@@ -49,13 +49,15 @@
+ //!   - Own stdout output, configuration access, transcript access, OpenCode
+ //!     pairing, or the listener.
+ 
++use super::hook::{
++    capture_process_identity, deliver, parse_hook_input_with_identity, ParseOutcome, ReceivedAt,
++    MAX_HOOK_INPUT_BYTES,
++};
+ use std::io::Read;
+ use std::process::ExitCode;
+ use std::sync::mpsc::{channel, RecvTimeoutError};
+ use std::time::Duration;
+ 
+-use super::hook::{deliver, parse_hook_input, ParseOutcome, ReceivedAt, MAX_HOOK_INPUT_BYTES};
+-
+ /// The exact first argument that selects helper mode (`claude.md` R11).
+ pub const HOOK_COMMAND: &str = "claude-hook";
+ 
+@@ -79,6 +81,9 @@ impl ClaudeHookCommand {
+     /// thread is still blocked holding an open stdin — the deadline is a real
+     /// process bound, which cancelling an async read alone would not be.
+     pub fn run() -> ExitCode {
++        // Capture the direct Claude parent before reading stdin; this keeps
++        // the getppid/start-time sample at the ingress boundary.
++        let process_identity = capture_process_identity();
+         // Bounded read: at most MAX_HOOK_INPUT_BYTES + 1 bytes so an oversized
+         // payload is observable without reading an unbounded stream, under a
+         // single finite wall-clock deadline so a stalled runner cannot hang
+@@ -165,7 +170,7 @@ pub fn run() -> ExitCode {
+             crate::logging::log_raw_payload(&log_kind, input);
+         }
+ 
+-        match parse_hook_input(input, ReceivedAt::now()) {
++        match parse_hook_input_with_identity(input, ReceivedAt::now(), process_identity) {
+             ParseOutcome::Accepted(record) => {
+                 // Delivery needs a Tokio runtime; build it only after the
+                 // bounded read completed, so no runtime ever outlives or
+diff --git a/crates/dashboard/src/claude/hook.rs b/crates/dashboard/src/claude/hook.rs
+index 5c94ef9..76eff0b 100644
+--- a/crates/dashboard/src/claude/hook.rs
++++ b/crates/dashboard/src/claude/hook.rs
+@@ -35,10 +35,11 @@
+ //! GUARANTEES:
+ //!   - Only the fifteen R13 events are accepted; any other hook event name is
+ //!     dropped with no output (R13).
+-//!   - An accepted record contains only `session_id`, `cwd`, the event name,
+-//!     local receipt time, and exactly the R14 fields documented for that
+-//!     event's own hook payload — nothing else ever enters it and nothing
+-//!     rejected ever appears in logs (R14).
++//!   - Every accepted record carries the direct hook-parent process identity
++//!     captured by `agentgrid claude-hook`, or an explicit bounded unknown
++//!     reason. No ancestor walk or PID guess is performed (R14/R15).
++//!   - Identity capture uses the OS parent query and an immediate Darwin birth
++//!     sample; a parent race or unsupported shell/pipeline shape is unknown.
+ //!   - A field marked "(bounded)" in R14 (`prompt`, `tool_input`,
+ //!     `tool_response`, `error`, `notification_message`, `agent_prompt`,
+ //!     `last_assistant_message`, `denial_reason`, `elicitation_request`,
+@@ -111,6 +112,7 @@
+ use std::io::ErrorKind;
+ use std::os::unix::fs::FileTypeExt;
+ use std::path::{Path, PathBuf};
++use std::process::Command;
+ use std::time::{Duration, SystemTime, UNIX_EPOCH};
+ 
+ use serde::{Deserialize, Serialize};
+@@ -170,6 +172,10 @@
+ /// this bound, or missing where its event requires it, drops the whole
+ /// event — never truncated.
+ pub const MAX_LABEL_LEN: usize = 256;
++/// Maximum UTF-8 byte length of a Darwin process birth identity (`claude.md`
++/// R14/R15). `ps lstart` is treated as an opaque start-time token: it is
++/// compared for equality, never parsed into a dashboard timestamp.
++pub const MAX_PROCESS_BIRTH_ID_LEN: usize = 64;
+ 
+ /// Trailing marker appended to a "(bounded)" field cut at [`MAX_FIELD_BYTES`]
+ /// (`claude.md` R14).
+@@ -467,20 +473,162 @@ pub fn tool_use_id(&self) -> Option<&str> {
+             // (`tasks/spikes/2026-09-08-question-tool-events.md`), unlike
+             // every other tool_use_id-bearing event above (`claude.md` R14).
+             Self::PermissionRequest { tool_use_id, .. } => tool_use_id.as_deref(),
++
+             _ => None,
+         }
+     }
+ }
+ 
+-/// The internal allowlisted record (`claude.md` R13-R14). Built only from
+-/// `parse_hook_input`; contains no `serde_json::Value` and no rejected
+-/// field. This is what `claude::state` maps into snapshot types.
++/// Why process identity could not be captured at the hook boundary. These are
++/// intentional, bounded failures and therefore remain explicit on the wire.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum IdentityUnknownReason {
++    ParentUnavailable,
++    UnsupportedParent,
++    ParentChanged,
++    BirthSampleUnavailable,
++    UnsupportedPlatform,
++    MissingFromEnvelope,
++}
++
++/// The exact process identity observed by `agentgrid claude-hook`, or an
++/// explicit capture failure. A PID without a birth token is never considered
++/// identity evidence.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++pub enum ProcessIdentity {
++    Known { pid: u32, birth: String },
++    Unknown { reason: IdentityUnknownReason },
++}
++
++impl Default for ProcessIdentity {
++    fn default() -> Self {
++        Self::Unknown {
++            reason: IdentityUnknownReason::MissingFromEnvelope,
++        }
++    }
++}
++#[allow(dead_code)]
++impl ProcessIdentity {
++    pub fn known(pid: u32, birth: impl Into<String>) -> Self {
++        Self::Known {
++            pid,
++            birth: birth.into(),
++        }
++    }
++
++    pub fn is_known(&self) -> bool {
++        matches!(self, Self::Known { .. })
++    }
++}
++
++/// Capture the direct Claude parent and an immediate Darwin process-birth
++/// sample. This deliberately performs no ancestor walk: a pipeline/shell
++#[allow(dead_code)]
++pub fn capture_process_identity() -> ProcessIdentity {
++    #[cfg(not(unix))]
++    {
++        return ProcessIdentity::Unknown {
++            reason: IdentityUnknownReason::UnsupportedPlatform,
++        };
++    }
++
++    #[cfg(unix)]
++    {
++        let parent_pid = unsafe { getppid() };
++        if parent_pid <= 1 {
++            return ProcessIdentity::Unknown {
++                reason: IdentityUnknownReason::ParentUnavailable,
++            };
++        }
++        let pid = parent_pid as u32;
++        let Some((birth, command)) = sample_parent(pid) else {
++            return ProcessIdentity::Unknown {
++                reason: IdentityUnknownReason::BirthSampleUnavailable,
++            };
++        };
++        // Command name is corroboration only. It is used here to reject the
++        // known unsupported pipeline shape, never to establish identity.
++        if is_shell_command(&command) {
++            return ProcessIdentity::Unknown {
++                reason: IdentityUnknownReason::UnsupportedParent,
++            };
++        }
++        if unsafe { getppid() } != parent_pid {
++            return ProcessIdentity::Unknown {
++                reason: IdentityUnknownReason::ParentChanged,
++            };
++        }
++        ProcessIdentity::known(pid, birth)
++    }
++}
++
++#[cfg(unix)]
++#[allow(dead_code)]
++unsafe extern "C" {
++    fn getppid() -> i32;
++}
++
++#[cfg(unix)]
++#[allow(dead_code)]
++fn sample_parent(pid: u32) -> Option<(String, String)> {
++    let birth = Command::new("/bin/ps")
++        .args(["-p", &pid.to_string(), "-o", "lstart="])
++        .output()
++        .ok()
++        .filter(|output| output.status.success())
++        .and_then(|output| {
++            let value = String::from_utf8(output.stdout).ok()?;
++            let value = value.trim().to_owned();
++            (!value.is_empty() && value.len() <= MAX_PROCESS_BIRTH_ID_LEN).then_some(value)
++        })?;
++    let command = Command::new("/bin/ps")
++        .args(["-p", &pid.to_string(), "-o", "comm="])
++        .output()
++        .ok()
++        .filter(|output| output.status.success())
++        .and_then(|output| String::from_utf8(output.stdout).ok())
++        .map(|value| value.trim().to_owned())?;
++    if command.is_empty() {
++        return None;
++    }
++    Some((birth, command))
++}
++
++#[cfg(unix)]
++#[allow(dead_code)]
++fn is_shell_command(command: &str) -> bool {
++    let basename = command.rsplit('/').next().unwrap_or(command);
++    matches!(
++        basename,
++        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh"
++    )
++}
++
++pub(crate) fn valid_process_identity(identity: &ProcessIdentity) -> bool {
++    match identity {
++        ProcessIdentity::Known { pid, birth } => {
++            *pid > 1
++                && *pid <= i32::MAX as u32
++                && !birth.trim().is_empty()
++                && birth.len() <= MAX_PROCESS_BIRTH_ID_LEN
++        }
++        ProcessIdentity::Unknown { .. } => true,
++    }
++}
++/// The internal allowlisted record (`claude.md` R13-R15). Built only from
++/// `parse_hook_input`; contains no `serde_json::Value` and no rejected field.
++/// This is what `claude::state` maps into snapshot types.
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct ClaudeHookRecord {
+     pub session_id: String,
+     pub cwd: String,
+     pub event: ClaudeEvent,
+     pub received_at: ReceivedAt,
++    /// Captured by the short-lived hook command, not inferred by the adapter.
++    #[serde(default)]
++    pub process_identity: ProcessIdentity,
+ }
+ 
+ /// Versioned local IPC envelope (`claude.md` R15): one bounded JSON object,
+@@ -547,6 +695,8 @@ pub enum DropReason {
+     /// An opaque short label (see `MAX_LABEL_LEN`'s doc comment) was longer
+     /// than the bound, or the wrong JSON type.
+     InvalidLabel,
++    /// A known process identity violated its PID or birth-token bounds.
++    InvalidProcessIdentity,
+     /// The complete escaped envelope exceeds `MAX_ENVELOPE_BYTES`.
+     OversizedEnvelope,
+ }
+@@ -561,6 +711,7 @@ pub fn as_str(self) -> &'static str {
+             Self::InvalidCwd => "invalid cwd",
+             Self::InvalidMetadata => "invalid metadata",
+             Self::InvalidLabel => "invalid label",
++            Self::InvalidProcessIdentity => "invalid process identity",
+             Self::OversizedEnvelope => "oversized envelope",
+         }
+     }
+@@ -568,52 +719,32 @@ pub fn as_str(self) -> &'static str {
+ 
+ /// Result of parsing one hook payload: an accepted allowlisted record, or a
+ /// dropped category. Dropped payloads must never reach `deliver*`.
+-///
+-/// `ClaudeHookRecord` grew considerably with the R14 widening (bounded
+-/// content fields, multiple optional labels per event), so clippy flags the
+-/// size gap against `Dropped`. Not boxed: exactly one `ParseOutcome` exists
+-/// per hook invocation in this short-lived CLI process — there is no
+-/// collection of these and no hot loop — so the allocation clippy is
+-/// steering toward would cost more than the size gap it avoids.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ #[allow(clippy::large_enum_variant)]
+ pub enum ParseOutcome {
+     Accepted(ClaudeHookRecord),
+     Dropped(DropReason),
+ }
+-
+-/// Parse one Claude command-hook payload into an allowlisted record
+-/// (`claude.md` R13-R15).
+-///
+-/// Only allowlisted keys are ever read. The input is deserialized into a
+-/// transient `serde_json::Value` strictly for extraction and dropped before
+-/// the record is built — the original JSON is never retained, stored, or
+-/// forwarded (R14: "never retain the original `serde_json::Value`"). Values
+-/// in rejected fields are never extracted at all.
+-///
+-/// Tier A/B debug logging (`logging/DESIGN.md`) for the raw payload this
+-/// function receives is deliberately *not* wired in here: this module has
+-/// no `crate::` dependencies (it is compiled standalone via `#[path]` in
+-/// `tests/claude_ingress.rs`, which has no `dashboard::logging` to link
+-/// against), so the caller — `command.rs::ClaudeHookCommand::run` — logs
+-/// the raw ingress record immediately around this call instead.
+-pub fn parse_hook_input(input: &str, received_at: ReceivedAt) -> ParseOutcome {
++/// Parse one Claude command-hook payload using an explicit process-identity
++/// capture result. The command boundary supplies the result immediately after
++/// querying its direct OS parent; unit callers can inject deterministic
++/// fixtures without starting a process.
++pub fn parse_hook_input_with_identity(
++    input: &str,
++    received_at: ReceivedAt,
++    process_identity: ProcessIdentity,
++) -> ParseOutcome {
+     if input.len() > MAX_HOOK_INPUT_BYTES {
+         return dropped(DropReason::OversizedInput);
+     }
+-
+     let raw: Value = match serde_json::from_str(input) {
+         Ok(value) => value,
+         Err(_) => return dropped(DropReason::MalformedInput),
+     };
+-
+-    // Classify by event name first: an unknown event is dropped without
+-    // ever parsing its other fields (which may hold sensitive content).
+     let event_name = match raw.get("hook_event_name").and_then(Value::as_str) {
+         Some(name) => name,
+         None => return dropped(DropReason::MalformedInput),
+     };
+-
+     let event = match event_name {
+         "SessionStart" => parse_session_start(&raw),
+         "UserPromptSubmit" => parse_user_prompt_submit(&raw),
+@@ -636,32 +767,39 @@ pub fn parse_hook_input(input: &str, received_at: ReceivedAt) -> ParseOutcome {
+         Ok(event) => event,
+         Err(reason) => return dropped(reason),
+     };
+-
+     let session_id = match raw.get("session_id").and_then(Value::as_str) {
+         Some(value) if valid_session_id(value) => value.to_owned(),
+         Some(_) => return dropped(DropReason::InvalidSessionId),
+         None => return dropped(DropReason::MalformedInput),
+     };
+-
+     let cwd = match raw.get("cwd").and_then(Value::as_str) {
+         Some(value) if valid_cwd(value) => value.to_owned(),
+         Some(_) => return dropped(DropReason::InvalidCwd),
+         None => return dropped(DropReason::MalformedInput),
+     };
+-
++    if !valid_process_identity(&process_identity) {
++        return dropped(DropReason::InvalidProcessIdentity);
++    }
+     let record = ClaudeHookRecord {
+         session_id,
+         cwd,
+         event,
+         received_at,
++        process_identity,
+     };
+-
+     match serialize_envelope(&record) {
+         Ok(_) => ParseOutcome::Accepted(record),
+         Err(EnvelopeSerializeError::Oversized) => dropped(DropReason::OversizedEnvelope),
+     }
+ }
+ 
++/// Compatibility entry point for in-process callers. Older callers are
++/// accepted with an explicit `MissingFromEnvelope` identity rather than an
++/// implicit live-PID assumption.
++pub fn parse_hook_input(input: &str, received_at: ReceivedAt) -> ParseOutcome {
++    parse_hook_input_with_identity(input, received_at, ProcessIdentity::default())
++}
++
+ /// Truncates `value` at a valid UTF-8 char boundary at or before
+ /// [`MAX_FIELD_BYTES`], appending [`TRUNCATION_MARKER`] when it was cut
+ /// (`claude.md` R14: a "(bounded)" field is truncated, never dropped whole).
+diff --git a/crates/dashboard/src/claude/hook_tests.rs b/crates/dashboard/src/claude/hook_tests.rs
+index 3f92aaa..a986cb7 100644
+--- a/crates/dashboard/src/claude/hook_tests.rs
++++ b/crates/dashboard/src/claude/hook_tests.rs
+@@ -1332,6 +1332,7 @@ fn escaped_envelope_overflow_is_dropped_without_serialization_panic() {
+     );
+ 
+     let record = ClaudeHookRecord {
++        process_identity: ProcessIdentity::default(),
+         session_id: "s".to_owned(),
+         cwd: "/w".to_owned(),
+         event: ClaudeEvent::UserPromptSubmit {
+@@ -1395,12 +1396,22 @@ fn envelope_is_versioned_newline_delimited_and_bounded() {
+         .cloned()
+         .collect();
+     keys.sort();
+-    assert_eq!(keys, ["cwd", "event", "received_at", "session_id"]);
++    assert_eq!(
++        keys,
++        [
++            "cwd",
++            "event",
++            "process_identity",
++            "received_at",
++            "session_id"
++        ]
++    );
+ }
+ 
+ #[test]
+ fn envelope_wire_bytes_use_the_declared_order_and_compact_shape() {
+     let record = ClaudeHookRecord {
++        process_identity: ProcessIdentity::default(),
+         session_id: "s".to_owned(),
+         cwd: "/w".to_owned(),
+         event: ClaudeEvent::PreToolUse {
+@@ -1415,7 +1426,7 @@ fn envelope_wire_bytes_use_the_declared_order_and_compact_shape() {
+     };
+     assert_eq!(
+         serialize_envelope(&record).unwrap(),
+-        "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"pre_tool_use\",\"tool_name\":\"Edit\",\"tool_use_id\":\"call-1\",\"tool_input\":\"{\\\"path\\\":\\\"a\\\"}\",\"agent_type\":\"general\"},\"received_at\":1700000000000}}\n"
++        "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"pre_tool_use\",\"tool_name\":\"Edit\",\"tool_use_id\":\"call-1\",\"tool_input\":\"{\\\"path\\\":\\\"a\\\"}\",\"agent_type\":\"general\"},\"received_at\":1700000000000,\"process_identity\":{\"status\":\"unknown\",\"reason\":\"missing_from_envelope\"}}}\n"
+     );
+ }
+ 
+diff --git a/crates/dashboard/src/claude/mapper.rs b/crates/dashboard/src/claude/mapper.rs
+index c60b2d3..f816d93 100644
+--- a/crates/dashboard/src/claude/mapper.rs
++++ b/crates/dashboard/src/claude/mapper.rs
+@@ -474,6 +474,17 @@ pub(crate) fn identity_for_key(&self, key: SessionKey) -> Option<&SessionIdentit
+         self.router.identity_for_key(key)
+     }
+ 
++    /// Returns every currently bound native route and its opaque key. This is
++    /// a read-only seam for Claude's process-identity checker; it does not
++    /// expose or mutate shared state.
++    pub(crate) fn tracked_routes(&self) -> Vec<(String, Option<String>, SessionKey)> {
++        self.router
++            .routes
++            .iter()
++            .map(|(native, key)| (native.session_id.clone(), native.agent_id.clone(), *key))
++            .collect()
++    }
++
+     /// Maps one corrected envelope to zero or one canonical event. Route
+     /// admission happened through [`Self::bind_session`]; a tool binding is
+     /// deliberately only staged until [`Self::map_and_publish`] returns its
+diff --git a/crates/dashboard/src/claude/mapper_tests.rs b/crates/dashboard/src/claude/mapper_tests.rs
+index 190327a..338a78e 100644
+--- a/crates/dashboard/src/claude/mapper_tests.rs
++++ b/crates/dashboard/src/claude/mapper_tests.rs
+@@ -1,7 +1,7 @@
+ use super::*;
+ 
+ use crate::claude::hook::{
+-    ClaudeHookRecord, ReceivedAt, SessionStartSource, ENVELOPE_PROTOCOL_VERSION,
++    ClaudeHookRecord, ProcessIdentity, ReceivedAt, SessionStartSource, ENVELOPE_PROTOCOL_VERSION,
+ };
+ use crate::session_state::events::{CanonicalEventKind, ToolBehavior};
+ use crate::session_state::machine::{Diagnostic, MAX_LIFETIME_MILLIS, MAX_OPEN_TOOLS_PER_SESSION};
+@@ -17,6 +17,7 @@ fn envelope(event: ClaudeEvent, received_at: u64) -> ClaudeIpcEnvelope {
+     ClaudeIpcEnvelope {
+         protocol_version: ENVELOPE_PROTOCOL_VERSION,
+         record: ClaudeHookRecord {
++            process_identity: ProcessIdentity::default(),
+             session_id: "top".to_owned(),
+             cwd: "/work/project".to_owned(),
+             event,
+diff --git a/crates/dashboard/src/claude/mod.rs b/crates/dashboard/src/claude/mod.rs
+index feb1b23..630b436 100644
+--- a/crates/dashboard/src/claude/mod.rs
++++ b/crates/dashboard/src/claude/mod.rs
+@@ -21,29 +21,31 @@
+ //! T04 provides the listener, process dispatch, and dashboard startup wiring;
+ //! this module never opens a socket.
+ //!
+-//! CONTRACT: ClaudeAdapter (T03/T08; `docs/specs/dashboard/claude.md` R13-R17;
++//! CONTRACT: ClaudeAdapter (T03/T08/T16; `docs/specs/dashboard/claude.md` R13-R17;
+ //! `crates/dashboard/src/claude/DESIGN.md`)
+ //!
+ //! GUARANTEES:
+ //!   - Implements [`HarnessAdapter`] with `HarnessKind("claude")` and exposes
+ //!     [`ClaudeAdapter::channel`], an unbounded channel on which T04 submits
+ //!     typed T02 envelopes in receipt order.
+-//!   - Processes envelopes serially in channel order; a bad decoded record
+-//!     (a non-version-1 protocol) is a category-only drop that does not stop
+-//!     the task or emit partial state.
+-//!   - Every validated envelope's native top-level/child route is admitted and
+-//!     bound to a fresh, caller-owned [`SessionKey`] before mapping, and is
+-//!     processed through exactly one [`mapper::ClaudeIngressMapper::map_and_publish`]
+-//!     call; the shared reducer is the sole semantic owner (design §1). This
+-//!     adapter never constructs a `SessionSnapshot`/`SessionEvent` directly and
+-//!     never calls a private per-adapter reducer.
+-//!   - Runs a 30-second heartbeat lane against the same task-local mapper/
+-//!     registry/publication state (`session_state::HEARTBEAT_INTERVAL`).
+-//!   - Stops cleanly when the input channel closes, and stops the whole task
+-//!     (processing no further input or heartbeat) the moment the sink closes —
+-//!     a `SinkClosed` handoff error is a typed stop condition, never a
+-//!     panic and never a reason to fabricate a `Gone`.
++//!   - Processes envelopes serially in channel order; every native route,
++//!     including a child route, binds the exact identity observed by its own
++//!     hook. A contradictory tuple is retained as `IDENTITY_CHANGED` and
++//!     remains incomparable; it is never silently rebound.
++//!   - Runs a read-only PID checker alongside the existing heartbeat. Its only
++//!     outcomes are `PID_ALIVE`, `PID_DEAD`, `RECYCLED_PID`, and
++//!     `INCOMPARABLE`; raw lease categories are logged separately as a
++//!     cross-product. The checker never publishes, removes, admits, finalizes
++//!     `Gone`, advances heartbeat scheduling, or mutates health.
++//!   - Keeps the Claude lease and synthetic heartbeat authoritative in this
++//!     step; no display/publication behavior is changed.
+ //!
++//!   - Every validated envelope's native route is admitted/bound before
++//!     exactly one mapper handoff; the shared reducer remains semantic owner.
++//!   - Runs the existing 30-second heartbeat lane against the same task-local
++//!     mapper/registry/publication state.
++//!   - Stops cleanly when input closes, and stops immediately when the sink
++//!     closes; it never fabricates a `Gone`.
+ //! EXPECTS:
+ //!   - T04 to decode socket lines with [`decode_envelope`] and to own socket
+ //!     listening, startup order, and process-level command dispatch.
+@@ -82,9 +84,10 @@
+ mod transcript_tail;
+ pub mod wire;
+ 
++use std::collections::{BTreeMap, HashMap};
++use std::io::Write;
+ use std::path::Path;
+-use std::time::Instant;
+-
++use std::time::{Duration, Instant};
+ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+ use tokio::task::JoinHandle;
+ 
+@@ -105,10 +108,12 @@
+ /// The public hook/envelope APIs the runtime needs, re-exported from the
+ /// `hook` module (`docs/specs/dashboard/claude.md` R13-R16).
+ pub use hook::{
+-    deliver, deliver_to, parse_hook_input, serialize_envelope, ClaudeEvent, ClaudeHookRecord,
+-    ClaudeIpcEnvelope, DeliveryOutcome, DropReason, EnvelopeSerializeError, ParseOutcome,
+-    ReceivedAt, SessionEndReason, SessionStartSource, ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN,
+-    MAX_ENVELOPE_BYTES, MAX_FIELD_BYTES, MAX_HOOK_INPUT_BYTES, MAX_LABEL_LEN, MAX_SESSION_ID_LEN,
++    capture_process_identity, deliver, deliver_to, parse_hook_input,
++    parse_hook_input_with_identity, serialize_envelope, ClaudeEvent, ClaudeHookRecord,
++    ClaudeIpcEnvelope, DeliveryOutcome, DropReason, EnvelopeSerializeError, IdentityUnknownReason,
++    ParseOutcome, ProcessIdentity, ReceivedAt, SessionEndReason, SessionStartSource,
++    ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN, MAX_ENVELOPE_BYTES, MAX_FIELD_BYTES,
++    MAX_HOOK_INPUT_BYTES, MAX_LABEL_LEN, MAX_PROCESS_BIRTH_ID_LEN, MAX_SESSION_ID_LEN,
+     MAX_TRANSCRIPT_PATH_LEN, TRUNCATION_MARKER,
+ };
+ 
+@@ -133,6 +138,207 @@ fn enqueue(&mut self, _output: PublicationOutput) -> Result<(), SinkClosed> {
+         Ok(())
+     }
+ }
++/// Process identity checks run alongside the existing heartbeat while the
++/// ten-minute lease remains authoritative (T16, step one).
++const PID_CHECK_INTERVAL: Duration = Duration::from_secs(30);
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub(crate) enum ProcessProbeClass {
++    PidAlive,
++    PidDead,
++    RecycledPid,
++    Incomparable,
++}
++
++impl ProcessProbeClass {
++    fn label(self) -> &'static str {
++        match self {
++            Self::PidAlive => "PID_ALIVE",
++            Self::PidDead => "PID_DEAD",
++            Self::RecycledPid => "RECYCLED_PID",
++            Self::Incomparable => "INCOMPARABLE",
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub(crate) enum RawLeaseCategory {
++    AttentionBearing,
++    ExpiredOrStale,
++    Idle,
++    Unknown,
++}
++
++impl RawLeaseCategory {
++    fn label(self) -> &'static str {
++        match self {
++            Self::AttentionBearing => "attention_bearing",
++            Self::ExpiredOrStale => "expired_or_stale",
++            Self::Idle => "idle",
++            Self::Unknown => "unknown",
++        }
++    }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) enum ProbeObservation {
++    Exists { birth: String },
++    NoProcess,
++    PermissionDenied,
++    OtherError,
++    ExitedBetweenReads,
++}
++
++pub(crate) fn classify_process_probe(
++    captured: &ProcessIdentity,
++    route_identity_changed: bool,
++    observation: &ProbeObservation,
++) -> ProcessProbeClass {
++    if route_identity_changed {
++        return ProcessProbeClass::Incomparable;
++    }
++    let ProcessIdentity::Known {
++        birth: captured_birth,
++        ..
++    } = captured
++    else {
++        return ProcessProbeClass::Incomparable;
++    };
++    match observation {
++        ProbeObservation::Exists { birth } if birth == captured_birth => {
++            ProcessProbeClass::PidAlive
++        }
++        ProbeObservation::Exists { .. } => ProcessProbeClass::RecycledPid,
++        ProbeObservation::NoProcess => ProcessProbeClass::PidDead,
++        ProbeObservation::PermissionDenied
++        | ProbeObservation::OtherError
++        | ProbeObservation::ExitedBetweenReads => ProcessProbeClass::Incomparable,
++    }
++}
++
++trait ProcessProbe {
++    fn probe(&self, identity: &ProcessIdentity) -> ProbeObservation;
++}
++
++#[derive(Debug, Default)]
++struct DarwinProcessProbe;
++
++impl ProcessProbe for DarwinProcessProbe {
++    fn probe(&self, identity: &ProcessIdentity) -> ProbeObservation {
++        let ProcessIdentity::Known { pid, .. } = identity else {
++            return ProbeObservation::OtherError;
++        };
++        let kill = std::process::Command::new("/bin/kill")
++            .args(["-0", &pid.to_string()])
++            .output();
++        let Ok(kill) = kill else {
++            return ProbeObservation::OtherError;
++        };
++        if kill.status.success() {
++            return sample_current_birth(*pid)
++                .map_or(ProbeObservation::ExitedBetweenReads, |birth| {
++                    ProbeObservation::Exists { birth }
++                });
++        }
++        if sample_current_birth(*pid).is_some() {
++            ProbeObservation::PermissionDenied
++        } else if kill.status.code() == Some(1) {
++            ProbeObservation::NoProcess
++        } else {
++            ProbeObservation::OtherError
++        }
++    }
++}
++
++fn sample_current_birth(pid: u32) -> Option<String> {
++    let output = std::process::Command::new("/bin/ps")
++        .args(["-p", &pid.to_string(), "-o", "lstart="])
++        .output()
++        .ok()
++        .filter(|output| output.status.success())?;
++    let birth = String::from_utf8(output.stdout).ok()?.trim().to_owned();
++    (!birth.is_empty() && birth.len() <= MAX_PROCESS_BIRTH_ID_LEN).then_some(birth)
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
++struct NativeRoute {
++    session_id: String,
++    agent_id: Option<String>,
++}
++
++impl NativeRoute {
++    fn label(&self) -> String {
++        match &self.agent_id {
++            Some(agent) => format!("{}:{}", self.session_id, agent),
++            None => self.session_id.clone(),
++        }
++    }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct ProbeRoute {
++    native: NativeRoute,
++    identity: ProcessIdentity,
++    identity_changed: bool,
++    lease: RawLeaseCategory,
++}
++
++#[derive(Debug, Default)]
++struct CheckerCoverage {
++    cells: BTreeMap<(ProcessProbeClass, RawLeaseCategory), u64>,
++    safety_findings: u64,
++    alive_expired_or_stale: u64,
++}
++
++impl CheckerCoverage {
++    fn record(&mut self, class: ProcessProbeClass, lease: RawLeaseCategory) {
++        *self.cells.entry((class, lease)).or_default() += 1;
++        if class == ProcessProbeClass::PidDead && lease == RawLeaseCategory::AttentionBearing {
++            self.safety_findings += 1;
++        }
++        if class == ProcessProbeClass::PidAlive && lease == RawLeaseCategory::ExpiredOrStale {
++            self.alive_expired_or_stale += 1;
++        }
++    }
++    fn log_summary_to<W: Write + ?Sized>(&self, sink: &mut W) {
++        let classes = [
++            ProcessProbeClass::PidAlive,
++            ProcessProbeClass::PidDead,
++            ProcessProbeClass::RecycledPid,
++            ProcessProbeClass::Incomparable,
++        ];
++        let leases = [
++            RawLeaseCategory::AttentionBearing,
++            RawLeaseCategory::ExpiredOrStale,
++            RawLeaseCategory::Idle,
++            RawLeaseCategory::Unknown,
++        ];
++        let _ = writeln!(
++            sink,
++            "[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING={} PID_ALIVE_WHILE_EXPIRED_OR_STALE={}",
++            self.safety_findings, self.alive_expired_or_stale
++        );
++        for class in classes {
++            for lease in leases {
++                let count = self.cells.get(&(class, lease)).copied().unwrap_or(0);
++                let disposition = if class == ProcessProbeClass::PidDead
++                    && lease == RawLeaseCategory::AttentionBearing
++                {
++                    "BLOCKS_T17"
++                } else {
++                    "RECORDED_ONLY"
++                };
++                let _ = writeln!(
++                    sink,
++                    "[dashboard] claude PID-vs-lease cell probe={} lease={} count={} disposition={disposition}",
++                    class.label(),
++                    lease.label(),
++                    count
++                );
++            }
++        }
++    }
++}
+ 
+ /// The Claude adapter. Runs one receive loop over its typed envelope channel
+ /// and pushes whole-session snapshots / tombstones onto the shared sink.
+@@ -168,6 +374,13 @@ fn run(self: Box<Self>, sink: UnboundedSender<SessionEvent>) -> JoinHandle<()> {
+             let mut mapper = ClaudeIngressMapper::new();
+             let mut project_cache = ProjectIdentityCache::new(GitDirResolver);
+             let mut shell = PublicationShell::new(NullSink);
++            let mut route_identities: HashMap<NativeRoute, (ProcessIdentity, bool)> =
++                HashMap::new();
++            let mut checker = tokio::time::interval(PID_CHECK_INTERVAL);
++            checker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++            checker.tick().await;
++            let mut coverage = CheckerCoverage::default();
++            let process_probe = DarwinProcessProbe;
+             let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
+             heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+             // The first tick fires immediately; nothing is eligible yet, so
+@@ -182,7 +395,6 @@ fn run(self: Box<Self>, sink: UnboundedSender<SessionEvent>) -> JoinHandle<()> {
+                         // data already carried in the delivered envelope —
+                         // the original `claude-hook` subprocess's span
+                         // cannot cross the Unix-socket process boundary
+-                        // (`logging/DESIGN.md`'s Correlation section), so
+                         // `state_transition` (fired inside `registry.apply`,
+                         // reached synchronously below, same task, no
+                         // `.await` in this block) and every `log_category`
+@@ -203,7 +415,13 @@ fn run(self: Box<Self>, sink: UnboundedSender<SessionEvent>) -> JoinHandle<()> {
+                             log_category("dropped (unknown protocol version)");
+                             return false;
+                         }
+-                        if !ensure_route(&mut mapper, &mut registry, &mut project_cache, &envelope) {
++                        if !ensure_route(
++                            &mut mapper,
++                            &mut registry,
++                            &mut project_cache,
++                            &mut route_identities,
++                            &envelope,
++                        ) {
+                             log_category("dropped (admission failed)");
+                             return false;
+                         }
+@@ -234,6 +452,13 @@ fn run(self: Box<Self>, sink: UnboundedSender<SessionEvent>) -> JoinHandle<()> {
+                             return;
+                         }
+                     }
++                    _ = checker.tick() => {
++                        let routes = probe_routes(&mapper, &registry, &route_identities);
++                        let mut lines = Vec::new();
++                        run_checker_pass(&routes, &process_probe, &mut coverage, &mut lines);
++                        coverage.log_summary_to(&mut lines);
++                        eprint!("{}", String::from_utf8_lossy(&lines));
++                    }
+                     _ = heartbeat.tick() => {
+                         let mut enqueue =
+                             |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
+@@ -276,13 +501,25 @@ fn ensure_route(
+     mapper: &mut ClaudeIngressMapper,
+     registry: &mut SessionRegistry,
+     project_cache: &mut ProjectIdentityCache<GitDirResolver>,
++    route_identities: &mut HashMap<NativeRoute, (ProcessIdentity, bool)>,
+     envelope: &ClaudeIpcEnvelope,
+ ) -> bool {
+     let native_session_id = envelope.record.session_id.as_str();
+     let agent_id = envelope.record.event.agent_id();
++    let route = NativeRoute {
++        session_id: native_session_id.to_owned(),
++        agent_id: agent_id.map(str::to_owned),
++    };
+     if mapper.key_for_native(native_session_id, agent_id).is_some() {
++        if let Some((captured, changed)) = route_identities.get_mut(&route) {
++            if captured != &envelope.record.process_identity {
++                *changed = true;
++                log_category("IDENTITY_CHANGED");
++            }
++        }
+         return true;
+     }
++    route_identities.remove(&route);
+ 
+     let created_at =
+         Timestamp::from_epoch_millis(envelope.record.received_at.epoch_millis() as i64);
+@@ -334,7 +571,84 @@ fn ensure_route(
+             }),
+         None => resolve_project_id(project_cache, &session_id, envelope.record.cwd.as_str()),
+     };
+-    mapper.bind_identity(key, session_id, parent_id, project_id)
++    let bound = mapper.bind_identity(key, session_id, parent_id, project_id);
++    if bound {
++        route_identities.insert(route, (envelope.record.process_identity.clone(), false));
++    }
++    bound
++}
++/// Build a read-only checker view of every currently bound route.
++fn probe_routes(
++    mapper: &ClaudeIngressMapper,
++    registry: &SessionRegistry,
++    route_identities: &HashMap<NativeRoute, (ProcessIdentity, bool)>,
++) -> Vec<ProbeRoute> {
++    mapper
++        .tracked_routes()
++        .into_iter()
++        .map(|(session_id, agent_id, key)| {
++            let native = NativeRoute {
++                session_id,
++                agent_id,
++            };
++            let (identity, identity_changed) = route_identities
++                .get(&native)
++                .cloned()
++                .unwrap_or((ProcessIdentity::default(), true));
++            let lease =
++                registry
++                    .cached_projection(key)
++                    .map_or(RawLeaseCategory::Unknown, |projection| {
++                        match &projection.attention {
++                            crate::snapshot::AttentionState::Running { liveness, .. } => {
++                                match liveness.category(Timestamp::now()) {
++                                    crate::snapshot::Category::Running => {
++                                        RawLeaseCategory::AttentionBearing
++                                    }
++                                    crate::snapshot::Category::Stale => {
++                                        RawLeaseCategory::ExpiredOrStale
++                                    }
++                                    crate::snapshot::Category::Idle => RawLeaseCategory::Idle,
++                                    crate::snapshot::Category::Unknown => RawLeaseCategory::Unknown,
++                                }
++                            }
++                            crate::snapshot::AttentionState::NeedsYou { .. } => {
++                                RawLeaseCategory::AttentionBearing
++                            }
++                            crate::snapshot::AttentionState::Stale { .. } => {
++                                RawLeaseCategory::ExpiredOrStale
++                            }
++                            crate::snapshot::AttentionState::Idle { .. } => RawLeaseCategory::Idle,
++                        }
++                    });
++            ProbeRoute {
++                native,
++                identity,
++                identity_changed,
++                lease,
++            }
++        })
++        .collect()
++}
++
++fn run_checker_pass<P: ProcessProbe, W: Write + ?Sized>(
++    routes: &[ProbeRoute],
++    probe: &P,
++    coverage: &mut CheckerCoverage,
++    sink: &mut W,
++) {
++    for route in routes {
++        let observation = probe.probe(&route.identity);
++        let class = classify_process_probe(&route.identity, route.identity_changed, &observation);
++        coverage.record(class, route.lease);
++        let _ = writeln!(
++            sink,
++            "[dashboard] claude pid-check route={} probe={} lease={}",
++            route.native.label(),
++            class.label(),
++            route.lease.label()
++        );
++    }
+ }
+ 
+ /// Resolves an envelope `cwd` to its canonical project identity through the
+diff --git a/crates/dashboard/src/claude/mod_tests.rs b/crates/dashboard/src/claude/mod_tests.rs
+index 54b5193..ad29652 100644
+--- a/crates/dashboard/src/claude/mod_tests.rs
++++ b/crates/dashboard/src/claude/mod_tests.rs
+@@ -37,9 +37,19 @@ fn repo_root() -> std::path::PathBuf {
+ }
+ 
+ fn envelope(session: &str, event: ClaudeEvent, received_at: u64) -> ClaudeIpcEnvelope {
++    envelope_with_identity(session, event, received_at, ProcessIdentity::default())
++}
++
++fn envelope_with_identity(
++    session: &str,
++    event: ClaudeEvent,
++    received_at: u64,
++    process_identity: ProcessIdentity,
++) -> ClaudeIpcEnvelope {
+     ClaudeIpcEnvelope {
+         protocol_version: ENVELOPE_PROTOCOL_VERSION,
+         record: ClaudeHookRecord {
++            process_identity,
+             session_id: session.to_string(),
+             cwd: dir(),
+             event,
+@@ -523,3 +533,231 @@ async fn open_turn_heartbeats_through_the_adapter() {
+     drop(tx);
+     handle.await.expect("adapter task must end cleanly");
+ }
++struct FixtureProbe;
++
++impl ProcessProbe for FixtureProbe {
++    fn probe(&self, identity: &ProcessIdentity) -> ProbeObservation {
++        match identity {
++            ProcessIdentity::Known { birth, .. } if birth == "alive" => ProbeObservation::Exists {
++                birth: "alive".to_owned(),
++            },
++            ProcessIdentity::Known { birth, .. } if birth == "dead" => ProbeObservation::NoProcess,
++            ProcessIdentity::Known { birth, .. } if birth == "recycled" => {
++                ProbeObservation::Exists {
++                    birth: "other".to_owned(),
++                }
++            }
++            ProcessIdentity::Known { .. } => ProbeObservation::PermissionDenied,
++            ProcessIdentity::Unknown { .. } => ProbeObservation::OtherError,
++        }
++    }
++}
++
++#[test]
++fn process_probe_classes_are_mutually_exclusive_and_conservative() {
++    let same = ProcessIdentity::known(42, "alive");
++    assert_eq!(
++        classify_process_probe(
++            &same,
++            false,
++            &ProbeObservation::Exists {
++                birth: "alive".to_owned()
++            }
++        ),
++        ProcessProbeClass::PidAlive
++    );
++    assert_eq!(
++        classify_process_probe(&same, false, &ProbeObservation::NoProcess),
++        ProcessProbeClass::PidDead
++    );
++    assert_eq!(
++        classify_process_probe(
++            &same,
++            false,
++            &ProbeObservation::Exists {
++                birth: "other".to_owned()
++            }
++        ),
++        ProcessProbeClass::RecycledPid
++    );
++    for observation in [
++        ProbeObservation::PermissionDenied,
++        ProbeObservation::OtherError,
++        ProbeObservation::ExitedBetweenReads,
++    ] {
++        assert_eq!(
++            classify_process_probe(&same, false, &observation),
++            ProcessProbeClass::Incomparable
++        );
++    }
++    assert_eq!(
++        classify_process_probe(&same, true, &ProbeObservation::NoProcess),
++        ProcessProbeClass::Incomparable,
++        "route identity changes during a probe cannot become a stale death claim"
++    );
++    assert_eq!(
++        classify_process_probe(
++            &ProcessIdentity::Unknown {
++                reason: IdentityUnknownReason::UnsupportedParent
++            },
++            false,
++            &ProbeObservation::NoProcess,
++        ),
++        ProcessProbeClass::Incomparable
++    );
++}
++
++#[test]
++fn checker_cross_product_and_no_write_fixture_are_explicit() {
++    let routes = vec![
++        ProbeRoute {
++            native: NativeRoute {
++                session_id: "alive".to_owned(),
++                agent_id: None,
++            },
++            identity: ProcessIdentity::known(1, "alive"),
++            identity_changed: false,
++            lease: RawLeaseCategory::AttentionBearing,
++        },
++        ProbeRoute {
++            native: NativeRoute {
++                session_id: "dead".to_owned(),
++                agent_id: None,
++            },
++            identity: ProcessIdentity::known(2, "dead"),
++            identity_changed: false,
++            lease: RawLeaseCategory::AttentionBearing,
++        },
++        ProbeRoute {
++            native: NativeRoute {
++                session_id: "recycled".to_owned(),
++                agent_id: Some("child".to_owned()),
++            },
++            identity: ProcessIdentity::known(3, "recycled"),
++            identity_changed: false,
++            lease: RawLeaseCategory::ExpiredOrStale,
++        },
++        ProbeRoute {
++            native: NativeRoute {
++                session_id: "unknown".to_owned(),
++                agent_id: None,
++            },
++            identity: ProcessIdentity::Unknown {
++                reason: IdentityUnknownReason::UnsupportedParent,
++            },
++            identity_changed: false,
++            lease: RawLeaseCategory::Unknown,
++        },
++    ];
++    let before = routes.clone();
++    let mut coverage = CheckerCoverage::default();
++    let mut stderr = Vec::new();
++    run_checker_pass(&routes, &FixtureProbe, &mut coverage, &mut stderr);
++    assert_eq!(routes, before, "checker must not mutate route fixtures");
++    assert_eq!(coverage.cells.values().sum::<u64>(), 4);
++    assert_eq!(coverage.safety_findings, 1);
++    assert_eq!(coverage.alive_expired_or_stale, 0);
++    assert!(
++        String::from_utf8(stderr)
++            .unwrap()
++            .contains("PID_DEAD_WHILE_ATTENTION_BEARING")
++            == false
++    );
++
++    let empty = CheckerCoverage::default();
++    assert_eq!(empty.safety_findings, 0);
++    assert!(
++        empty.cells.is_empty(),
++        "zero findings without cells is not coverage"
++    );
++}
++#[test]
++fn route_identity_binding_is_isolated_and_contradictions_are_incomparable() {
++    let mut mapper = ClaudeIngressMapper::new();
++    let mut registry = SessionRegistry::new();
++    let mut project_cache = ProjectIdentityCache::new(GitDirResolver);
++    let mut bindings = HashMap::new();
++    let parent_identity = ProcessIdentity::known(10, "parent");
++    let child_identity = ProcessIdentity::known(11, "child");
++
++    let parent = envelope_with_identity(
++        "session",
++        ClaudeEvent::SessionStart {
++            source: None,
++            transcript_path: None,
++        },
++        R1,
++        parent_identity.clone(),
++    );
++    assert!(ensure_route(
++        &mut mapper,
++        &mut registry,
++        &mut project_cache,
++        &mut bindings,
++        &parent
++    ));
++    let child = envelope_with_identity(
++        "session",
++        ClaudeEvent::SubagentStart {
++            agent_id: "worker".to_owned(),
++            agent_type: None,
++            agent_prompt: None,
++            transcript_path: None,
++        },
++        R2,
++        child_identity.clone(),
++    );
++    assert!(ensure_route(
++        &mut mapper,
++        &mut registry,
++        &mut project_cache,
++        &mut bindings,
++        &child
++    ));
++
++    let contradictory = envelope_with_identity(
++        "session",
++        ClaudeEvent::SessionStart {
++            source: None,
++            transcript_path: None,
++        },
++        R3,
++        ProcessIdentity::known(99, "recycled"),
++    );
++    assert!(ensure_route(
++        &mut mapper,
++        &mut registry,
++        &mut project_cache,
++        &mut bindings,
++        &contradictory
++    ));
++    assert_eq!(
++        bindings
++            .get(&NativeRoute {
++                session_id: "session".to_owned(),
++                agent_id: None,
++            })
++            .map(|(_, changed)| *changed),
++        Some(true)
++    );
++    assert_eq!(
++        bindings
++            .get(&NativeRoute {
++                session_id: "session".to_owned(),
++                agent_id: Some("worker".to_owned()),
++            })
++            .map(|(identity, changed)| (identity.clone(), *changed)),
++        Some((child_identity, false))
++    );
++    let routes = probe_routes(&mapper, &registry, &bindings);
++    assert_eq!(routes.len(), 2);
++    assert!(routes
++        .iter()
++        .any(|route| route.native.agent_id.is_none() && route.identity_changed));
++    assert!(routes.iter().any(|route| {
++        route.native.agent_id.as_deref() == Some("worker")
++            && !route.identity_changed
++            && route.identity == ProcessIdentity::known(11, "child")
++    }));
++    assert_eq!(parent_identity, ProcessIdentity::known(10, "parent"));
++}
+diff --git a/crates/dashboard/src/claude/wire.rs b/crates/dashboard/src/claude/wire.rs
+index c6a1286..89f19f4 100644
+--- a/crates/dashboard/src/claude/wire.rs
++++ b/crates/dashboard/src/claude/wire.rs
+@@ -23,16 +23,14 @@
+ //! GUARANTEES:
+ //!   - [`decode_envelope`] turns exactly one bounded, newline-delimited
+ //!     `hook`-produced envelope into a typed `ClaudeIpcEnvelope` when the wire
+-//!     carries protocol version 1 and only the exact allowlisted fields for
+-//!     one of the fifteen R13 event kinds (`session_id`, `cwd`, event kind,
+-//!     the per-kind R14 fields, `received_at`). Every other key and value is
+-//!     never read.
++//!     carries protocol version 1 and the R13/R14 record plus its bounded
++//!     process identity. Older compatible frames without identity map to the
++//!     explicit `MissingFromEnvelope` unknown reason.
++//!   - Malformed or out-of-bounds process identity is rejected as an invalid
++//!     envelope, never normalized into unknown.
+ //!   - Malformed JSON, a missing/wrong/unknown protocol version, an unknown
+-//!     event kind, and out-of-bounds values (empty/oversized session id or
+-//!     cwd, an over-length label, a line over the envelope bound, an embedded
+-//!     newline, a `received_at` outside the shared `Timestamp` range) are
+-//!     rejected with a category-only [`DecodeError`] that never carries the
+-//!     rejected value or raw JSON.
++//!     event kind, and out-of-bounds values are rejected with a category-only
++//!     [`DecodeError`] that never carries the rejected value or raw JSON.
+ //!   - `PermissionRequest.tool_use_id` is optional (`claude.md` R14): a
+ //!     captured real payload omits it entirely
+ //!     (`tasks/spikes/2026-09-08-question-tool-events.md`). Absent means no
+@@ -64,8 +62,8 @@
+ use serde_json::Value;
+ 
+ use super::hook::{
+-    ClaudeEvent, ClaudeIpcEnvelope, ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN, MAX_ENVELOPE_BYTES,
+-    MAX_LABEL_LEN, MAX_SESSION_ID_LEN, MAX_TRANSCRIPT_PATH_LEN,
++    valid_process_identity, ClaudeEvent, ClaudeIpcEnvelope, ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN,
++    MAX_ENVELOPE_BYTES, MAX_LABEL_LEN, MAX_SESSION_ID_LEN, MAX_TRANSCRIPT_PATH_LEN,
+ };
+ 
+ /// Why a wire line was rejected. Category-only on purpose: the rejected
+@@ -182,6 +180,9 @@ fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, De
+     if !valid_session_id(&record.session_id) || !valid_cwd(&record.cwd) {
+         return Err(DecodeError::OutOfBounds);
+     }
++    if !valid_process_identity(&record.process_identity) {
++        return Err(DecodeError::OutOfBounds);
++    }
+     if record.received_at.0 > i64::MAX as u64 {
+         return Err(DecodeError::OutOfBounds);
+     }
+diff --git a/crates/dashboard/src/claude/wire_tests.rs b/crates/dashboard/src/claude/wire_tests.rs
+index 457a525..9e88af4 100644
+--- a/crates/dashboard/src/claude/wire_tests.rs
++++ b/crates/dashboard/src/claude/wire_tests.rs
+@@ -1,7 +1,7 @@
+ use super::*;
+ use crate::claude::hook::{
+-    parse_hook_input, serialize_envelope, ClaudeHookRecord, ParseOutcome, ReceivedAt,
+-    SessionEndReason, SessionStartSource, MAX_HOOK_INPUT_BYTES,
++    parse_hook_input, serialize_envelope, ClaudeHookRecord, ParseOutcome, ProcessIdentity,
++    ReceivedAt, SessionEndReason, SessionStartSource, MAX_HOOK_INPUT_BYTES,
+ };
+ 
+ const RECEIVED: u64 = 1_700_000_000_000;
+@@ -234,6 +234,7 @@ fn assert_optional_fixture(
+     let expected = ClaudeIpcEnvelope {
+         protocol_version: ENVELOPE_PROTOCOL_VERSION,
+         record: ClaudeHookRecord {
++            process_identity: ProcessIdentity::default(),
+             session_id: "s".to_owned(),
+             cwd: "/w".to_owned(),
+             event: expected_event,
+@@ -879,3 +880,62 @@ fn nested(depth: usize) -> String {
+         }
+     }
+ }
++#[test]
++fn process_identity_round_trips_and_capture_failure_stays_explicit() {
++    let input =
++        r#"{"hook_event_name":"SessionStart","session_id":"s","cwd":"/w","source":"startup"}"#;
++    let known = crate::claude::hook::parse_hook_input_with_identity(
++        input,
++        ReceivedAt(RECEIVED),
++        ProcessIdentity::known(42, "Sun Sep 20 10:00:00 2026"),
++    );
++    let ParseOutcome::Accepted(record) = known else {
++        panic!("known identity fixture must parse");
++    };
++    let decoded = decode_envelope(&serialize_envelope(&record).unwrap()).unwrap();
++    assert_eq!(
++        decoded.record.process_identity,
++        ProcessIdentity::known(42, "Sun Sep 20 10:00:00 2026")
++    );
++
++    let unknown = crate::claude::hook::parse_hook_input_with_identity(
++        input,
++        ReceivedAt(RECEIVED),
++        ProcessIdentity::Unknown {
++            reason: crate::claude::hook::IdentityUnknownReason::UnsupportedParent,
++        },
++    );
++    let ParseOutcome::Accepted(record) = unknown else {
++        panic!("intentional capture failure must remain deliverable");
++    };
++    assert!(matches!(
++        decode_envelope(&serialize_envelope(&record).unwrap())
++            .unwrap()
++            .record
++            .process_identity,
++        ProcessIdentity::Unknown {
++            reason: crate::claude::hook::IdentityUnknownReason::UnsupportedParent
++        }
++    ));
++}
++
++#[test]
++fn malformed_or_out_of_bounds_process_identity_is_rejected() {
++    let malformed = r#"{"protocol_version":1,"record":{"session_id":"s","cwd":"/w","event":{"kind":"session_start"},"received_at":1,"process_identity":{"status":"known","pid":"42","birth":"birth"}}}"#;
++    assert_rejected(malformed, DecodeError::Malformed);
++
++    let out_of_bounds = r#"{"protocol_version":1,"record":{"session_id":"s","cwd":"/w","event":{"kind":"session_start"},"received_at":1,"process_identity":{"status":"known","pid":0,"birth":"birth"}}}"#;
++    assert_rejected(out_of_bounds, DecodeError::OutOfBounds);
++}
++
++#[test]
++fn older_envelope_without_identity_maps_to_explicit_unknown() {
++    let line = r#"{"protocol_version":1,"record":{"session_id":"s","cwd":"/w","event":{"kind":"session_start"},"received_at":1}}"#;
++    let decoded = decode_envelope(line).unwrap();
++    assert_eq!(
++        decoded.record.process_identity,
++        ProcessIdentity::Unknown {
++            reason: crate::claude::hook::IdentityUnknownReason::MissingFromEnvelope
++        }
++    );
++}
+diff --git a/crates/dashboard/tests/claude_ingress.rs b/crates/dashboard/tests/claude_ingress.rs
+index 941e387..8672d33 100644
+--- a/crates/dashboard/tests/claude_ingress.rs
++++ b/crates/dashboard/tests/claude_ingress.rs
+@@ -28,7 +28,7 @@
+ 
+ use claude_hook::{
+     parse_hook_input, ClaudeEvent, ClaudeHookRecord, DeliveryOutcome, DropReason, ParseOutcome,
+-    ReceivedAt,
++    ProcessIdentity, ReceivedAt,
+ };
+ 
+ const RECEIVED: ReceivedAt = ReceivedAt(1_700_000_000_000);
+@@ -240,7 +240,16 @@ async fn accepted_observed_events_are_delivered_over_a_real_socket() {
+         .cloned()
+         .collect();
+     start_keys.sort();
+-    assert_eq!(start_keys, ["cwd", "event", "received_at", "session_id"]);
++    assert_eq!(
++        start_keys,
++        [
++            "cwd",
++            "event",
++            "process_identity",
++            "received_at",
++            "session_id"
++        ]
++    );
+ 
+     let failure_frame = by_session["sess-b"].as_str();
+     let failure: Value = serde_json::from_str(failure_frame).unwrap();
+@@ -506,6 +515,7 @@ async fn escaped_envelope_overflow_drops_before_any_ipc() {
+     // own truncation bound, measured in raw bytes before escaping — is
+     // enough to blow the serialized-envelope bound (raised to 24 KiB).
+     let record = ClaudeHookRecord {
++        process_identity: ProcessIdentity::default(),
+         session_id: "s".to_owned(),
+         cwd: "/w".to_owned(),
+         event: ClaudeEvent::UserPromptSubmit {
+@@ -568,7 +578,16 @@ async fn sensitive_fields_never_cross_the_ipc_boundary() {
+         .cloned()
+         .collect();
+     record_keys.sort();
+-    assert_eq!(record_keys, ["cwd", "event", "received_at", "session_id"]);
++    assert_eq!(
++        record_keys,
++        [
++            "cwd",
++            "event",
++            "process_identity",
++            "received_at",
++            "session_id"
++        ]
++    );
+     let mut event_keys: Vec<String> = start_value["record"]["event"]
+         .as_object()
+         .unwrap()
+diff --git a/docs/specs/dashboard/claude.md b/docs/specs/dashboard/claude.md
+index 8d2f17b..ad0902b 100644
+--- a/docs/specs/dashboard/claude.md
++++ b/docs/specs/dashboard/claude.md
+@@ -310,11 +310,11 @@ operation of agentgrid's own listener process; and anything about the
+   wire title.
+ 
+   Every event also carries `session_id`, `cwd`, the event name
+-  (`hook_event_name`), `prompt_id` when present, and `received_at` — the local time agentgrid
+-  received the event, never a Claude timestamp. `agent_transcript_path` is
+-  never read by name and never crosses this boundary under any event,
+-  including `SubagentStop`, the one event that carries it. `transcript_path`
+-  crosses on exactly two events, `SessionStart` and `SubagentStart` — the two
++  (`hook_event_name`), `prompt_id` when present, and `received_at` — the local
++  time agentgrid received the event, never a Claude timestamp. `agent_transcript_path`
++  is never read by name and never crosses this boundary under any event,
++  including `SubagentStop`, the one event that carries it.
++  `transcript_path` crosses on exactly two events, `SessionStart` and `SubagentStart` — the two
+   moments a session or subagent begins — and on every other event it is
+   still discarded exactly as before. On `SubagentStart` the value crossing
+   under that name is the parent session's own transcript path, the only one
+@@ -326,6 +326,17 @@ operation of agentgrid's own listener process; and anything about the
+   delivered envelope, in any log line, in retained state, or anywhere
+   Claude's output could surface it.
+ 
++  In addition to the event-specific fields above, every envelope carries
++  `process_identity` captured by the short-lived `agentgrid claude-hook`
++  process. A `known` identity contains the direct OS parent PID and its
++  opaque Darwin process-birth token (`ps lstart`), or an explicit `unknown`
++  reason (`parent_unavailable`, `unsupported_parent`, `parent_changed`,
++  `birth_sample_unavailable`, `unsupported_platform`, or
++  `missing_from_envelope`). The hook never walks ancestors, guesses from
++  `agent_id`, or treats a command name as identity. This field is adapter
++  evidence only; it does not change publication, lease, or heartbeat behavior
++  in this step.
++
+   A crossed `transcript_path` names a file, not a stream of content
+   (added 2026-09-16): the adapter may open it and read forward, but only to
+   learn three session facts — the session's own title, the model identifier
+@@ -520,6 +531,15 @@ operation of agentgrid's own listener process; and anything about the
+ 
+   Nothing partial is ever sent for a whole-event drop.
+ 
++  `process_identity` is bounded independently: a known PID is an integer from
++  2 through `i32::MAX`, and its opaque birth token is non-empty and at most 64
++  UTF-8 bytes. Capture failures are the explicit bounded `unknown` reasons
++  named in R14. An older version-1 envelope that omits this field remains
++  accepted for local compatibility and is mapped to `unknown { reason:
++  missing_from_envelope }`; a malformed identity shape or an out-of-bounds
++  known identity is rejected as an invalid envelope, never normalized into
++  `unknown`.
++
+   Scenario: Given a hook payload whose session id is longer than the
+   128-UTF-8-byte bound, when the hook helper parses it, then the entire
+   event is dropped and nothing is written to the socket.
+diff --git a/docs/specs/dashboard/client.md b/docs/specs/dashboard/client.md
+index 86de80d..6fc988e 100644
+--- a/docs/specs/dashboard/client.md
++++ b/docs/specs/dashboard/client.md
+@@ -311,6 +311,16 @@ final on-screen form.
+   message forever. The core's active-window reclassification (R3)
+   currently treats long-quiet Claude sessions as idle; the adapter itself
+   records receipt timestamps and removes nothing.
++  Step one of the Claude liveness replacement additionally carries each hook's
++  direct-parent process identity (PID plus birth token, or explicit unknown)
++  and runs a read-only comparison against this raw lease category. The
++  comparison is diagnostic only: it never publishes, removes, admits, marks
++  `Gone`, advances heartbeat scheduling, or changes health, and this step
++  leaves the lease and 30-second heartbeat authoritative. The comparison is
++  recorded as the four mutually exclusive process classes and the raw lease
++  category separately; a dead PID while this lease still presents an
++  attention-bearing route is the named safety finding for the later deletion
++  step.
+ 
+   Synthetic freshness is not proof of new harness activity. Under R3.4, a turn
+   evidenced by a real start event, or an open tool, can generate synthetic complete snapshots until
