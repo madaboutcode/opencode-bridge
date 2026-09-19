@@ -281,7 +281,7 @@ for this run):
 
 ## Next action
 
-Milestone 2 complete. Milestone 3 stays skipped (subsumed, per T01). Milestone 4a (OpenCode reactive liveness) is next per stated sequencing — awaiting Ajeesh's go-ahead to decompose. Two-step deletion discipline applies; not eligible for review-skipping (advisor's hard constraint).
+Milestone 4a: T06 (session/active admission subsumption) and T07 (permission-reconcile subsumption) dispatched to coder, gate bare, running in parallel. M4a's real contract(s) wait on both findings plus Ajeesh's scope decision.
 
 ## Run log
 
@@ -297,3 +297,4 @@ Milestone 2 complete. Milestone 3 stays skipped (subsumed, per T01). Milestone 4
 | 2026-09-19 | T04 gated PASS (client.md R4, overview.md R3.4 corrected; claude.md R17 and client.md R1.7 confirmed no change needed). Milestone 1 complete. | execution | 1 | this session |
 | 2026-09-19 | Ajeesh approved starting Milestone 2. T05-monotonic-epoch.md sealed (advisor Review Frame attached), gate refine-loop. Dispatched to coder implementer. | decomposition | 2 | this session |
 | 2026-09-19 | Milestone 2 (Monotonic Epoch) signed off by advisor — T05 gate PASS (f6fa8d6), integration seam verified, no deferrals, one calibration finding recorded. | milestone | 2 | this session |
+| 2026-09-19 | M4a scoping gap found: run_reconcile_sweep has 3 roles (staleness, admission, permission-reconcile), plan only accounts for role 1. T06/T07 dispatched to determine if roles 2/3 are subsumed by the reconnect handshake before drafting M4a's real contract. | decomposition | 4a | this session |
