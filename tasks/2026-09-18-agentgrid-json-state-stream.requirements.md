@@ -1,0 +1,137 @@
+# Agentgrid JSON State Stream — Requirements
+
+Source: user discussion and advisor review, 2026-09-18
+Status: COMPLETE
+
+## Purpose
+
+Add a supported public `agentgrid --json` mode. Its first consumer is testing
+and debugging; future clients may use the same stream to build an alternative
+grid UI.
+
+The stream represents the same classified dashboard state as the TUI. It is not
+a dump of raw OpenCode events or internal Rust structures.
+
+## CLI and transport
+
+- R1: `agentgrid --json` starts the JSON state stream instead of ratatui.
+- R2: stdout contains newline-delimited JSON records only.
+- R3: Diagnostics and human-readable logs go to stderr.
+- R4: Each record is flushed so test/debug clients can consume it live.
+- R5: The stream runs until SIGINT or SIGTERM.
+- R6: The interface is a supported public contract with explicit schema
+  versioning.
+
+## Record lifecycle
+
+- R7: Successful startup emits one complete snapshot, including when there are
+  zero sessions.
+- R8: Fatal startup/pairing failure emits one structured `error` record and
+  exits nonzero.
+- R9: An unrecoverable runtime failure emits one structured `error` record when
+  stdout remains writable, then exits nonzero.
+- R10: Runtime source degradation is represented in snapshot health, not as an
+  error record.
+- R11: Graceful SIGINT/SIGTERM emits one `shutdown` record and exits zero.
+- R12: Abrupt termination may end without a shutdown record.
+
+## Common record envelope
+
+- R13: Every record contains:
+  - `schema_version`, initially `1`;
+  - `type`, one of `snapshot`, `error`, or `shutdown`;
+  - a monotonically increasing `sequence`, starting at `1`;
+  - `emitted_at`, an ISO-8601 UTC timestamp;
+  - `agentgrid_version`.
+- R14: Consumers must ignore unknown fields.
+- R15: Breaking field, type, or semantic changes increment `schema_version`.
+- R16: No schema negotiation, replay, resume token, or delta protocol is
+  required in version 1.
+
+## Snapshot contents
+
+- R17: A snapshot is a complete state, not a delta.
+- R18: `window` reports the active-window duration; the default is 900 seconds
+  (15 minutes).
+- R19: `inventory.projects` contains every project known to the process.
+- R20: `inventory.sessions` contains every discovered session, including hidden,
+  idle, and subagent sessions.
+- R21: Each inventory session exposes stable opaque identity fields, source,
+  project/parent relationships, generated display name, source activity time or
+  null, activity age or null, lifecycle, and public classification.
+- R22: Session classification exposes the result used by the TUI, including
+  visibility and the relevant state (`running`, `needs_you`, `idle`, or
+  `stale`), plus aggregate-compatible booleans where useful to clients.
+- R23: Recent terminal sessions may be visible but are never classified as
+  `running`.
+- R24: `layout.projects` preserves the TUI's logical project order and generated
+  project names.
+- R25: Each layout project preserves the TUI's top-level session order and
+  generated session names.
+- R26: Layout entries include nested visible subagents in TUI display order.
+- R27: Hidden inventory records remain available in `inventory` but are absent
+  from `layout`.
+- R28: `inventory.counts` describes all discovered records.
+- R29: `layout.counts` uses the same aggregate semantics as the TUI, including
+  live, idle, running, and needs-attention counts.
+- R30: Snapshot health includes derived OpenCode and Claude state plus nullable
+  latest-observation timestamps and ages.
+- R31: The public schema excludes prompts, transcript bodies, tool payloads,
+  raw upstream events, token/quota details, absolute project paths, geometry,
+  coordinates, colors, and internal lease fields in version 1.
+
+## Emission semantics
+
+- R32: The stream emits an initial snapshot after initial classification.
+- R33: It emits another snapshot when public semantic state changes, including:
+  - inventory membership or public session/project fields;
+  - classification or window visibility;
+  - layout grouping, ordering, or generated names;
+  - aggregate counts;
+  - derived health status.
+- R34: A session crossing the active-window boundary triggers a snapshot.
+- R35: A window change triggers a snapshot.
+- R36: The 250ms TUI redraw interval alone does not trigger a snapshot.
+- R37: A timestamp/age counter changing while classification and health remain
+  unchanged does not trigger a snapshot.
+- R38: Multiple changes handled in one event-loop turn may be coalesced into one
+  complete snapshot.
+- R39: `emitted_at` and sampled age fields do not participate in change
+  comparison.
+
+## Implementation boundaries
+
+- R40: Define dedicated public JSON DTOs; do not serialize `SessionSnapshot`,
+  `AttentionState`, `LivenessBasis`, or other internal types directly.
+- R41: Reuse the existing active-window classification and TUI semantic
+  grouping/order logic rather than implementing a second classifier.
+- R42: Add a JSON output sink beside the existing TUI sink.
+- R43: Keep stdout ownership, startup error mapping, and graceful shutdown at
+  the CLI boundary.
+- R44: Do not add HTTP/WebSocket/socket daemon APIs, bidirectional control, or a
+  general UI framework as part of version 1.
+
+## Acceptance criteria
+
+- R45: `agentgrid --json` produces valid NDJSON and never writes non-JSON data
+  to stdout.
+- R46: A consumer can determine, from one snapshot, all discovered sessions,
+  which ones the default 15-minute TUI would show, their TUI layout order, and
+  current aggregate counts.
+- R47: The historical-session regression can be tested by comparing the
+  inventory session age/classification with its layout visibility.
+- R48: A second client can render the TUI's logical project/session layout from
+  the snapshot without knowing Rust types or OpenCode wire format.
+- R49: Startup failure, runtime degradation, graceful shutdown, schema version,
+  and sequence behavior are covered by tests.
+- R50: Existing TUI behavior and terminal mode remain unchanged when `--json` is
+  not supplied.
+
+## Open Questions
+
+None blocking the version-1 task. The advisor resolved remaining defaults in
+favor of a complete, versioned, state-change stream for testing/debugging first.
+
+## Next Step
+
+→ software-design and writing-implementation-plans, then implementation.
