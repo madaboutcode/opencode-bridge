@@ -7,3 +7,21 @@
 **Assumption:** No hook command in this codebase is a shell pipeline today (verified as part of T03). Milestone 4b proceeds as designed on this assumption.
 
 **Promotion trigger:** If a Claude hook command is ever written as a shell pipeline, retest `$PPID` resolution before trusting `kill(pid, 0)` against it.
+
+## T11 reconnect resync — persistent per-session REST failure
+
+- **Scenario:** One session's message-history endpoint fails persistently while
+  session listing and SSE remain healthy. **Consequence:** reconnect resync
+  retries as a whole and withholds SSE for every session; the still-active
+  periodic sweep preserves state truth at T11, but deleting that sweep would
+  turn this into a lost-attention risk. **Assumption:** opencode2's documented
+  session message endpoint recovers; persistent selective failure has not been
+  observed. **Promotion trigger (corrected by the advisor's T11 escalation
+  disposition, 2026-09-19 — T13, not T14, is the danger boundary):** T13 must
+  not begin, and the sweep must not be demoted, until this item is adjudicated:
+  either persistent selective message-fetch failure is shown to lie outside the
+  supported server contract — with that assumption and a rollback trigger
+  recorded — or reconnect failure handling changes so one bad session cannot
+  indefinitely suppress every session's live attention signals. Any repeated
+  selective message-fetch failure or under-reporting divergence observed earlier
+  reopens the whole-resync retry policy immediately. **Source task:** T11.

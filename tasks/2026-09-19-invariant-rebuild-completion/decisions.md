@@ -85,3 +85,15 @@ Why: The shared state machine's current_turn_epoch only ever advances (T05's des
 Limitations: Caught during T11's implementation, before any code was written against the wrong requirement — the implementer flagged the inconsistency and consulted the advisor directly rather than building it as specified. No rework cost incurred.
 
 Reversal: None — this is a correctness correction, not a provisional choice.
+
+## 2026-09-19 — T11 escalation: frame's serialization proof was incomplete (third mutating writer)
+
+Considered: whether T11's Review Frame's serialization argument ("REST resync completes before the new SSE subscription begins", therefore wholesale replacement is safe without fencing) holds while `run_reconcile_sweep` keeps mutating state on its 60s timer until T13/T14. Raised by the refine-loop's pass-1 reviewer; T11's implementer fixed the gap in code (independent response generation invalidating pre-resync sweep baselines, regression test, separate fence-owner notes) and stopped without commit per the frame-challenge rule.
+
+Chosen: Contract-ambiguous disposition. The frame over-claimed: serialization excludes concurrent old-SSE/new-SSE overlap, but does not by itself exclude independent writers. Standing rule adopted for the rest of this run: every retained writer must either share the resync's ordering or have its pre-resync baseline explicitly invalidated. The implemented fix is the correct-now disposal for T11; T11 commits once workspace criterion 7 passes. T12's sealed frame is refreshed before dispatch to require a complete mutating-writer inventory (permission loop versus reconnect resync, live SSE, SSE detail refresh, still-running sweep) and explicit overlap reasoning. T13 may demote the sweep only after it is truly non-mutating, and may remove sweep-owned mutation protection by named owner only; T14 removes the sweep plus any generation/fence used solely by it, preserving the independently owned detail-supersession guarantee (the SSE detail lane owns `begin_detail_refresh_at`/`can_commit_detail`, not the sweep).
+
+Why: the sweep is the last mutating REST writer other than the resync until T14, so leaving its baseline validation unaware of a resync is exactly the class of silent stale write this whole invariant rebuild exists to remove. The generation-based fix keeps the sweep out of the reconnect serialization path — cheaper than making the sweep participate in it, and it does not reintroduce the fencing the task is retiring.
+
+Limitations: the fix protects ordering between resync and sweep only; it does not make the sweep non-mutating (T13/T14's job) and does not address the deferred single-session fetch-failure scenario. The frame amendment is prospective for T12-T14; T11's own contract stays v3 with this entry as its disposition record.
+
+Reversal: reopens if T13's demotion work shows a second retained writer with the same baseline-validation shape, or if the generation mechanism turns out to be consumed by more than the resync/sweep pair.

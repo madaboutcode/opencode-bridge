@@ -207,6 +207,31 @@ call), not as unstarted work.
    drafted, these obligations go into their acceptance criteria — they are why
    the spec text T11 lands is provisional in wording, not in behavior.
 
+   **Mutating-writer constraint (advisor escalation disposition, 2026-09-19):**
+   T11's Review Frame over-claimed its serialization proof. Serialization
+   excludes concurrent old-SSE/new-SSE overlap, but does not by itself exclude
+   *independent* writers; the sweep keeps mutating state until T14. T11's fix
+   invalidates a pre-resync sweep baseline via an independent response
+   generation (no `operation_seq` consumption), and that sets the rule for the
+   rest of this run: **every retained writer must either share T11's ordering or
+   have its pre-resync baseline explicitly invalidated.** Consequences:
+   - T12 must not be dispatched on its sealed v1 frame — the advisor re-issues it
+     to require a complete mutating-writer inventory (permission loop versus
+     reconnect resync, live SSE, SSE detail refresh, the still-running sweep)
+     plus explicit overlap reasoning.
+   - T13 must not demote the sweep until it is truly non-mutating, and may remove
+     sweep-owned mutation protection **by named owner only**. T14 removes the
+     sweep plus any generation/fence used solely by it, preserving the
+     independently owned detail-supersession guarantee (the SSE detail lane owns
+     `begin_detail_refresh_at`/`can_commit_detail`, not the sweep).
+   - The deferred single-session fetch-failure item's trigger moves to **before
+     T13 begins**: demoting the sweep removes the only mutating fallback while a
+     persistent per-session fetch failure blocks SSE resubscription. T13 must not
+     start until that item is adjudicated — either persistent failure is shown to
+     lie outside the supported server contract (assumption + rollback trigger
+     recorded), or reconnect failure handling changes so one bad session cannot
+     suppress all live attention signals.
+
    **`FirstObservedOpen` display fix — pulled out, shipped standalone ahead
    of this run (Ajeesh's decision, 2026-09-19, reversing the earlier fold-in
    after the advisor found the fold-in argument didn't hold: the fix is
@@ -257,7 +282,9 @@ call), not as unstarted work.
   `sol` (earlier sessions used `coder` — role unchanged, agent type differs in
   this harness). Reads `refine-loop` itself and spawns its own reviewer.
 - **reviewer** — spawned by each implementer per `refine-loop`'s own rules
-  (`reviewer` agent).
+  (`reviewer` agent); this session the conductor performs the spawn (subagents
+  cannot spawn agents here); the implementer `coder-t11` conducts the loop and
+  owns fixes.
 - **bookkeeper** — persistent `bookkeeper` agent for the run, respawned this
   session on `deepseek-flash` (a `sonic` clerk-class spawn failed at the
   provider with an HTTP 400 before writing anything). Seeded from
@@ -335,3 +362,6 @@ window, then T14 (delete the sweep).
 | 2026-09-19 | T11 (reconnect-resync mechanism) and T12 (permission backstop) sealed with advisor Review Frames. T11 dispatched to coder. T12 queued pending T11's gate. | decomposition | 4a | this session |
 | 2026-09-19 | T11 contract amended v1→v2 mid-implementation: epoch-reset requirement was wrong (would break all future events for a resynced session), corrected to epoch-preserve for already-tracked sessions. Caught by implementer, corrected by advisor, before any code was written against it. | execution | 4a | this session |
 | 2026-09-19 | resumed from session handoff: advisor+bookkeeper respawned, T11 predecessor's ungated WIP retained in tree as untrusted input (snapshot evidence/T11-wip-unreviewed.diff), stale Review Frame (v1 'epoch reset' wording vs contract v2's preserve requirement) returned to the advisor for refresh before T11 dispatch | execution | 4a | this session |
+| 2026-09-19 | harness constraint discovered at dispatch: subagents in this session cannot spawn subagents, so the conductor spawns each reviewed task's reviewer and hands its agent id to the implementer, which still conducts the refine-loop itself via hub messaging — separation preserved (independent reviewer agent, implementer owns fixes), only the spawn call moved to the conductor | execution | 4a | this session |
+| 2026-09-19 | escalation T11 open: credible Review Frame challenge from the refine-loop — reconnect resync versus the still-active reconcile sweep as a third mutating REST writer; escalated with no commit, no residuals above the line, no contested classification; brief at tasks/2026-09-19-invariant-rebuild-completion/escalation-T11.md; awaiting the advisor's disposition | escalation | 4a | this session |
+| 2026-09-19 | T11 escalation opened and closed: refine-loop pass 1 exposed an incomplete serialization model (the still-running sweep is a third mutating REST writer and could overwrite newer resync state); implementer fixed it (independent response generation + falsifying regression test) and stopped without commit per the frame-challenge rule; advisor disposed contract-ambiguous — fix accepted correct-now, T11 commits after workspace criterion 7, T12's frame to be re-issued with a mutating-writer inventory, deferred fetch-failure trigger moved to before T13 | escalation | 4a | this session |
