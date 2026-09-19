@@ -169,3 +169,15 @@ Why: the record showed `NotRequested` collapsing known-running and unavailable a
 Limitations: none outstanding. The re-cut's own decision entry stands as final.
 
 Reversal: none.
+
+## 2026-09-19 — T13 escalation: the demotion deleted cold-start admission (contract v2; health simplified)
+
+Considered: T13's pass-1 review found that demoting `run_reconcile_sweep` removed the adapter's only cold-start enumeration-and-admission path — the sweep's immediate first pass was cold-start population, the read-only checker cannot admit, and `run_sse_loop` sets `reconnecting = false` before the first connection so no resync ran at startup. A session already waiting on the user before `agentgrid` launched would never appear, hitting the "No lost attention signal" bar. The reviewer's fix lay in `run_sse_loop`, outside the contract's boundary, so it was escalated. Secondary: with the checker forbidden to write health, `note_sweep_ok` lost its only production caller, `sweep_fresh` became permanently false, and `SseReconnecting`/`SweepOnly` became unreachable.
+
+Chosen (advisor): (1) T13 gains `run_sse_loop`'s initial-connect branch, which runs the **same** resync the reconnect path runs before opening the first SSE subscription — one serialized resync, reusing T11's mechanism and T13b's failure policy, never a second cold-start implementation; (2) `SseReconnecting` is derived from the reconnect flag alone, `SweepOnly` and the sweep-freshness plumbing (`last_sweep_ok`, `note_sweep_ok`) are removed with their dead branches and the tests that manufacture sweep health, and `Unavailable` applies only when the adapter is neither connected nor actively reconnecting; (3) the Review Frame is replaced for v2 and the reactive-path prohibition narrowed to "no change beyond invoking the existing resync on initial connection".
+
+Why: the sweep's write provided cold-start population as a product behavior, not an implementation detail, so a behavior-preserving demotion had to restore it; and leaving health states unreachable after their sole producer was removed would violate the run's clean-cutover rule rather than being deferrable cleanup.
+
+Limitations: cold start now pays one full enumeration-plus-message pass per launch — the same cost the sweep's first pass already paid. The health reduction means the TUI and `--json` no longer distinguish "sweep-covered" from "unavailable"; that vocabulary is obsolete once no sweep refreshes state.
+
+Reversal: reopens if cold-start resync proves too slow on the real server for interactive startup, or if a consumer depended on the removed health states.
