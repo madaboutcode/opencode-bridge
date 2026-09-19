@@ -281,7 +281,7 @@ for this run):
 
 ## Next action
 
-Milestone 2: T05 (Monotonic Epoch) dispatched to a coder implementer, gate report-only (refine-loop) — implementer runs its own refine-loop with a spawned reviewer and reports back. Milestone 1's spec sync is complete.
+Milestone 2 complete. Milestone 3 stays skipped (subsumed, per T01). Milestone 4a (OpenCode reactive liveness) is next per stated sequencing — awaiting Ajeesh's go-ahead to decompose. Two-step deletion discipline applies; not eligible for review-skipping (advisor's hard constraint).
 
 ## Run log
 
@@ -296,3 +296,4 @@ Milestone 2: T05 (Monotonic Epoch) dispatched to a coder implementer, gate repor
 | 2026-09-19 | Milestone 1 decomposed: T04-invariant1-spec-sync.md written, gate bare, no dependencies. Dispatched to clerk. | decomposition | 1 | this session |
 | 2026-09-19 | T04 gated PASS (client.md R4, overview.md R3.4 corrected; claude.md R17 and client.md R1.7 confirmed no change needed). Milestone 1 complete. | execution | 1 | this session |
 | 2026-09-19 | Ajeesh approved starting Milestone 2. T05-monotonic-epoch.md sealed (advisor Review Frame attached), gate refine-loop. Dispatched to coder implementer. | decomposition | 2 | this session |
+| 2026-09-19 | Milestone 2 (Monotonic Epoch) signed off by advisor — T05 gate PASS (f6fa8d6), integration seam verified, no deferrals, one calibration finding recorded. | milestone | 2 | this session |
