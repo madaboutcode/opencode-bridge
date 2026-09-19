@@ -166,8 +166,8 @@ pointers below for detail this file doesn't carry.
   regardless of what its latest badge says. Nothing an adapter reports
   exempts a session from `W`.
 
-  While a turn evidenced by a real start event or a tool remains open,
-  agentgrid publishes a complete synthetic
+  While a turn evidenced by a real start event remains open, or while an
+  open tool call exists, agentgrid publishes a complete synthetic
   snapshot every 30 seconds, at most once per eligible session per interval.
   The event that first makes the session eligible publishes normally; the
   first synthetic update is due 30 seconds after that actual publication.

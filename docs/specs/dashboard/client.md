@@ -461,14 +461,19 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   when it actually started. If an exact SSE start is already known, that basis
   is preserved. Otherwise the first accepted open observation becomes the
   displayed activity-time basis and identical later polls do not restart it.
-  A current terminal observation closes the turn and drops every open tool by
-  construction (revised 2026-09-14 — a terminal observation and an open tool
-  can no longer coexist in a session's tracked state; a prior revision of
-  this rule preserved open tools across a terminal, which let an orphaned
-  tool badge survive a turn the harness had already ended). Valid removal
-  and REST-proven re-admission allocate a fresh session machine and source
-  watermark. A durable sequence reset while the native session is still
-  admitted is rejected rather than guessed to be a new epoch.
+  A current terminal observation closes the turn, records its terminal
+  attention verdict, and drops every open tool by construction (revised
+  2026-09-14 — a terminal observation and an open tool can no longer coexist
+  in a session's tracked state; a prior revision of this rule preserved open
+  tools across a terminal, which let an orphaned tool badge survive a turn
+  the harness had already ended). The terminal verdict is the attention kind
+  from the observation if present, or `None` for an ordinary close; this
+  verdict replaces any prior verdict entirely and is stored for display
+  only while the session remains idle — the next turn start drops it by
+  construction. Valid removal and REST-proven re-admission allocate a fresh
+  session machine and source watermark. A durable sequence reset while the
+  native session is still admitted is rejected rather than guessed to be a
+  new epoch.
 
   Scenario: Given the opencode adapter's SSE connection silently drops
   without either side detecting the break, when the next 60-second reconcile
