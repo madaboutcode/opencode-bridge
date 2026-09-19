@@ -1,0 +1,1 @@
+T01 · verdict: PASS · read: implementer's report + spot-checked machine.rs:997-1015 and the three cited test names directly · Invariant 3 fully subsumed by Invariant 1; Milestone 3 skipped · evidence/T01-invariant3-subsumption.md

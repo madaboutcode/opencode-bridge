@@ -1,0 +1,290 @@
+# Invariant rebuild completion — PLAN
+
+status: active
+touches: none
+operates in: source
+run branch: feat/invariant-rebuild-completion
+operating mode: source (single-developer local tool; no workspace isolation needed)
+delivery profile: `delivery-profile.md` v1 (draft — advisor-drafted 2026-09-19,
+awaiting Ajeesh's material approval)
+source design: `tmp/state-tracking-invariants-design.md` (four invariants: Containment,
+Monotonic Epoch, Authoritative Resync, Reactive Transport Liveness — zero sweeps,
+zero heartbeats), refined into `tasks/2026-09-14-invariant-rebuild/design.md`
+(read before any task touching session state or adapter liveness).
+
+## Boundaries (what this run is)
+
+- Invariant 2 (Monotonic Epoch): adapter-local epoch, incremented per turn
+  start, stamped onto ingested events before they reach shared core; stale
+  events discarded at ingress. One milestone, both harnesses together — not
+  split by harness (advisor ruling: splitting forces the shared core to
+  tolerate stamped and unstamped events concurrently, a worse seam than the
+  one being removed).
+- Invariant 3 (Authoritative Resync — REST terminal observation closes all
+  tool activity, not just the turn): status unknown until Reconciliation
+  milestone determines whether Invariant 1's landed `ClosedNow` tool-clearing
+  already subsumes it. Becomes its own milestone only if not subsumed.
+- Invariant 4a (OpenCode reactive liveness): `GET /api/session/active`
+  handshake on connect/reconnect, driven by SSE keepalive/disconnect
+  detection, replacing `RECONCILE_INTERVAL`'s unconditional 60s sweep.
+  Two-step deletion (advisor ruling, see Verification posture below) — the
+  sweep is demoted to a non-state-mutating checker before it is deleted, not
+  deleted directly.
+- Invariant 4b (Claude reactive liveness): `kill(pid, 0)` PID liveness
+  replacing the 45-minute lease / synthetic heartbeat, gated on the live
+  `$PPID` test in Reconciliation. Split from 4a — different mechanism,
+  different dependency health, no shared code or failure mode.
+- Sequencing: Invariant 2 lands before Invariant 4 (either half) — reordering
+  risk is highest exactly when Invariant 4 replaces steady SSE trickle with
+  reconnect-triggered bursts. The source design states no such ordering; this
+  run closes that gap as a decision, recorded in `decisions.md`, not by
+  re-authoring the design doc.
+- Invariant 1 spec sync (`client.md` R4/R1.7 remainder, `overview.md` R3.4,
+  `claude.md` R17) stays its own milestone item — not folded into
+  Reconciliation or ridden along with another task (advisor ruling: unsynced
+  spec for already-landed code is exactly the kind of small item that
+  vanishes if not named).
+- The folded-in `FirstObservedOpen` display fix (withhold duration, per the
+  advisor's 2026-09-19 ruling) gets its own acceptance criterion and a named
+  host task in whichever of Invariant 3/4a it lands in — not left as a
+  someday-during-that-task intention.
+- Falsification test per invariant, named in that invariant's contract before
+  its implementer starts — the release bar's correctness claims (reordering
+  safety, liveness) have no observable meaning without one. At Scoping
+  altitude this means one sentence per invariant naming the observable
+  phenomenon that would differ if the invariant were violated (not the test
+  itself — that's Decomposition's job):
+  - Invariant 1 — landed; spec sync only, no new claim to falsify.
+  - Invariant 2 — **exception, not deferrable to Decomposition** (advisor
+    ruling): reordering safety is invisible in the good case by
+    construction: falsifying it requires *injecting* an out-of-order event,
+    which requires a seam that lets a test do that. Milestone 0 must name
+    both the observable phenomenon and the injection seam (or establish that
+    none exists yet and design one) before Milestone 2 may enter
+    Decomposition.
+  - Invariant 3 — after a REST terminal observation, `open_tools` is empty.
+    Directly checkable.
+  - Invariant 4 (both halves) — the two-step-deletion divergence log
+    (Verification posture, below) is itself the falsification instrument.
+
+## Out of scope
+
+- T03 (`tasks/2026-09-10-liveness-lease/`) — superseded, not resumed, not
+  built on. Its `decisions.md`/`deferred.md` are read for failure modes only.
+- Re-litigating whether the currently-documented spec (periodic/unconditional
+  sweep) or Ajeesh's stated original intent (reconnect-triggered only) was
+  "right" beforehand — this run resolves the disagreement by implementing
+  Invariant 4 and syncing the spec to match, not by adjudicating which
+  document wins.
+- Multi-user, auth, privacy, or persistence reasoning — not this product's
+  shape.
+- Performance/scale beyond ~30 projects / ~120 sessions — bounded and
+  observable by the only user; not engineered for beyond that.
+- `make install` to pick up any rebuilt binary — operational step Ajeesh
+  performs himself, not code this run produces.
+
+## Why this run exists
+
+Invariant 1 (Containment) already landed on `main` directly, outside any conductor
+run: `76791fd` (Phase enum, open_tools only in `Running`), `45612b5` (verdict
+moved into `Phase::Idle`), `06d1c65` (spec sync for the containment rewrite —
+current HEAD). Invariants 2–4 were never implemented. The session working
+toward them was interrupted mid-investigation on 2026-09-14
+(`tasks/2026-09-14-invariant-rebuild.handoff.md`,
+`tasks/2026-09-14-liveness-lease-invariant-rebuild.handoff.md`) and left three
+unverified assumptions and no committed decision. Separately, T03
+("opencode-silence-resync", `tasks/2026-09-10-liveness-lease/`) was built,
+found inert in review, and never landed — it is superseded by this run, not a
+dependency of it. `tmp/conductor/2026-09-10-liveness-lease.run-state.md`
+still claims that run is active awaiting T03's v2 gate; it is stale and will
+need reconciling (not yet done — flagged here, not fixed by this file).
+
+## Already checked (2026-09-19, ad hoc, before this run existed)
+
+- `GET /api/session/active` — the endpoint Invariant 4 Part B depends on for
+  OpenCode's reconnect handshake — confirmed live against the real opencode2
+  server: `curl` returns `200 {"data":{}}` when idle, matching the design's
+  claimed shape exactly. This was the one previously-unverified assumption
+  (`tasks/2026-09-14-liveness-lease-invariant-rebuild.handoff.md`'s
+  "Invariant 4" item) that blocked proceeding; it is now resolved.
+- Still unverified (source handoff's other two items, carried forward):
+  epoch feasibility on Claude's side (no wire epoch/sequence field in R14's
+  hook field table — an adapter-local epoch, not a wire-read one, is the
+  likely answer, but not yet confirmed against the design's exact epoch
+  rule), and Claude hook `$PPID` reliability (needs a live test: does it
+  identify the Claude process itself, or a shell/tmux intermediary).
+
+## Folded-in scope (advisor-reviewed, decided before Scoping)
+
+`FirstObservedOpen`/`ObservedTurn::OpenNow` display fix: a REST-discovered
+running session's displayed age currently uses REST-observation time as its
+basis with no distinction from a real `EventStarted` basis — `docs/specs/
+dashboard/client.md` R4's last scenario already requires the basis "not be
+described as the actual turn start," but no spec file that owns rendered
+content (`visuals.md`/`layout.md`) implements that constraint, and the code
+doesn't either. Advisor's sharpened recommendation (2026-09-19, this run's
+predecessor investigation): withhold the displayed duration entirely for a
+`FirstObservedOpen` session rather than rendering a qualified `≥Nm` — a
+qualified number still leaves same-connect-burst sessions showing identical
+numbers, which is the actual reported harm (looks like a correlated freeze),
+not just an honesty gap. Explicitly folded into this run's scope by user
+decision (2026-09-19) rather than fixed standalone, since Invariant 4
+changes how/when `FirstObservedOpen` sessions arise at all (handshake-only,
+not every-60s-sweep) — decide its final shape as part of Invariant 3/4 work,
+not before. Do not ship the qualified-`≥Nm` variant without checking back —
+the advisor's read is that it doesn't remove the harm, only the letter-of-spec
+violation.
+
+Also folded in, not yet resolved, needs a `decisions.md` entry once Scoping
+opens: `Message.time.created` (`crates/opencode-client/src/opencode.rs:129-131`)
+is a real per-message harness timestamp that could produce a materially more
+accurate `FirstObservedOpen` basis than either the current REST-observation-time
+value or a withheld-duration display — R4 deliberately doesn't use it. Record
+this as a promotion trigger (a future case where withholding/qualifying the
+duration is judged insufficient and real precision is worth the extra REST
+call), not as unstarted work.
+
+## Ground truth
+
+- Repo root `CLAUDE.md` — build/test/lint commands, spec R-number convention,
+  `CONTRACT` block convention, domain language.
+- `docs/specs/dashboard/` — `client.md` (R4, R1.7), `overview.md` (R3.4),
+  `claude.md` (R17) — all four are named in the source design as needing
+  amendment; `06d1c65` already partially updated `client.md` R4 and
+  `visuals.md` R6.9 for Invariant 1 only.
+- `crates/dashboard/src/session_state/machine.rs` — Phase enum (Invariant 1,
+  landed); primary target for Invariant 2 (epoch).
+- `crates/dashboard/src/opencode/mod.rs` — `run_reconcile_sweep`
+  (`RECONCILE_INTERVAL = 60s`, unconditional, still present), `run_heartbeat_loop`
+  — primary target for Invariant 4 Part B (OpenCode reconnect handshake
+  replacing the periodic sweep).
+- `crates/dashboard/src/claude/` — primary target for Invariant 3
+  (PID-based liveness) and Invariant 4 Part A/4 (deleting Claude's synthetic
+  heartbeat).
+- `tasks/2026-09-10-liveness-lease/decisions.md`/`deferred.md` — what the
+  discarded T03 approach found and why; skim for failure modes, do not build
+  on them (per the Sept 14 handoff's own instruction, still valid).
+
+## Milestones
+
+0. **Reconciliation** (bare + investigation, no building). Determine
+   Invariant 3's actual status against landed Invariant 1 code; confirm the
+   epoch rule against Claude's R14 field table; run the live `$PPID` test
+   (does it identify Claude itself, or a shell/tmux intermediary?); **name
+   Invariant 2's observable phenomenon and its injection seam** (a test must
+   be able to inject an out-of-order event — if no such seam exists in
+   either adapter today, design one here; Milestone 2 may not enter
+   Decomposition without this, advisor's blocking condition); reconcile
+   the stale `tmp/conductor/2026-09-10-liveness-lease.run-state.md` and
+   archive (never delete — untracked, contains unmined spike/contracts/gate
+   evidence) the superseded `tasks/2026-09-10-liveness-lease/` tree, only
+   with Ajeesh's explicit go-ahead. Owner: `clerk` for the archival, `coder`
+   for the three fact-checks.
+1. **Invariant 1 spec sync.** `client.md` R4/R1.7 remainder, `overview.md`
+   R3.4, `claude.md` R17 — sync spec to landed containment behavior.
+2. **Invariant 2 (Monotonic Epoch).** Both harnesses, one milestone.
+   Falsification test named in the contract before implementation starts.
+3. **Invariant 3 (Authoritative Resync)** — **skipped, 2026-09-19**: T01
+   (`evidence/T01-invariant3-subsumption.md`) confirms it is already
+   subsumed by Invariant 1's landed `Phase::Idle` transition on
+   `SessionObserved(ClosedNow)`, unconditionally, on both REST paths
+   (detail-refresh and sweep). See `decisions.md`.
+4. **Invariant 4a (OpenCode reactive liveness).** Two-step deletion: sweep
+   demoted to non-mutating checker (logs stderr divergence, doesn't write
+   state) → Ajeesh runs it on his real setup for a window he chooses → zero
+   under-reporting divergence → sweep deleted in a second, trivial commit.
+   Not eligible for review-skipping under any triage (advisor's hard
+   constraint — safety-net removal always gets a reviewer).
+
+   **`FirstObservedOpen` display fix — pulled out, shipped standalone ahead
+   of this run (Ajeesh's decision, 2026-09-19, reversing the earlier fold-in
+   after the advisor found the fold-in argument didn't hold: the fix is
+   correct under both the current periodic-sweep regime and Invariant 4's
+   reconnect-handshake regime — no actual dependency, only adjacency).** Not
+   a Milestone 4a task. Acceptance criterion (advisor-specified, binding,
+   unchanged by the pull-out): a `FirstObservedOpen`-basis session withholds
+   its displayed duration entirely (renders as "running", no elapsed number)
+   rather than showing a value derived from REST-observation/connect time.
+   No qualified `≥Nm` variant without checking back with the advisor first.
+   Covers the TUI render path and the `--json` DTO; `visuals.md`/`layout.md`
+   amended in the same change. **Retest obligation, added to Milestone 6
+   (final spec sync):** once Invariant 4 lands, re-verify this fix still
+   holds under the reconnect-handshake regime — the basis-kind distinction
+   this fix introduces must survive Invariant 4's rewrite of how/when
+   `FirstObservedOpen` sessions arise.
+5. **Invariant 4b (Claude reactive liveness).** `kill(pid, 0)` liveness,
+   gated on Reconciliation's `$PPID` finding. Same two-step-deletion
+   discipline and no-review-skip constraint as 4a.
+
+   **Contingency (advisor, scoping sign-off, 2026-09-19):** if Milestone 0's
+   `$PPID` test comes back negative (resolves to a shell/tmux intermediary
+   that outlives Claude, not Claude itself), this milestone is a fork point,
+   not a soft spot to patch around — redesign around a different liveness
+   signal, or descope Invariant 4b, decided explicitly with a `decisions.md`
+   entry before this milestone may enter Decomposition.
+6. **Final spec sync.** Remaining `client.md`/`overview.md`/`claude.md`
+   amendments for Invariants 2-4b; retest of the standalone `FirstObservedOpen`
+   display fix under the landed Invariant 4 regime (see above); milestone
+   review of the whole run.
+
+## Roles (this run's config)
+
+- **advisor** — the persistent `advisor` agent already running this
+  session (Opus), reused rather than respawned (same session).
+- **implementer** — `coder`, one spawned per reviewed task; reads
+  `refine-loop` itself and spawns its own reviewer.
+- **reviewer** — spawned by each implementer per `refine-loop`'s own rules.
+- **bookkeeper** — `clerk`, persistent for the run, not yet spawned; seeded
+  from `references/bookkeeper.md` + this run's dir + state file path.
+
+## Git policy
+
+`operates in: source`. Run branch `feat/invariant-rebuild-completion`,
+created on entering Decomposition — never `main` (Invariant 1's landed
+commits predate this run and its policy; not retroactive). Default commit
+policy: implementer commits at loop-pass (contract's owns list + gate
+report); bare tasks and milestone artifacts committed by the bookkeeper from
+explicit paths, verified by the conductor at the bookkeeping step.
+
+## Verification posture (advisor ruling, 2026-09-19)
+
+The only real test environment is Ajeesh's live setup; he has restricted
+running processes against it for the remainder of this investigation.
+Invariant 4 (both halves) uses two-step deletion rather than direct removal
+specifically because of this asymmetry — see Milestones 4/5. Rollback
+triggers, recorded here per the advisor's ruling (not a proposal — binding
+for this run):
+
+1. **During the observation window** (checker running alongside live sweep):
+   any divergence in the *under-reporting* direction (reactive path says
+   Idle/absent, sweep finds Running) blocks deletion outright and reopens
+   the milestone. Over-reporting divergence is a finding to investigate, not
+   a blocker.
+2. **After deletion**: any single instance of a session showing Idle or
+   vanishing while genuinely running reverts the deletion commit. One
+   instance, not a pattern — the bar is a lost attention signal, and
+   frequency never decides disposition in this run.
+3. **Invariant 4b specifically**: `kill(pid, 0)` returning success for a
+   recycled PID (dead Claude process, PID reused) is a named falsification
+   case for its fixture tests, directly fed by Reconciliation's `$PPID`
+   finding — if `$PPID` resolves to a shell/tmux intermediary that outlives
+   Claude, this isn't an edge case, it's the normal path.
+
+## Next action
+
+Scoping in progress. `delivery-profile.md` v1 drafted by advisor; awaiting
+Ajeesh's material approval (supported workflows, release bar, deferral
+posture). Milestones/roles/git-policy above drafted per advisor's ruling and
+sent back to advisor for the Scoping gate. Once Ajeesh approves the profile
+and advisor grants scoping sign-off: bookkeeper spawns, `APPROVAL:` entry
+goes to `decisions.md`, run branch is created, and we enter Decomposition.
+
+## Run log
+
+| date | event | stage | milestone | session |
+|------|-------|-------|-----------|---------|
+| 2026-09-19 | run created (container only, per user instruction to wait) | scoping | — | this session |
+| 2026-09-19 | scoping loop with advisor: milestones, roles, git policy, verification posture and rollback triggers settled | scoping | — | this session |
+| 2026-09-19 | advisor scoping gate: approved-to-begin with 2 fixes required (Epoch falsification seam named in Milestone 0; `FirstObservedOpen` display fix restored as named host task with binding acceptance criterion) — both applied | scoping | — | this session |
+| 2026-09-19 | Ajeesh: pull `FirstObservedOpen` display fix out of this run, ship standalone first, redesign + retest after (advisor reversed its fold-in recommendation first) | scoping | — | this session |
+| 2026-09-19 | Standalone display fix implemented and verified: `AttentionState::Running`/`Stale` carry `turn_start_is_exact`; `mosaic::view`/`block.rs` withhold the age string when false; `visuals.md` R6.7/R6.9 and `layout.md` amended; 4 new tests (766 total, all passing); build/clippy/fmt clean workspace-wide. Not yet committed — awaiting Ajeesh. Milestone 6's retest obligation stands unchanged. | scoping | — | this session |
