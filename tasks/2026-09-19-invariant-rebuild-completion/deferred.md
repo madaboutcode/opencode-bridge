@@ -38,3 +38,9 @@
   glyph, or unavailable detail line for the supported terminal sizes.
   **Promotion trigger:** a visual review shows the bold treatment makes
   `unknown` resemble a confirmed active state. **Source task:** T13c.
+
+## T13 divergence checker — logging binding not fd-captured
+
+**Deferred (from gates/T13-report.md, 2026-09-19):** The single production `eprint!("{}", …)` binding is inspection-only, not fd-captured, so an extra `println!` added alongside the sink write would not be caught — the emitters themselves are enforced. This is below the line; no further review round is opened.
+
+**Source task:** T13.
