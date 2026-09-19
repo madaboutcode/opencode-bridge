@@ -1,9 +1,17 @@
 # T13b — Selective reconnect-resync failure isolation
 
-**Contract version** — 1 (draft pending the advisor's Review Frame and scope
-ruling on the failed-fetch false-Running finding; not dispatchable until sealed)
+**Contract version** — 1 (sealed)
 
-**Review Frame** — _(advisor's, pending)_
+**Review Frame (advisor, v1)** — Context: T13b isolates selective message-fetch
+failure so one bad session cannot suppress the global SSE stream, without
+converting partial knowledge into fabricated state. Expectations: distinguish
+global enumeration failure from per-session failure; commit healthy results,
+preserve tracked failures, reject unobservable admissions, reopen SSE; retry
+failed sessions independently with bounded backoff and order retry responses
+against newer SSE/resync writes; sync R4/docs; prove persistent failure,
+recovery, and stale-response races. Depth: full — failure classification,
+partial commit, retry lifecycle, and writer ordering are correctness-critical;
+inspect real-loop tests, not happy-path helpers.
 
 **Why this task exists** — T13a (`evidence/T13a-reconnect-failure-adjudication.md`)
 found that a persistent per-session message-history failure is **undetermined by
@@ -21,15 +29,20 @@ until this lands.
 any other session's live attention signals, without weakening the resync's
 authoritative-replacement guarantee for the sessions it *can* establish · who
 uses it: the reconnect path (T11's mechanism), used by every tracked session ·
-scale: reconnect-time only, per listed session · criticality: the release bar's
-"No lost attention signal" — this is the difference between one degraded session
-and every session going dark after the sweep is demoted.
+scale: reconnect-time plus an isolated per-session retry lane · criticality: the
+release bar's "No lost attention signal" — this is the difference between one
+degraded session and every session going dark after the sweep is demoted.
 
 **Boundaries** — owns:
 
 - `crates/dashboard/src/opencode/mod.rs`: `run_reconnect_resync`,
   `resync_message_fetch`, the map/commit path and runtime lock ordering
-  (`443-469`, `527-605`), and the reconnect loop's retry classification.
+  (`443-469`, `527-605`), the reconnect loop's retry classification, and the
+  **isolated failed-session retry lifecycle** required by behavior 4 below.
+- `crates/dashboard/src/opencode/mapper.rs`: the existing REST/SSE ordering
+  seam, **solely as needed** to prevent a late retry response from overwriting
+  newer SSE/resync truth — plus mapper tests if that seam changes. Do not create
+  a competing ordering mechanism and do not redesign T11's resync generation.
 - `crates/dashboard/src/opencode/mod_tests.rs`: the reconnect control-flow tests,
   including the existing test at `854-890` which asserts whole-resync retry for
   an undifferentiated REST failure — that test encodes the policy this task
@@ -50,9 +63,13 @@ Required behavior:
    fetch failed).
 3. A **global** `list_sessions()` failure keeps today's behavior: whole-resync
    retry with backoff, `Retry`, no subscription.
-4. No per-session retry storm: state how a persistently failing session is
-   retried (it is re-attempted on the next reconnect attempt / whatever policy
-   you choose) and justify the choice in the gate report.
+4. A failed **tracked** session remains eligible for isolated re-observation
+   after the global SSE subscription reopens. Retry with capped backoff, without
+   delaying or recycling that subscription, and guarantee another observation
+   attempt after endpoint recovery even if no further disconnect occurs. A retry
+   response must be ordered against newer SSE/resync writes through an existing
+   fence/generation; do not create a competing ordering mechanism. State and
+   justify retry lifecycle, cancellation, and cadence in the gate report.
 5. The `run_reconnect_resync` doc comment and `client.md` R4 must describe the
    partial, conservative failure behavior, replacing the current "one full
    resync … and only then re-subscribes to SSE" and "A failed list or message
@@ -61,8 +78,11 @@ Required behavior:
    subscription" text.
 
 **must not touch** — permission-lane reconciliation and the permission
-reconcile seam (T12's); `run_reconcile_sweep` and its deletion (T13/T14's);
-`is_running`/finished-check logic (T10's); the epoch handling T11 landed.
+reconcile seam (T12's); `run_reconcile_sweep` itself, including the
+failed-observation truthfulness behavior inside its mapper path (T13c's, per the
+advisor's separate-task ruling — do not let this boundary absorb it); the
+deletion of the sweep (T13/T14's); `is_running`/finished-check logic (T10's);
+the epoch handling T11 landed.
 
 **Conventions** — repo `CLAUDE.md`: adapter-local reasoning stays adapter-local;
 `CONTRACT` blocks stay in sync with the behavior they describe; cite spec
@@ -85,10 +105,17 @@ clean.
    updated to that distinction rather than deleted.
 3. A session whose fetch fails is not admitted as newly tracked during that
    attempt.
-4. `client.md` R4 and the function doc comment describe the partial behavior
+4. With SSE healthy after reconnect, a selectively failing endpoint is retried
+   independently; persistent failure neither suppresses SSE nor creates
+   unbounded concurrent work or request rate, and later recovery converges that
+   session.
+5. A delayed retry response cannot overwrite newer state established by live SSE
+   or a later resync; a race test proves the ordering.
+6. `client.md` R4 and the function doc comment describe the partial behavior
    truthfully.
-5. No change to permission-lane code, the sweep, or `is_running`.
-6. `make build && make test && make clippy && make fmt` all clean.
+7. No change to permission-lane code, `run_reconcile_sweep`'s own logic or
+   deletion, or `is_running`.
+8. `make build && make test && make clippy && make fmt` all clean.
 
 **Gate** — report-only (refine-loop) — this is a correctness fix on the
 reconnect path with a live blast radius; not eligible for review-skipping.

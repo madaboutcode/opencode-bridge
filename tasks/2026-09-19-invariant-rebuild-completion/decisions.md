@@ -97,3 +97,15 @@ Why: the sweep is the last mutating REST writer other than the resync until T14,
 Limitations: the fix protects ordering between resync and sweep only; it does not make the sweep non-mutating (T13/T14's job) and does not address the deferred single-session fetch-failure scenario. The frame amendment is prospective for T12-T14; T11's own contract stays v3 with this entry as its disposition record.
 
 Reversal: reopens if T13's demotion work shows a second retained writer with the same baseline-validation shape, or if the generation mechanism turns out to be consumed by more than the resync/sweep pair.
+
+## 2026-09-19 — T11 gate report corrected: the sweep is not truth-preserving for a selectively failing session
+
+Considered: whether T11's committed gate report may stand with the claim "the still-active periodic sweep preserves state truth at T11" after T13a's evidence.
+
+Chosen: append a correction note to gates/T11-report.md (advisor-directed) and record this entry. Corrected statement: the sweep preserves last committed state during failed reconnect attempts and periodically corrects healthy sessions, but a session whose message fetch fails or is omitted is treated as running (Failed/NotRequested → ObservedTurn::OpenNow), so a finished session can render as Running while its endpoint fails.
+
+Why: durable evidence must not retain a known false premise for later tasks — T13's checker design and the meaning of the observation window both depend on it. The correction is to the claim only; T11's code, acceptance and commit stand.
+
+Limitations: the false-Running behavior is pre-existing sweep/mapper behavior, not introduced by T11; it is owned by a separate pre-T13 task, T13c, not by T11's remediation.
+
+Reversal: none — this restates evidence, not a provisional choice.
