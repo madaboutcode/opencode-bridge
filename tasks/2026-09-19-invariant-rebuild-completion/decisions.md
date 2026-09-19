@@ -47,3 +47,15 @@ Chosen: merge now, per Ajeesh's explicit direction ("leave that liveness lease -
 Why: the standalone `FirstObservedOpen` fix was already implemented and verified in an earlier session and had been sitting uncommitted; Milestone 0's investigation-only record (evidence/decisions/gates/contracts, all markdown) carries no build risk. Verified `make build/test/clippy/fmt` before merging — clean except two pre-existing, unrelated `json_stream_state_change.rs` test failures confirmed present with or without this session's changes (isolated via `git stash`).
 Limitations: `tasks/2026-09-10-liveness-lease/` was explicitly left in place, not archived, per Ajeesh's direction — the plan's Deferral posture item about it needing "a named owner or it stays stale indefinitely" remains open. Unrelated in-progress work (e2e-certification's `Makefile` target, `dev/`, `raw_event_tap.rs`, two unrelated task dirs) was deliberately excluded from this merge — still sitting uncommitted in the working tree, untouched.
 Reversal: none needed unless the two pre-existing test failures turn out to matter for this run's own release bar — worth a look before this run's own Milestone 6 final sign-off, not before.
+
+## 2026-09-19 — Milestone 2 contract-calibration: field addition to shared struct
+
+Considered: Whether T05's contract-scoping gap — the owns list didn't name `session_state/events.rs`, where `CanonicalEvent` is defined, even though the task's acceptance criteria required adding a field to it — should be treated as a defect requiring rework, or a contract-calibration lesson.
+
+Chosen: Treat as a calibration lesson. Accept the implementer's committed fixup (the `events.rs` field addition plus 4 mechanical test-file updates) as necessary, in-scope work, not a contract violation.
+
+Why: Adding a field to a struct used across shared core is a compilation-breaking change to every consumer; the mechanical fixups were not optional — leaving them uncommitted would have shipped a non-compiling commit, itself a failure of the contract's own acceptance criterion 6 (clean build/test/clippy/fmt). The implementer's judgment call to commit them alongside the named owns-list files was correct.
+
+Limitations: Unlikely to recur for Milestones 4a/4b, which are deletions, not struct additions. General rule for any future contract in this run: when a task's acceptance criteria require a new field on a shared struct, name that struct's defining file in "owns" even when no acceptance criterion names it directly.
+
+Reversal: None — forward-looking calibration for future contract drafting, not a decision with a trigger to undo.
