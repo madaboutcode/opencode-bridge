@@ -2098,7 +2098,7 @@ fn observation_kind(
         }
         MessageFetch::NotRequested | MessageFetch::Failed(_) => Some(NeedsKind::Nudge),
     };
-    let turn = if is_running(info) {
+    let turn = if is_running(messages) {
         ObservedTurn::OpenNow {
             observed_open_at: observed_at,
         }
@@ -2159,17 +2159,14 @@ fn metadata_kind(info: &SessionInfo) -> CanonicalEventKind {
     }
 }
 
-fn is_running(info: &SessionInfo) -> bool {
-    info.outcome.is_none()
-        || info
-            .time
-            .idle
-            .map(|idle| idle < info.time.updated)
-            .unwrap_or_else(|| {
-                // FALLBACK-OK: the established OpenCode running rule treats
-                // absent idle time as still running (reconcile.rs::is_running).
-                true
-            })
+/// T10: identical to `opencode::is_running` — see its doc comment. Both
+/// copies must read the same signal the same way, so `mod.rs` is the source
+/// of truth for the rationale; keep in sync.
+fn is_running(messages: &MessageFetch) -> bool {
+    match messages {
+        MessageFetch::Succeeded(msgs) => !opencode_client::latest_message_finished(msgs),
+        MessageFetch::NotRequested | MessageFetch::Failed(_) => true,
+    }
 }
 
 fn observed_text(value: Option<String>) -> ObservedField<String> {

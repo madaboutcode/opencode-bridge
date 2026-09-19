@@ -90,6 +90,11 @@ fn info(id: &str, outcome: Option<&str>, idle: Option<i64>, updated: i64) -> Ses
     }
 }
 
+/// A finished turn's message pair — every existing caller pairs this with a
+/// nominally-"success" `info(...)`, so the assistant message carries a
+/// terminal `finish` (T10: this is the field `is_running` now reads; without
+/// it, this fixture would read back as still running regardless of what
+/// `info` says).
 fn messages(text: &str) -> Vec<Message> {
     vec![
         Message {
@@ -100,6 +105,7 @@ fn messages(text: &str) -> Vec<Message> {
                 text: Some("choose".to_string()),
             }],
             error: None,
+            finish: None,
         },
         Message {
             kind: "assistant".to_string(),
@@ -109,8 +115,63 @@ fn messages(text: &str) -> Vec<Message> {
                 text: Some(text.to_string()),
             }],
             error: None,
+            finish: Some("stop".to_string()),
         },
     ]
+}
+
+/// T10 regression: on the real server, `outcome` and `time.idle` never
+/// populate at all (`evidence/T08-list-sessions-completed-shape.md`) — the
+/// exact `info(..., None, None, ...)` shape below. The old `is_running`
+/// read those fields directly and always concluded "running" here,
+/// regardless of the session's actual state. `is_running` must now read the
+/// message data instead, so a finished turn is reported `ClosedNow` even
+/// though `outcome`/`idle` are absent.
+#[test]
+fn detail_reports_closed_when_outcome_and_idle_are_absent_but_the_latest_message_is_terminal() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let detail = mapper.begin_detail_refresh("ses_a").expect("detail");
+    let output = mapper.map_rest_observation(RestObservation::Detail {
+        native_id: "ses_a".to_string(),
+        token: detail.token,
+        info: Ok(info("ses_a", None, None, 10)),
+        messages: MessageFetch::Succeeded(messages("done")),
+        observed_at: time(1),
+    });
+    assert!(matches!(
+        output.events[0].kind,
+        CanonicalEventKind::SessionObserved {
+            turn: ObservedTurn::ClosedNow { .. },
+            ..
+        }
+    ));
+}
+
+/// Mirror of the above in the other direction (T10 acceptance #2, no false
+/// negatives): the same `outcome`/`idle`-absent `info`, but no message data
+/// proves the turn finished (`NotRequested` — mirrors the adapter's own
+/// decision not to fetch messages for a session its cheap probe found still
+/// running). Must stay `OpenNow`.
+#[test]
+fn detail_reports_open_when_outcome_and_idle_are_absent_and_no_message_proves_it_finished() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let detail = mapper.begin_detail_refresh("ses_a").expect("detail");
+    let output = mapper.map_rest_observation(RestObservation::Detail {
+        native_id: "ses_a".to_string(),
+        token: detail.token,
+        info: Ok(info("ses_a", None, None, 10)),
+        messages: MessageFetch::NotRequested,
+        observed_at: time(1),
+    });
+    assert!(matches!(
+        output.events[0].kind,
+        CanonicalEventKind::SessionObserved {
+            turn: ObservedTurn::OpenNow { .. },
+            ..
+        }
+    ));
 }
 
 fn bind(mapper: &mut OpenCodeIngressMapper, native_id: &str, id: u64) {

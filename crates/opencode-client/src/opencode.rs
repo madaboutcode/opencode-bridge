@@ -174,6 +174,14 @@ pub struct Message {
     pub content: Vec<MessagePart>, // present on assistant messages only
     #[serde(default)]
     pub error: Option<MessageError>, // set when this turn failed (assistant only)
+    /// Set on an assistant message once its turn has gone terminal (e.g.
+    /// `"stop"`) — absent while the turn is still streaming, and always
+    /// absent on a user message. T10 evidence (`GET /session/{id}/message`,
+    /// live against opencode2 `beta-17823`): this is the one field that
+    /// reliably distinguishes "finished" from "still running" on a server
+    /// where `SessionInfo::outcome`/`time.idle` never populate at all.
+    #[serde(default)]
+    pub finish: Option<String>,
 }
 
 /// Both halves of a finished turn: the assistant's output `text` (None if
@@ -296,6 +304,24 @@ pub fn latest_assistant_error(messages: &[Message]) -> Option<String> {
         .max_by_key(|m| m.time.created)
         .and_then(|m| m.error.as_ref())
         .map(MessageError::display)
+}
+
+/// Whether the session's most recent message (by `time.created`, not list
+/// position — same defensive stance as `latest_assistant_text`) represents a
+/// turn that has gone terminal: a "user" message (no reply yet) or a still-
+/// streaming "assistant" message (`finish`/`error` both absent) are not
+/// terminal; an "assistant" message carrying `finish` or `error` is. `false`
+/// on an empty list — no message yet observed is not evidence of completion
+/// (T10: callers treat "not proven terminal" as still running, never the
+/// reverse, so an inconclusive read never produces a false "finished").
+/// `messages` may be the full history or just the newest entry
+/// (`Client::list_latest_message`'s cheap `limit=1` fetch) — both answer
+/// identically since only the max-`time.created` entry is read.
+pub fn latest_message_finished(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .max_by_key(|m| m.time.created)
+        .is_some_and(|m| m.kind == "assistant" && (m.finish.is_some() || m.error.is_some()))
 }
 
 /// Connection info for the paired opencode2 server. Swappable at runtime
@@ -728,7 +754,30 @@ impl Client {
     }
 
     pub async fn list_messages(&self, session_id: &str) -> Result<Vec<Message>> {
-        let path = format!("/session/{session_id}/message");
+        self.list_messages_query(session_id, None).await
+    }
+
+    /// `GET /session/{id}/message?limit=1` — the session's single newest
+    /// message, cheaply. The message list is newest-first by `time.created`
+    /// (SPEC.md §1), so this is the same "latest message" `list_messages`
+    /// would otherwise require a full-history fetch to find; verified live
+    /// (T10) against opencode2 `beta-17823` to return exactly one message
+    /// and to honor the same ordering. Used to decide whether a turn has
+    /// gone terminal without paying for the full message history on every
+    /// observation of every session (`is_running`, `dashboard::opencode`).
+    pub async fn list_latest_message(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.list_messages_query(session_id, Some(1)).await
+    }
+
+    async fn list_messages_query(
+        &self,
+        session_id: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>> {
+        let path = match limit {
+            Some(limit) => format!("/session/{session_id}/message?limit={limit}"),
+            None => format!("/session/{session_id}/message"),
+        };
         let resp = self.request(reqwest::Method::GET, &path, None).await?;
         let data = Self::data_field(&path, resp)?;
         Ok(serde_json::from_value(data)?)
@@ -881,5 +930,108 @@ mod tests {
         assert_eq!(info.tokens.reasoning, 0);
         assert_eq!(info.tokens.cache.read, 0);
         assert_eq!(info.tokens.cache.write, 0);
+    }
+
+    /// Live-captured shape (T10, opencode2 `beta-17823`): an assistant
+    /// message that completed normally carries `"finish": "stop"` alongside
+    /// its `content`; a user message never carries `finish` at all.
+    #[test]
+    fn message_types_finish_from_a_live_capture() {
+        let json = r#"{
+            "type": "assistant",
+            "time": {"created": 1789830296710},
+            "content": [{"type": "text", "text": "pong"}],
+            "finish": "stop",
+            "rawFinish": "stop"
+        }"#;
+        let message: Message = serde_json::from_str(json).expect("real captured shape must parse");
+        assert_eq!(message.finish.as_deref(), Some("stop"));
+    }
+
+    /// A user message, or an assistant message from a server that predates
+    /// this field, must still deserialize — `finish` degrades to `None`
+    /// rather than failing the whole message.
+    #[test]
+    fn message_defaults_finish_when_absent() {
+        let json = r#"{"type": "user", "time": {"created": 0}}"#;
+        let message: Message = serde_json::from_str(json).expect("minimal shape must parse");
+        assert!(message.finish.is_none());
+    }
+
+    fn message(kind: &str, created: i64, finish: Option<&str>, error: bool) -> Message {
+        Message {
+            kind: kind.to_string(),
+            time: MessageTime { created },
+            content: vec![],
+            error: error.then(|| MessageError {
+                kind: "provider.unknown".to_string(),
+                message: "boom".to_string(),
+                status: None,
+            }),
+            finish: finish.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn latest_message_finished_is_false_with_no_messages() {
+        // T10: a session with no message data yet (never prompted, or the
+        // probe fetch failed) must never read as finished — "unknown"
+        // defaults to "still running", never the reverse.
+        assert!(!latest_message_finished(&[]));
+    }
+
+    #[test]
+    fn latest_message_finished_is_false_when_latest_is_a_user_message() {
+        // No assistant reply yet -- the turn is open regardless of any
+        // earlier assistant message's own finish state.
+        let messages = vec![
+            message("assistant", 1, Some("stop"), false),
+            message("user", 2, None, false),
+        ];
+        assert!(!latest_message_finished(&messages));
+    }
+
+    #[test]
+    fn latest_message_finished_is_false_while_the_assistant_message_is_still_streaming() {
+        // T10 acceptance #2 (no false negatives): an assistant message with
+        // neither `finish` nor `error` set is a turn still in progress.
+        let messages = vec![
+            message("user", 1, None, false),
+            message("assistant", 2, None, false),
+        ];
+        assert!(!latest_message_finished(&messages));
+    }
+
+    #[test]
+    fn latest_message_finished_is_true_once_the_assistant_message_carries_finish() {
+        let messages = vec![
+            message("user", 1, None, false),
+            message("assistant", 2, Some("stop"), false),
+        ];
+        assert!(latest_message_finished(&messages));
+    }
+
+    #[test]
+    fn latest_message_finished_is_true_for_a_failed_turn_even_without_finish() {
+        // A turn that failed before producing output may carry only `error`,
+        // no `finish` (see `MessageError`'s doc comment) -- still terminal.
+        let messages = vec![
+            message("user", 1, None, false),
+            message("assistant", 2, None, true),
+        ];
+        assert!(latest_message_finished(&messages));
+    }
+
+    #[test]
+    fn latest_message_finished_reads_by_max_created_not_list_position() {
+        // Mirrors `latest_assistant_text`'s own defensive stance: don't trust
+        // list order, find the newest by `time.created`. An older, finished
+        // assistant message listed first must not shadow a newer, still-
+        // streaming one.
+        let messages = vec![
+            message("assistant", 5, Some("stop"), false),
+            message("assistant", 10, None, false),
+        ];
+        assert!(!latest_message_finished(&messages));
     }
 }

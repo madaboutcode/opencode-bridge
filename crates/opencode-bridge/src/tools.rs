@@ -1056,6 +1056,7 @@ mod tests {
                 time: MessageTime { created: 1 },
                 content: vec![],
                 error: None,
+                finish: None,
             },
             Message {
                 kind: "assistant".into(),
@@ -1071,6 +1072,7 @@ mod tests {
                     },
                 ],
                 error: None,
+                finish: None,
             },
             Message {
                 kind: "assistant".into(),
@@ -1080,6 +1082,7 @@ mod tests {
                     text: Some("world".into()),
                 }],
                 error: None,
+                finish: Some("stop".into()),
             },
         ];
         assert_eq!(latest_assistant_text(&messages).as_deref(), Some("world"));
@@ -1092,6 +1095,7 @@ mod tests {
             time: MessageTime { created: 1 },
             content: vec![],
             error: None,
+            finish: None,
         }];
         assert_eq!(latest_assistant_text(&messages), None);
     }
@@ -1108,6 +1112,7 @@ mod tests {
                 time: MessageTime { created: 1 },
                 content: vec![],
                 error: None,
+                finish: None,
             },
             Message {
                 kind: "assistant".into(),
@@ -1118,6 +1123,7 @@ mod tests {
                     message: "This request requires more credits".into(),
                     status: Some(402),
                 }),
+                finish: None,
             },
         ];
         assert_eq!(
@@ -1136,6 +1142,7 @@ mod tests {
                 text: Some("all good".into()),
             }],
             error: None,
+            finish: Some("stop".into()),
         }];
         assert_eq!(latest_assistant_error(&messages), None);
     }

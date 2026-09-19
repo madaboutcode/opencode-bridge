@@ -228,12 +228,17 @@ async fn run_reconcile_sweep(
         match client.list_sessions().await {
             Ok(sessions) => {
                 health.note_sweep_ok(Instant::now());
-                // Only fetch message history for sessions whose turn has
-                // ended — a running session's card never shows final
-                // assistant text or the last user prompt (`layout.md`
-                // R5.3's running block), so there's no reason to pay for
-                // the extra `GET /message` call on every sweep of every
-                // running session.
+                // T10: `outcome`/`time.idle` never populate on the live
+                // server (evidence/T08-list-sessions-completed-shape.md), so
+                // "is this session still running" can only be answered from
+                // its newest message's `finish`/`error` field — a cheap
+                // `?limit=1` probe (`list_latest_message`), never the full
+                // history. Only once that probe says the turn is done do we
+                // pay for the full `GET /message` this session's card needs
+                // for its final assistant text / last user prompt
+                // (`layout.md` R5.3's running block never shows either) —
+                // preserving the original cost intent this loop was written
+                // for, now gated on a signal that actually reflects reality.
                 let mut messages = HashMap::new();
                 // Permission-list reconciliation (design §7): unconditional,
                 // unlike `list_messages` above — a gated session's own
@@ -243,7 +248,11 @@ async fn run_reconcile_sweep(
                 // one population this feature exists for.
                 let mut permissions = HashMap::new();
                 for info in &sessions {
-                    if !is_running(info) {
+                    let probe = match client.list_latest_message(&info.id).await {
+                        Ok(msgs) => MessageFetch::Succeeded(msgs),
+                        Err(_) => MessageFetch::Failed(RestFailure::Transport),
+                    };
+                    if !is_running(&probe) {
                         let fetch = match client.list_messages(&info.id).await {
                             Ok(msgs) => MessageFetch::Succeeded(msgs),
                             Err(_) => MessageFetch::Failed(RestFailure::Transport),
@@ -532,11 +541,24 @@ async fn fetch_and_commit_detail(
         .await
         .map_err(|_| RestFailure::Transport);
     let messages = match &info {
-        Ok(info) if !is_running(info) => match client.list_messages(native_id).await {
-            Ok(msgs) => MessageFetch::Succeeded(msgs),
-            Err(_) => MessageFetch::Failed(RestFailure::Transport),
-        },
-        _ => MessageFetch::NotRequested,
+        Ok(_) => {
+            // T10: same cheap-probe-then-full-fetch gating as the sweep
+            // loop above — see its comment for why `is_running` now reads a
+            // message probe rather than `info`.
+            let probe = match client.list_latest_message(native_id).await {
+                Ok(msgs) => MessageFetch::Succeeded(msgs),
+                Err(_) => MessageFetch::Failed(RestFailure::Transport),
+            };
+            if !is_running(&probe) {
+                match client.list_messages(native_id).await {
+                    Ok(msgs) => MessageFetch::Succeeded(msgs),
+                    Err(_) => MessageFetch::Failed(RestFailure::Transport),
+                }
+            } else {
+                MessageFetch::NotRequested
+            }
+        }
+        Err(_) => MessageFetch::NotRequested,
     };
     let permissions = client.get_permissions(native_id).await;
 
@@ -786,16 +808,21 @@ fn resolve_project_id<R: DirResolver>(
     }
 }
 
-/// SPEC.md §5's established running rule (`crates/opencode-bridge/src/
-/// tools.rs`, "running = outcome absent OR time.idle older than
-/// time.updated").
-fn is_running(info: &SessionInfo) -> bool {
-    info.outcome.is_none()
-        || info
-            .time
-            .idle
-            .map(|idle| idle < info.time.updated)
-            .unwrap_or(true)
+/// T10: `SessionInfo::outcome`/`time.idle` never populate on the live server
+/// (evidence/T08-list-sessions-completed-shape.md — superseding SPEC.md §5's
+/// `outcome`/`time.idle` rule, which this server never satisfies), so
+/// "running" is read from the session's newest message instead: not running
+/// only once that message is an assistant message carrying `finish` or
+/// `error` (`opencode_client::latest_message_finished`). An inconclusive
+/// probe (`NotRequested`, `Failed`, or no message yet) defaults to running —
+/// the same "unknown means still running" bias the old `unwrap_or(true)`
+/// encoded, now applied to a signal that actually reflects server reality.
+/// Identical to `mapper::is_running` — both call sites must agree.
+fn is_running(messages: &MessageFetch) -> bool {
+    match messages {
+        MessageFetch::Succeeded(msgs) => !opencode_client::latest_message_finished(msgs),
+        MessageFetch::NotRequested | MessageFetch::Failed(_) => true,
+    }
 }
 
 fn log_category(message: &str) {
