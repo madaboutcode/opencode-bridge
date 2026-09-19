@@ -142,6 +142,11 @@ fn json_flag_emits_one_snapshot_line_and_exits_zero_on_sigint() {
 #[test]
 fn without_json_flag_never_emits_the_json_envelope_on_stdout() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_agentgrid"))
+        // The TUI path (no `--json`) reaches `quota::spawn_native_poller`,
+        // whose `ClaudeProvider` blocks on a macOS Keychain access prompt
+        // with no tty to answer it on. This test only cares about the
+        // stdout envelope, not quota, so skip every native provider.
+        .env("DASHBOARD_DISABLE_QUOTA", "all")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
