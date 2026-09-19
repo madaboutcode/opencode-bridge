@@ -1,85 +1,108 @@
 # T13 — Demote the reconcile sweep to a non-mutating divergence checker
 
-**Contract version** — 1 (draft pending the advisor's Review Frame; not
-dispatchable until sealed)
+**Contract version** — 1 (sealed)
 
-**Review Frame** — _(advisor's, pending)_
+**Review Frame (advisor, v1)** — Context: T13 turns the last mutating fallback
+into the live falsification instrument that may authorize its deletion; a quiet
+or racy checker can grant false confidence. Expectations: prove zero writes,
+including health and fences; compare only across a stable reactive generation;
+log unavailable, superseded, and unresolved-unknown samples distinctly; report
+successful and incomparable coverage; preserve every non-sweep ordering owner;
+keep the checker one-piece deletable and specs transitional. Depth: full — review
+observation atomicity, classification, logging, and negative mutation proof end
+to end; tests must detect real under-reporting without manufacturing races.
 
-**Preconditions** — T13 must not begin until T13b and T13c have gated (the
-advisor's pre-T13 blocking conditions, `decisions.md` 2026-09-19). T13b closes the
-selective-failure liveness gap; T13c makes an unavailable observation display as
-unknown instead of a guessed state. Both are landed facts this task compares
-against.
+**Preconditions** — met: T13b (cf09ae2) closes the selective-failure liveness gap
+and T13c (04b0e6e) makes an unavailable observation display as an explicit
+unknown, with producers distinguishing known-running from unavailable. Those are
+the landed facts this checker measures against.
 
 **Why this task exists** — Invariant 4a is a **two-step deletion** (PLAN's
 Verification posture, advisor ruling): the 60-second reconcile sweep is the last
 mutating safety net, and the only environment where the reactive path can be
-observed is Ajeesh's live setup. Deleting the sweep outright would remove the
-fallback before anything had tested its replacement. Step one — this task —
-demotes the sweep into an **instrument**: the same enumeration and message-probe
-logic runs on its timer, but it only *compares* what a fresh REST observation
-says against the state the reactive path (T11's resync, T12's permission loop,
-T13b's retry lane, T13c's unknown-state handling) is maintaining, and logs
-divergence to stderr. Ajeesh then runs that checker on his live setup for a
-window he chooses; zero under-reporting divergence permits T14 to delete the
-sweep.
+observed is Ajeesh's live setup. Deleting it outright would remove the fallback
+before anything tested its replacement. Step one — this task — demotes the sweep
+into an **instrument**: the same enumeration and message-probe logic runs on its
+timer, but it only *compares* what a fresh REST observation says against the
+state the reactive path (T11's resync, T12's permission loop, T13b's retry lane,
+T13c's unknown handling) maintains, and logs the classification to stderr.
+Ajeesh then runs it on his live setup for a window he chooses; the resulting
+coverage record is what may authorize T14.
 
 **Context** — goal: convert the sweep from a state-mutating reconciler into a
-non-mutating divergence detector whose output can falsify the reactive path ·
-who uses it: Ajeesh, running it against his own opencode2 server and reading its
-stderr log · scale: same enumeration/request shape the sweep has today, minus
-every write · criticality: it is the instrument the release bar's liveness claim
-is observed through, and its classification rules decide whether the observation
-window means anything.
+non-mutating detector whose output can falsify the reactive path · who uses it:
+Ajeesh, against his own opencode2 server, reading its stderr log · scale: same
+enumeration/request shape as today's sweep, minus every write · criticality: it
+is the instrument the release bar's liveness claim is observed through, and its
+atomicity plus its classification rules decide whether the observation window
+means anything at all.
 
 **Boundaries** — owns:
 
 - `crates/dashboard/src/opencode/mod.rs`: `run_reconcile_sweep` and whatever
-  replaces it as the checker loop, plus the module `CONTRACT` text that
-  describes it.
-- The divergence classification and its stderr line format.
+  replaces it as the checker loop, the comparison/classification logic, the
+  coverage summary, and the module `CONTRACT` text describing them.
 - `docs/specs/dashboard/client.md` R4 / R1.7 — the requirements that currently
   describe the sweep as a state-mutating reconcile must describe the checker and
-  its temporary role instead (T14 removes the remaining periodic-sweep wording
-  when it deletes the checker; Milestone 6 is the final audit).
+  its temporary role instead (T14 removes the remaining wording when it deletes
+  the checker; Milestone 6 is the final audit).
 
 Required behavior:
 
-1. **Non-mutating by construction.** The checker must not mutate session state,
-   publish snapshots or events, admit or fence routes, or advance any generation
-   used by the reactive path. It reads, observes, compares, logs.
-2. **Divergence classes, distinct and labelled:**
-   - **`UNDER-REPORT`** — the maintained state says `Idle`/absent while a
-     *successful* REST observation says the session is running. This is the
-     deletion-blocking class (PLAN's rollback trigger 1).
-   - **`OVER-REPORT`** — the maintained state says running while a successful
-     REST observation says the turn finished. A finding to investigate, not a
-     blocker (PLAN's rollback trigger 1, second half).
-   - **incomparable** — the observation was unavailable, so no divergence
-     judgement is possible. An unavailable observation must be classified
-     incomparable and **never** as divergence in either direction (advisor's
-     ruling; this is the failure mode T13a found, and it must not reappear inside
-     the instrument).
-3. **Line content.** Each divergence line names the native session id, both
-   states, and the basis of the REST observation, on **stderr** only (repo rule:
-   logs to stderr, stdout is the protocol/display channel).
-4. **Coverage.** The checker keeps running for the whole window with no
-   operator kill switch other than process exit, and it observes every session
-   the reactive path currently tracks plus any it does not (an unreported session
-   is exactly what `UNDER-REPORT` exists to catch).
-5. **Retire mutation protection only where it was the sweep's.** Any fence or
+1. **Non-mutating by construction.** The checker must not mutate or advance
+   anything the reactive path owns or reads: session registry state, published
+   snapshots, sessions' observation/unknown markers, **adapter and global health
+   state**, **route/admission state**, **permission-lane state**, and **every
+   fence and generation** (including any used by the sweep today). It reads,
+   observes, compares, logs. A pre/post check that nothing it touched changed is
+   part of the acceptance, not an implementation detail.
+2. **Stable comparison window (atomicity).** A fresh REST result and the
+   maintained state are not an atomic pair. The checker must read an existing
+   reactive generation/watermark **before and after** its REST observation; if it
+   changed, the sample is classified `SUPERSEDED` and **no directional
+   divergence is emitted**. The checker may read that owner and never advance it.
+3. **Classification, five distinct classes:**
+   - **`UNDER-REPORT`** — maintained state says `Idle`/absent, a *successful* REST
+     observation says running. The deletion-blocking class (PLAN rollback
+     trigger 1).
+   - **`OVER-REPORT`** — maintained state says running, a successful REST
+     observation says the turn finished. A finding to investigate, not a blocker.
+   - **`INCOMPARABLE`** — the observation was unavailable. Logged with the
+     session id and the failure basis; **never** counted as divergence in either
+     direction. This is the failure mode T13a found and it must not reappear
+     inside the instrument.
+   - **`SUPERSEDED`** — the sample's reactive generation changed across the
+     observation (behavior 2). Logged; non-directional.
+   - **`UNRESOLVED`** — the maintained state is Unknown (T13c's marker) while the
+     REST observation *succeeded*. Neither `UNDER` nor `OVER`, and always logged.
+     A transient sample within T13b's retry cadence is diagnostic; **persistence
+     beyond the isolated retry lane's maximum retry interval blocks T14**, because
+     it proves observation is available while the reactive path is not converging.
+4. **Line content.** Each classification line names the native session id, the
+   class, both sides where they exist, and the basis of the REST observation, on
+   **stderr** only (repo rule: logs to stderr; stdout is the protocol/display
+   channel).
+5. **Coverage accounting.** The checker records enough summary evidence to
+   distinguish *"zero under-reports across N successful comparisons"* from
+   *"nothing was comparable"*: at minimum, counts of successful comparisons,
+   `INCOMPARABLE`, `SUPERSEDED`, `UNRESOLVED`, `UNDER-REPORT` and `OVER-REPORT`,
+   reported so Ajeesh can read them at the end of a window and mid-window.
+6. **Coverage cannot be silent.** An unavailable observation is logged as
+   `INCOMPARABLE` (not dropped), and a sample that cannot be judged is never
+   reported as agreement.
+7. **Retire mutation protection only where it was the sweep's.** Any fence or
    generation that exists solely to protect the sweep's own writes may be removed
    once the checker no longer writes — **by named owner**, in the code's retained
    fencing note. Anything with another owner stays (standing rule from the T11
    escalation disposition).
-6. **Deletable in one piece.** T14 must be able to remove the checker plus any
+8. **Deletable in one piece.** T14 must be able to remove the checker plus any
    generation/fence used solely by it, without disturbing the independently owned
    detail-supersession guarantee.
 
 **must not touch** — the reactive path: `run_sse_loop`, `run_reconnect_resync`
 and its retry lane, the permission reconcile loop or its ordering seam,
-`is_running`, the epoch handling (T11/T12/T13b/T13c's); the checker's own
-deletion (T14's).
+`is_running`, the epoch handling, T13c's unknown-marker semantics
+(T11/T12/T13b/T13c's); the checker's own deletion (T14's).
 
 **Conventions** — repo `CLAUDE.md`: adapter-local reasoning stays adapter-local;
 `CONTRACT` blocks stay in sync with the behavior they describe; spec R-numbers
@@ -90,34 +113,45 @@ make clippy && make fmt` clean.
 
 **Acceptance — done when**:
 
-1. A test proves the checker mutates nothing: with maintained state diverging
-   from REST observations in both directions, the session registry, published
-   snapshots and generations are unchanged, and the divergences are logged.
-2. `UNDER-REPORT` and `OVER-REPORT` are produced as distinct classes, and an
-   unavailable observation produces the incomparable classification — never a
-   divergence line, and never a running inference.
-3. A test drives the `UNDER-REPORT` case end to end: maintained `Idle` (or
-   absent) plus a successful REST observation of a running turn yields one
-   `UNDER-REPORT` line naming the native session id and both states.
-4. The line format goes to stderr, and a test pins that nothing is written to
-   stdout by the checker.
-5. `client.md` R4/R1.7 no longer describe the sweep as a state-mutating
+1. **No-write proof.** A test drives the checker against maintained state that
+   diverges from REST observations in both directions and asserts that nothing
+   changed: session registry, published snapshots, observation/unknown markers,
+   adapter and global health, route/admission state, permission-lane state, and
+   every fence/generation — with the divergences logged.
+2. **Atomicity race test.** A test where a live SSE event or resync updates a
+   session during the checker's REST observation yields `SUPERSEDED` and **no**
+   `UNDER-REPORT`/`OVER-REPORT` line — the checker cannot manufacture a
+   divergence out of a race.
+3. **Classification tests.** `UNDER-REPORT` end to end (maintained `Idle`/absent
+   plus a successful REST observation of a running turn yields one line naming
+   the native session id and both states); `OVER-REPORT` distinctly; an
+   unavailable observation yields `INCOMPARABLE` and never a directional line;
+   REST-running plus maintained `Unknown` yields `UNRESOLVED`; REST-finished plus
+   maintained `Unknown` also yields `UNRESOLVED`.
+4. **Coverage accounting.** The summary distinguishes "zero under-reports across
+   successful comparisons" from "nothing comparable", with the counts of behavior
+   5 present, and a test pins that distinction.
+5. **Stderr discipline.** The lines and the summary go to stderr; a test pins
+   that the checker writes nothing to stdout.
+6. `client.md` R4/R1.7 no longer describe the sweep as a state-mutating
    reconcile; they describe the checker and its temporary role.
-6. No fence or generation is removed unless it existed solely for the sweep's
-   writes, with the remaining owners named in the code.
-7. No change to the reactive path or `is_running`.
-8. `make build && make test && make clippy && make fmt` all clean.
+7. No fence or generation is removed unless it existed solely for the sweep's
+   writes, with remaining owners named in the code.
+8. No change to the reactive path or `is_running`.
+9. `make build && make test && make clippy && make fmt` all clean.
 
 **Observation window (Ajeesh's action, not part of this task)** — after this
 gates, Ajeesh runs the checker against his live setup for a window he chooses.
-Zero `UNDER-REPORT` divergence permits T14; any single instance blocks deletion
-and reopens the milestone (PLAN's rollback triggers, binding). The advisor's
-standing caveat: a quiet window with no SSE disconnects gives T11's reconnect
-path **no** empirical coverage, so the window's result must not be reported as
-verifying it — only the checker's own tests cover that path.
+Deletion is permitted only by a coverage record that shows **zero `UNDER-REPORT`
+divergence, at least some successful comparisons, and no `UNRESOLVED` persisting
+beyond T13b's maximum retry interval**; any single `UNDER-REPORT` instance blocks
+deletion and reopens the milestone (PLAN's rollback triggers, binding). The
+advisor's standing caveat: a quiet window with no SSE disconnects gives T11's
+reconnect path **no** empirical coverage, so the window's result must not be
+reported as verifying it — only the checker's own tests cover that path.
 
 **Gate** — report-only (refine-loop) — safety-net removal always gets a reviewer
 (advisor's hard constraint); not eligible for review-skipping under any triage.
 
 **Dependencies** — after T13b and T13c (both gated), before T14. T14 deletes the
-sweep only after the observation window shows zero under-reporting divergence.
+sweep only after the observation window's coverage record permits it.

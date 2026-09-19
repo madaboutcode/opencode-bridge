@@ -157,3 +157,15 @@ Why: finding (1) is the exact defect class this run exists to remove — an unkn
 Limitations: the schema_version bump changes a public `--json` surface; a consumer pinning version 1 must be updated deliberately (that is the signal's purpose). The amended requirement lives in the closed run's task dir, so this entry is the durable pointer to why it changed.
 
 Reversal: if the JSON-state-stream contract is later revived with a newer version that enumerates the state set differently, this amendment defers to it.
+
+## 2026-09-19 — Advisor confirmed the T13c v2 boundary re-cut
+
+Considered: whether the conductor's v1→v2 re-cut of T13c's contract — extending the owns list to the producers' observation-outcome plumbing so the task could implement its own entry semantics, with the advisor's Review Frame left unchanged — should stand or be reverted.
+
+Chosen: CONFIRMED — a correct-now boundary correction, not a decomposition change. No acceptance criterion was weakened; the entry seam T13c needed is the seam the re-cut assigns it.
+
+Why: the record showed `NotRequested` collapsing known-running and unavailable at the producer, which made the task's primary acceptance criterion unmeetable under v1's boundary; the minimal plumbing addition is what its entry semantics require.
+
+Limitations: none outstanding. The re-cut's own decision entry stands as final.
+
+Reversal: none.
