@@ -275,7 +275,7 @@ for this run):
 
 ## Next action
 
-Milestone 1: T04 (spec sync — client.md R4/R1.7, overview.md R3.4, claude.md R17) dispatched to clerk, gate bare, running in background. Milestone 2 (Monotonic Epoch): awaiting Ajeesh's go-ahead to decompose — T02 cleared the blocking condition, no design question remains open.
+Milestone 1 complete. Milestone 2 (Monotonic Epoch): awaiting Ajeesh's go-ahead to decompose — T02 cleared the blocking condition, no design question remains open.
 
 ## Run log
 
@@ -288,3 +288,4 @@ Milestone 1: T04 (spec sync — client.md R4/R1.7, overview.md R3.4, claude.md R
 | 2026-09-19 | Standalone display fix implemented and verified: `AttentionState::Running`/`Stale` carry `turn_start_is_exact`; `mosaic::view`/`block.rs` withhold the age string when false; `visuals.md` R6.7/R6.9 and `layout.md` amended; 4 new tests (766 total, all passing); build/clippy/fmt clean workspace-wide. Not yet committed — awaiting Ajeesh. Milestone 6's retest obligation stands unchanged. | scoping | — | this session |
 | 2026-09-19 | Merged feat/invariant-rebuild-completion to main (c5e5a74): standalone FirstObservedOpen fix + Milestone 0 record (T01-T03 gates, advisor-brief, delivery-profile, contracts) | decomposition | 0 | this session |
 | 2026-09-19 | Milestone 1 decomposed: T04-invariant1-spec-sync.md written, gate bare, no dependencies. Dispatched to clerk. | decomposition | 1 | this session |
+| 2026-09-19 | T04 gated PASS (client.md R4, overview.md R3.4 corrected; claude.md R17 and client.md R1.7 confirmed no change needed). Milestone 1 complete. | execution | 1 | this session |
