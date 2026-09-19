@@ -281,7 +281,7 @@ for this run):
 
 ## Next action
 
-Milestone 4a: T10 done and gated (live defect fixed). T11 (reconnect-resync mechanism) and T12 (permission-only backstop) contracts are drafted, going to advisor for Review Frames now, then dispatched sequentially (shared write surface in opencode/mod.rs).
+Milestone 4a: T11 (reconnect-resync mechanism) dispatched to coder implementer, gate report-only (refine-loop), not eligible for review-skipping. T12 (permission backstop) sealed and queued, starts once T11 gates. After both: T13 (demote run_reconcile_sweep to non-mutating divergence-logging checker) and the observation window, then T14 (delete the sweep).
 
 ## Run log
 
@@ -303,3 +303,4 @@ Milestone 4a: T10 done and gated (live defect fixed). T11 (reconnect-resync mech
 | 2026-09-19 | T08 gated PASS. All four M4a pre-decomposition investigations (T06-T09) now complete. T08 surfaced a likely-live production defect (is_running() always evaluates true on the actual running server version, beta-17823) — escalating to Ajeesh directly before drafting M4a's contract. | decomposition | 4a | this session |
 | 2026-09-19 | T10 (is_running live defect fix) sealed and dispatched to coder, gate refine-loop. T11 (reconnect resync)/T12 (permission backstop) drafting next, blocked on T10's gate per advisor's condition. | decomposition | 4a | this session |
 | 2026-09-19 | T10 gated PASS (1d179d9) — live is_running() defect fixed: both copies now read a cheap message-probe instead of the unreliable outcome/time.idle fields. T11/T12 unblocked. | execution | 4a | this session |
+| 2026-09-19 | T11 (reconnect-resync mechanism) and T12 (permission backstop) sealed with advisor Review Frames. T11 dispatched to coder. T12 queued pending T11's gate. | decomposition | 4a | this session |
