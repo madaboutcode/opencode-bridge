@@ -25,3 +25,5 @@
   indefinitely suppress every session's live attention signals. Any repeated
   selective message-fetch failure or under-reporting divergence observed earlier
   reopens the whole-resync retry policy immediately. **Source task:** T11.
+
+**Promoted 2026-09-19 (trigger fired, T13a):** documentation neither permits nor excludes the failure (`evidence/T13a-reconnect-failure-adjudication.md` §1 — "undetermined by documentation"), and the landed code withholds the single global SSE subscription for every session when any one session's message fetch errors (`crates/dashboard/src/opencode/mod.rs:443-469`, `527-605`). Promoted to T13b (selective reconnect-resync failure isolation), which must land before T13. Proceeding to T13 without it would require explicit maintainer acceptance of an undocumented lost-attention risk, not an "endpoint recovers" assumption.
