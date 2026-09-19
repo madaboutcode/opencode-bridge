@@ -229,3 +229,15 @@ Why: keeping a permanent evidence instrument earns nothing after the gate — th
 Limitations: the incomparable-identity display inherits T13c's accepted tradeoff (a genuinely running session can be visibly Unknown while its identity cannot be verified); the deletion is irreversible in behaviour and bounded by the same rollback trigger as 4a.
 
 Reversal: reopens on any instance of a live process's route being retired or demoted (the rollback trigger), or if the tombstone rule proves to block legitimate re-admission in practice.
+
+## 2026-09-19 — T14 sealed: deletion gate ruled report-only, and the no-sweep invariant stated precisely
+
+Considered: whether the small second half of Milestone 4a's removal — deleting the opencode sweep and its divergence checker after Ajeesh's window authorizes it — still warrants a full refine-loop under the standing "safety-net removal always gets a reviewer" constraint, and how the deletion's post-condition should be phrased.
+
+Chosen (advisor): report-only refine-loop — the constraint holds. The observation window proves the *replacement* under observation; it does not review the deletion diff, the owner accounting, or accidental disturbance of the now-authoritative reactive path, and T13's reviews covered the checker as an instrument rather than the correctness of removing its shared state. Smallness narrows reviewer depth; it does not remove the reviewer. The contract's post-condition was also corrected from "no timer-driven enumeration" to the precise invariant: **no periodic `list_sessions` or session-message reconciliation sweep remains, with the permission backstop as the only remaining periodic REST reconciliation lane** — transport keepalive, request timeouts and reconnect-backoff timers are explicitly out of scope, and the proof is a current-caller inventory plus reactive-behaviour tests rather than a brittle source-text assertion. Scope split confirmed: the residual periodic-sweep wording in `client.md` R4/R1.7 goes with this change (the delivery profile requires spec sync alongside behaviour), while Milestone 6 remains the cross-spec audit, not the first point at which a deleted mechanism stops being normative. `initial_resync_done` and sweep-only fences are removed only if the current-caller inventory proves no remaining owner; every named detail/resync/permission owner is preserved.
+
+Why: an evidence-gated deletion is still a deletion — the window cannot see an accidentally removed owner or a disturbed reactive path, which is exactly the class a reviewer exists to catch.
+
+Limitations: a false "no remaining owner" call in the inventory would delete live machinery; the reviewer's job in this task is to falsify that inventory, not to re-derive the reactive design.
+
+Reversal: reopens if the window's record later shows the deleted machinery was load-bearing, or if the inventory's ownership claims are contested at review.

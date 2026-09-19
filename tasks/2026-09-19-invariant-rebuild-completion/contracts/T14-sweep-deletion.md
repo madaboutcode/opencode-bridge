@@ -1,10 +1,17 @@
 # T14 — Delete the opencode sweep and its divergence checker (Milestone 4a, step two)
 
-**Contract version** — 1 (draft pending the advisor's Review Frame and gate-mode
-ruling; dispatch is additionally gated on Ajeesh's observation window permitting
-it)
+**Contract version** — 1 (sealed). Dispatch is additionally gated on Ajeesh's
+observation window permitting it.
 
-**Review Frame** — _(advisor's, pending)_
+**Review Frame (advisor, v1)** — Context: T14 irreversibly removes the last
+OpenCode reconciliation instrument after live evidence authorizes deletion; risk
+lies in deleting a surviving owner or disturbing the now-authoritative reactive
+path. Expectations: verify the window permission first; delete checker and sweep
+as one unit; remove only state and fences with no current caller; preserve
+cold-start/reconnect, selective retry, Unknown, detail ordering, and permission
+backstop unchanged; eliminate periodic-sweep specs now. Depth: focused but full on
+ownership and negative diff — trace every deletion to its sole owner and rerun
+reactive behavior; reject behavior changes and dead scaffolding.
 
 **Preconditions** — T13 landed (8408434): the sweep is read-only, waits for the
 initial resync's baseline, classifies five ways and accounts for coverage.
@@ -42,9 +49,12 @@ instance, not a pattern: the bar is a lost attention signal.
 
 Required behavior:
 
-1. **No timer-driven enumeration remains.** Nothing enumerates sessions on a
-   schedule after this change except the permission backstop — Ajeesh's approved
-   narrow exception, which is explicitly **not** touched here.
+1. **No periodic reconciliation sweep remains (precise invariant).** No periodic
+   `list_sessions` or session-message reconciliation sweep remains on the opencode
+   side; the permission backstop is the only remaining periodic REST
+   reconciliation lane — Ajeesh's approved narrow exception, explicitly **not**
+   touched here. Transport keepalive, request timeouts and reconnect-backoff
+   timers are **not** in scope and may legitimately remain.
 2. **The reactive path is complete and untouched**: reconnect resync with
    selective-failure isolation and its retry lane, cold-start resync, the
    permission loop and its ordering seam, and the unknown-state display.
@@ -67,8 +77,12 @@ in `session_state`.
 **Acceptance — done when**:
 
 1. `run_reconcile_sweep`, the checker loop, `RECONCILE_INTERVAL` and the
-   checker's logging/coverage code are gone; a test or equivalent proof shows the
-   only remaining timer on the opencode side is the permission backstop's.
+   checker's logging/coverage code are gone, proven by a **current-caller
+   inventory** — every removed item traced to its sole owner — plus
+   reactive-behaviour tests, not by a brittle source-text assertion. The
+   permission backstop is the only periodic REST reconciliation lane left;
+   transport keepalive, request timeouts and reconnect backoff are untouched and
+   out of scope.
 2. The reactive-path suite passes unchanged (reconnect, cold-start resync,
    selective failure, unknown display, permission backstop).
 3. No fence or generation is removed while it has a caller; the retained-fencing
@@ -79,11 +93,11 @@ in `session_state`.
 5. No change outside the opencode adapter and that spec.
 6. `make build && make test && make clippy && make fmt` all clean.
 
-**Gate** — report-only or bare: **to be ruled by the advisor** (the standing
-constraint is that safety-net removal always gets a reviewer; this is the small
-second half of a removal whose evidence is the window's record, so the conductor
-is asking whether it still warrants a full refine-loop or a bare gate with
-conductor-read evidence).
+**Gate** — report-only (refine-loop). Ruled by the advisor: the standing
+safety-net-removal constraint holds — the observation window proves the
+replacement under observation, but it does not review the deletion diff, the owner
+accounting, or accidental disturbance of the reactive path. Smallness narrows
+reviewer depth; it does not remove the reviewer.
 
 **Dependencies** — after T13 (gated) and after Ajeesh's observation window permits
 it. T17 (the Claude lease removal) is independent, each on its own window record.
