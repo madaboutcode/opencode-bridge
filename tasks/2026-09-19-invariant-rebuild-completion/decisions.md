@@ -181,3 +181,15 @@ Why: the sweep's write provided cold-start population as a product behavior, not
 Limitations: cold start now pays one full enumeration-plus-message pass per launch — the same cost the sweep's first pass already paid. The health reduction means the TUI and `--json` no longer distinguish "sweep-covered" from "unavailable"; that vocabulary is obsolete once no sweep refreshes state.
 
 Reversal: reopens if cold-start resync proves too slow on the real server for interactive startup, or if a consumer depended on the removed health states.
+
+## 2026-09-19 — T13 pass-2 escalation closed: the checker waits for the initial resync's baseline (shape 1)
+
+Considered: at pass 2 the reviewer found the divergence checker's first comparison could run before the initial resync established a baseline (concurrent spawn, empty registry, resync admitting only after probing every listed session), classifying every pre-existing running session as `UNDER-REPORT` — the class that blocks T14 — so every launch would flood the observation window's record with phantom blockers.
+
+Chosen (advisor): correct-now and in scope; the checker must not begin its loop or issue its first REST comparison until the initial resync reaches the baseline-established point that permits the first SSE subscription. One gate, both sides: a global `list_sessions()` failure keeps SSE and the checker waiting; a selective per-session failure establishes the partial baseline T13b/T13c define (healthy sessions committed, failed tracked sessions marked Unknown) and then releases both. After release the checker runs independently. Pre-baseline samples must never be encoded as `SUPERSEDED`/incomparable — that class is for an established baseline that changes during an observation, not for missing initialization — and `shared.sse_ready` must not be reused as this gate, since it is also false during reconnects. Verification is a targeted pass, not a new full loop; the v2 frame is unchanged.
+
+Why: a checker whose first output is a phantom blocker would corrupt the only evidence that may authorize deleting the last mutating fallback — stalling the milestone on a false positive while a real one hides among phantoms nobody trusts. Ordering is the structural fix; making missing initialization a data-classification convention would weaken trust in the first sample.
+
+Limitations: the checker's first observation is delayed by the cold-start resync already on the launch path; the delay scales with session count, bounded by this product's declared envelope.
+
+Reversal: reopens if the gate cannot be expressed without contorting the control flow, or if the checker later must sample during reconnect windows.
