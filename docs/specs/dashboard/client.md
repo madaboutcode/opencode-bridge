@@ -429,11 +429,17 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   session snapshots (R1.4) from the result. On every SSE reconnect (T11:
   `tasks/2026-09-19-invariant-rebuild-completion/contracts/
   T11-reconnect-resync-mechanism.md`), the adapter tears down the old
-  connection, runs one full resync via the same unfiltered
-  `list_sessions()` call cold start uses — replacing every listed
-  session's state from that result, admitting any native id not yet
-  tracked the same way cold start does — and only then re-subscribes to
-  SSE; the two REST and SSE phases of a reconnect never run concurrently.
+  connection and lists sessions through the same unfiltered call cold start
+  uses. A global list failure leaves existing state untouched and retries the
+  complete resync with backoff before opening a replacement SSE subscription.
+  A per-session newest-message probe or full-history failure is selective:
+  healthy listed sessions commit their replacement observations, a tracked
+  failed session keeps its prior snapshot unchanged, and a newly listed
+  failed session is not admitted without an established current turn.
+  Tracked failures are retried independently with capped backoff after the
+  replacement SSE subscription opens; those retries never delay or recycle
+  the global subscription. REST and SSE phases of the reconnect itself never
+  run concurrently.
   Correctness comes from the polling/sweep and reconnect-resync sides; SSE
   exists for latency, not as the sole source of
   truth (same pattern as the existing MCP bridge, `SPEC.md:7`). This
@@ -488,19 +494,22 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   Scenario: Given the opencode adapter's SSE connection silently drops
   without either side detecting the break at the transport level, when the
   adapter's own idle-read timeout (60s of no bytes) elapses and the
-  connection is torn down, then the adapter runs one full `list_sessions()`
-  resync — the same call cold start uses — correcting any snapshot the
-  dropped connection would otherwise have left stale, and only then
-  re-subscribes to SSE; independently, the periodic 60-second reconcile
-  sweep continues to run regardless of connection state and would also have
-  corrected it on its own next tick.
+  connection is torn down, then the adapter lists sessions before opening a
+  replacement SSE subscription. A failed global list leaves existing state
+  untouched and retries the complete resync with backoff, without opening
+  SSE. A failed newest-message probe or full-history request for one listed
+  session leaves that tracked session's prior snapshot unchanged, does not
+  admit a newly listed session, still publishes healthy listed sessions, and
+  does not delay the replacement subscription; the failed tracked session is
+  retried independently after that subscription opens.
 
   Scenario: Given the opencode adapter reconnects after any SSE break, when
   its reconnect resync is still in flight, then no new SSE subscription
   exists yet — the two are never concurrently active for the same
-  reconnect, which is what lets the resync replace session state wholesale
-  from the REST result without needing to fence it against a racing SSE
-  frame.
+  reconnect. Once the replacement subscription opens, a delayed retry
+  response is accepted only if its existing detail fence and response
+  watermark still match; newer SSE or resync truth discards it without a
+  snapshot.
 
   Scenario: Given a session has one open tool and an active turn, when a
   REST response reports the turn's terminal, then the tool closes along with

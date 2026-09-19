@@ -25,9 +25,14 @@
 //!     one runtime mutex. Network requests may overlap; the ordering seams
 //!     below decide whether their results may commit.
 //!   - Reconnect resync is serialized with the old and new SSE streams inside
-//!     `run_sse_loop`. It writes session status/metadata and advances the
-//!     existing response watermark, invalidating sweep and permission
-//!     baselines captured before the resync. It allocates no fence token.
+//!     `run_sse_loop`. It replaces successfully observed routes and advances
+//!     the existing response watermark, invalidating sweep, permission, and
+//!     failed-session retry baselines captured before the resync. It allocates
+//!     no competing fence token.
+//!   - A per-session message failure leaves a tracked route's last committed
+//!     snapshot unchanged, excludes an unobservable new route from admission,
+//!     and queues only tracked failures for the single capped retry lane that
+//!     runs after the replacement SSE subscription opens.
 //!   - Live SSE is durable-sequence ordered. Its permission events additionally
 //!     advance `PermissionLane`'s generation, invalidating an older permission
 //!     REST response; other SSE mutations and a permission commit are applied
@@ -99,6 +104,11 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
 /// undetected window and request load while decoupling this narrow check from
 /// the transitional general sweep (R4; T07/T09).
 const PERMISSION_RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
+/// Failed reconnect message fetches use one serialized retry lane. The
+/// initial attempt is immediate once SSE is back, then failures back off to
+/// this cap without creating another reconnect or subscription.
+const FAILED_RESYNC_RETRY_INITIAL_BACKOFF: Duration = Duration::from_millis(500);
+const FAILED_RESYNC_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 /// A half-open TCP connection produces no bytes forever; force a reconnect
 /// if nothing (data or keepalive) arrives in this long. Matches
@@ -131,11 +141,29 @@ struct Runtime {
     registry: SessionRegistry,
     shell: PublicationShell<NullSink>,
     project_cache: ProjectIdentityCache<GitDirResolver>,
+    failed_resyncs: HashMap<String, FailedResync>,
     /// Set once a sink enqueue fails. A typed stop condition (T08 acceptance
     /// §4): every task checks this before doing further work, so no later
     /// input or concurrent task can overtake the pending output that closed
     /// the sink, and no false `Gone` cleanup is ever attempted afterward.
     stopped: bool,
+}
+
+#[derive(Debug, Clone)]
+struct FailedResync {
+    info: SessionInfo,
+    next_attempt: Instant,
+    backoff: Duration,
+}
+
+impl FailedResync {
+    fn new(info: SessionInfo) -> Self {
+        Self {
+            info,
+            next_attempt: Instant::now(),
+            backoff: FAILED_RESYNC_RETRY_INITIAL_BACKOFF,
+        }
+    }
 }
 
 impl Runtime {
@@ -145,28 +173,36 @@ impl Runtime {
             registry: SessionRegistry::new(),
             shell: PublicationShell::new(NullSink),
             project_cache: ProjectIdentityCache::new(GitDirResolver),
+            failed_resyncs: HashMap::new(),
             stopped: false,
         }
     }
 }
 
-/// Shared handle the sweep/SSE/heartbeat tasks all hold. `stop` is a `watch`
-/// (not a `Notify`) deliberately: a `watch` value is always observable
+/// Shared handle the sweep/SSE/heartbeat/retry tasks all hold. `stop` is a
+/// `watch` (not a `Notify`) deliberately: a watch value is always observable
 /// regardless of timing, so a task that only checks it occasionally (e.g.
 /// between SSE frames, or once per sweep) can never miss the transition —
 /// unlike `Notify`, whose wakeup is lost if nothing is waiting the instant
-/// it fires.
+/// it fires. The readiness watch prevents failed-session retries from running
+/// while the replacement global SSE subscription is absent.
 struct Shared {
     runtime: Mutex<Runtime>,
     stop: watch::Sender<bool>,
+    sse_ready: watch::Sender<bool>,
+    retry_wake: watch::Sender<u64>,
 }
 
 impl Shared {
     fn new() -> Self {
         let (stop, _rx) = watch::channel(false);
+        let (sse_ready, _rx) = watch::channel(false);
+        let (retry_wake, _rx) = watch::channel(0_u64);
         Self {
             runtime: Mutex::new(Runtime::new()),
             stop,
+            sse_ready,
+            retry_wake,
         }
     }
 
@@ -174,6 +210,14 @@ impl Shared {
         self.runtime
             .lock()
             .expect("opencode adapter runtime mutex poisoned")
+    }
+
+    fn wake_retries(&self) {
+        self.retry_wake.send_modify(|generation| {
+            *generation = generation
+                .checked_add(1)
+                .expect("OpenCode retry wake generation exhausted");
+        });
     }
 }
 
@@ -203,10 +247,10 @@ impl HarnessAdapter for OpencodeAdapter {
     }
 
     /// Starts the transitional reconcile sweep, permission backstop, SSE
-    /// listener, and heartbeat lane as independent tasks sharing one
-    /// [`Shared`] runtime. None depends on another's health for liveness, but
-    /// all stop cooperatively the moment any one observes the sink close
-    /// (`Shared::stop`).
+    /// listener, failed-session retry lane, and heartbeat lane as independent
+    /// tasks sharing one [`Shared`] runtime. None depends on another's health
+    /// for liveness, but all stop cooperatively the moment any one observes
+    /// the sink close (`Shared::stop`).
     ///
     /// Known scope limit, not required by any T08/T09 acceptance criterion:
     /// `GET /api/session` pagination (R4 says "paginated") isn't looped —
@@ -233,6 +277,11 @@ impl HarnessAdapter for OpencodeAdapter {
                 shared.clone(),
                 sink.clone(),
             ));
+            let retry_handle = tokio::spawn(run_failed_resync_retry_loop(
+                client.clone(),
+                shared.clone(),
+                sink.clone(),
+            ));
             let sse_handle =
                 tokio::spawn(run_sse_loop(client, shared.clone(), sink.clone(), health));
             let heartbeat_handle = tokio::spawn(run_heartbeat_loop(shared, sink));
@@ -240,6 +289,7 @@ impl HarnessAdapter for OpencodeAdapter {
             let _ = tokio::join!(
                 sweep_handle,
                 permission_handle,
+                retry_handle,
                 sse_handle,
                 heartbeat_handle
             );
@@ -441,6 +491,10 @@ async fn run_sse_loop(
         }
 
         if reconnecting {
+            // The retry lane is only allowed to run while this replacement
+            // subscription is live. A reconnect resync therefore starts with
+            // readiness withdrawn, even if a prior stream ended unusually.
+            shared.sse_ready.send_replace(false);
             // This await is deliberately sequential in the SSE task. The old
             // stream has ended, and `client.events()` below cannot begin
             // until every REST observation has committed. `resync_session`
@@ -471,6 +525,7 @@ async fn run_sse_loop(
             Ok(resp) => {
                 backoff = Duration::from_millis(500);
                 health.set_reconnecting(false);
+                shared.sse_ready.send_replace(true);
                 reconnecting = true;
                 let mut stream = EventStream::new(resp);
                 loop {
@@ -496,12 +551,13 @@ async fn run_sse_loop(
                         Ok(None) | Err(_) => break,
                     }
                 }
+                shared.sse_ready.send_replace(false);
             }
             Err(e) => {
+                shared.sse_ready.send_replace(false);
                 eprintln!("[dashboard] opencode adapter: SSE connect failed: {e}");
             }
         }
-
         health.set_reconnecting(true);
         tokio::select! {
             _ = stop_rx.changed() => return,
@@ -520,15 +576,18 @@ async fn run_sse_loop(
 /// every listed session's REST-derived state directly via
 /// `resync_session` (mapper.rs). That path allocates no fence token because
 /// the caller awaits it with the old SSE connection torn down and the new
-/// one not yet subscribed; it advances only the response generation needed
-/// to invalidate an older in-flight periodic sweep. The sweep's own
-/// staleness/admission work remains until T13/T14 retire it.
+/// one not yet subscribed; it advances the existing response watermark for
+/// each successful route, invalidating older sweep, permission, and retry
+/// baselines. The sweep's own staleness/admission work remains until T13/T14
+/// retire it.
 ///
-/// A failed list or message request leaves existing state untouched and
-/// returns `Retry`; the SSE loop backs off and retries the complete resync
-/// without opening a new subscription. Proceeding after a partial resync
-/// would violate the serialization guarantee and could leave disconnect-
-/// window state stale indefinitely once the periodic sweep is retired.
+/// A global list failure leaves existing state untouched and returns `Retry`;
+/// the SSE loop backs off and retries the complete resync without opening a
+/// new subscription. A per-session message failure is selective: already
+/// tracked routes keep their prior snapshot and enter the isolated retry lane,
+/// while an untracked route is not admitted without a current message
+/// observation. Healthy listed routes still commit and the SSE subscription
+/// reopens immediately.
 ///
 /// Returns `Stop` when the sink closed and every task sharing `shared`
 /// must stop.
@@ -540,24 +599,24 @@ async fn run_reconnect_resync(
     let sessions = match client.list_sessions().await {
         Ok(sessions) => sessions,
         Err(e) => {
-            eprintln!("[dashboard] opencode adapter: reconnect resync failed: {e}");
+            eprintln!("[dashboard] opencode adapter: reconnect resync list failed: {e}");
             return ReconnectResync::Retry;
         }
     };
 
     let mut messages = HashMap::with_capacity(sessions.len());
     for info in &sessions {
-        let fetch = match resync_message_fetch(client, &info.id).await {
-            Ok(fetch) => fetch,
+        match resync_message_fetch(client, &info.id).await {
+            Ok(fetch) => {
+                messages.insert(info.id.clone(), fetch);
+            }
             Err(e) => {
                 eprintln!(
                     "[dashboard] opencode adapter: reconnect resync message fetch failed for {}: {e}",
                     info.id
                 );
-                return ReconnectResync::Retry;
             }
-        };
-        messages.insert(info.id.clone(), fetch);
+        }
     }
 
     let mut runtime = shared.lock();
@@ -565,18 +624,27 @@ async fn run_reconnect_resync(
         return ReconnectResync::Stop;
     }
     for info in &sessions {
+        let Some(fetch) = messages.remove(&info.id) else {
+            if runtime.mapper.key_for_native(&info.id).is_some() {
+                schedule_failed_resync(&mut runtime, info);
+            } else {
+                // A failed observation cannot admit a route whose state is
+                // unobservable. Do not leave a stale retry for a route that
+                // was never tracked.
+                runtime.failed_resyncs.remove(&info.id);
+            }
+            continue;
+        };
+
+        runtime.failed_resyncs.remove(&info.id);
         if runtime.mapper.key_for_native(&info.id).is_none()
             && !admit_route(&mut runtime, &info.id, info, false)
         {
             // Admission failed (registry at capacity) — nothing to resync
-            // for this native id; the same bounded-cost posture every
-            // other admission-exhaustion path in this design already
-            // accepts (`admit_route`'s own doc comment).
+            // for this native id; the same bounded-cost posture every other
+            // admission-exhaustion path already accepts.
             continue;
         }
-        let fetch = messages
-            .remove(&info.id)
-            .expect("every listed session has a completed message fetch");
         let output = runtime
             .mapper
             .resync_session(&info.id, info, &fetch, Timestamp::now());
@@ -584,7 +652,178 @@ async fn run_reconnect_resync(
             return ReconnectResync::Stop;
         }
     }
+    shared.wake_retries();
     ReconnectResync::Complete
+}
+
+fn schedule_failed_resync(runtime: &mut Runtime, info: &SessionInfo) {
+    let now = Instant::now();
+    if let Some(retry) = runtime.failed_resyncs.get_mut(&info.id) {
+        retry.info = info.clone();
+        retry.next_attempt = now;
+    } else {
+        runtime
+            .failed_resyncs
+            .insert(info.id.clone(), FailedResync::new(info.clone()));
+    }
+}
+#[derive(Debug)]
+enum FailedResyncPlan {
+    Wait(Duration),
+    Attempt {
+        native_id: String,
+        info: Box<SessionInfo>,
+        token: mapper::DetailToken,
+    },
+}
+
+/// Retries only tracked sessions whose reconnect message observation failed.
+/// The lane has one worker, is gated on a live replacement SSE subscription,
+/// and reuses the existing detail generation plus response watermark. Its
+/// pre-fetch token therefore rejects a response superseded by SSE, another
+/// detail response, or a later reconnect resync.
+async fn run_failed_resync_retry_loop(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    sink: UnboundedSender<SessionEvent>,
+) {
+    let mut stop_rx = shared.stop.subscribe();
+    let mut ready_rx = shared.sse_ready.subscribe();
+    let mut wake_rx = shared.retry_wake.subscribe();
+
+    loop {
+        if *stop_rx.borrow() {
+            return;
+        }
+        if !*ready_rx.borrow() {
+            tokio::select! {
+                _ = stop_rx.changed() => return,
+                result = ready_rx.changed() => {
+                    if result.is_err() {
+                        return;
+                    }
+                }
+            }
+            continue;
+        }
+
+        let plan = {
+            let mut runtime = shared.lock();
+            if runtime.stopped {
+                return;
+            }
+            let now = Instant::now();
+            let candidate = runtime
+                .failed_resyncs
+                .iter()
+                .min_by_key(|(_, retry)| retry.next_attempt)
+                .map(|(native_id, retry)| {
+                    (native_id.clone(), retry.next_attempt, retry.info.clone())
+                });
+            match candidate {
+                Some((native_id, next_attempt, info)) if next_attempt > now => {
+                    Some(FailedResyncPlan::Wait(next_attempt.duration_since(now)))
+                }
+                Some((native_id, _next_attempt, info)) => {
+                    let snapshot = runtime.mapper.detail_snapshot(&native_id);
+                    match runtime.mapper.begin_detail_refresh_at(&native_id, snapshot) {
+                        Some(refresh) => Some(FailedResyncPlan::Attempt {
+                            native_id,
+                            info: Box::new(info),
+                            token: refresh.token,
+                        }),
+                        None => {
+                            runtime.failed_resyncs.remove(&native_id);
+                            None
+                        }
+                    }
+                }
+                None => None,
+            }
+        };
+
+        match plan {
+            None => {
+                tokio::select! {
+                    _ = stop_rx.changed() => return,
+                    result = ready_rx.changed() => {
+                        if result.is_err() {
+                            return;
+                        }
+                    }
+                    result = wake_rx.changed() => {
+                        if result.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            Some(FailedResyncPlan::Wait(wait)) => {
+                tokio::select! {
+                    _ = stop_rx.changed() => return,
+                    result = ready_rx.changed() => {
+                        if result.is_err() {
+                            return;
+                        }
+                    }
+                    result = wake_rx.changed() => {
+                        if result.is_err() {
+                            return;
+                        }
+                    }
+                    _ = tokio::time::sleep(wait) => {}
+                }
+            }
+            Some(FailedResyncPlan::Attempt {
+                native_id,
+                info,
+                token,
+            }) => {
+                let result = tokio::select! {
+                    _ = stop_rx.changed() => return,
+                    result = resync_message_fetch(&client, &native_id) => result,
+                };
+                let mut runtime = shared.lock();
+                if runtime.stopped {
+                    return;
+                }
+                match result {
+                    Ok(messages) => {
+                        let observation = RestObservation::Detail {
+                            native_id: native_id.clone(),
+                            token,
+                            info: Ok(*info),
+                            messages,
+                            observed_at: Timestamp::now(),
+                        };
+                        let output = runtime.mapper.map_rest_observation(observation);
+                        let accepted = !output.events.is_empty();
+                        if commit_and_signal(&shared, &mut runtime, &output, &sink) {
+                            return;
+                        }
+                        if accepted {
+                            runtime.failed_resyncs.remove(&native_id);
+                        } else if let Some(retry) = runtime.failed_resyncs.get_mut(&native_id) {
+                            retry.next_attempt = Instant::now() + retry.backoff;
+                            retry.backoff =
+                                (retry.backoff * 2).min(FAILED_RESYNC_RETRY_MAX_BACKOFF);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[dashboard] opencode adapter: failed resync retry failed for {}: {e}",
+                            native_id
+                        );
+                        if let Some(retry) = runtime.failed_resyncs.get_mut(&native_id) {
+                            retry.next_attempt = Instant::now() + retry.backoff;
+                            retry.backoff =
+                                (retry.backoff * 2).min(FAILED_RESYNC_RETRY_MAX_BACKOFF);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// T10-corrected probe-then-fetch message shape for one resync-listed

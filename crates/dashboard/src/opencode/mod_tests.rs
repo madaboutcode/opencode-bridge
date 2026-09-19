@@ -295,6 +295,122 @@ async fn reconnect_ordering_fixture(
     )
 }
 
+/// Serves a reconnect list with one healthy and one selectively failing
+/// message endpoint. `bad_mode`: 0 returns persistent 500s, 1 blocks the
+/// first failing probe until `release_bad`, and 2 returns the supplied
+/// successful message body.
+async fn selective_resync_fixture(
+    sessions_body: serde_json::Value,
+    healthy_messages: serde_json::Value,
+    failed_messages: serde_json::Value,
+) -> (
+    String,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    Arc<AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let reached_tx = Arc::new(std::sync::Mutex::new(Some(reached_tx)));
+    let (release_tx, release_rx) = oneshot::channel();
+    let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
+    let sse_hits = Arc::new(AtomicUsize::new(0));
+    let bad_calls = Arc::new(AtomicUsize::new(0));
+    let bad_mode = Arc::new(AtomicUsize::new(0));
+    let task = {
+        let sse_hits = Arc::clone(&sse_hits);
+        let bad_calls = Arc::clone(&bad_calls);
+        let bad_mode = Arc::clone(&bad_mode);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let sessions_body = sessions_body.clone();
+                let healthy_messages = healthy_messages.clone();
+                let failed_messages = failed_messages.clone();
+                let reached_tx = Arc::clone(&reached_tx);
+                let release_rx = Arc::clone(&release_rx);
+                let sse_hits = Arc::clone(&sse_hits);
+                let bad_calls = Arc::clone(&bad_calls);
+                let bad_mode = Arc::clone(&bad_mode);
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buffer = [0_u8; 1024];
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let Ok(read) = stream.read(&mut buffer).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buffer[..read]);
+                    }
+                    let path = String::from_utf8_lossy(&request)
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_string();
+                    if path == "/api/event" {
+                        sse_hits.fetch_add(1, Ordering::SeqCst);
+                        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(response.as_bytes()).await;
+                        return;
+                    }
+                    let (status, body) = if path == "/api/session?limit=500" {
+                        ("200 OK", sessions_body)
+                    } else if path.starts_with("/api/session/good/message") {
+                        ("200 OK", healthy_messages)
+                    } else if path.contains("bad/message") {
+                        let call = bad_calls.fetch_add(1, Ordering::SeqCst);
+                        if call == 0 && bad_mode.load(Ordering::SeqCst) == 1 {
+                            reached_tx
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .expect("single blocked failing probe")
+                                .send(())
+                                .expect("race test still waiting for failing probe");
+                            let receiver =
+                                release_rx.lock().unwrap().take().expect("single release");
+                            receiver.await.expect("release failing probe");
+                        }
+                        if bad_mode.load(Ordering::SeqCst) == 2 {
+                            ("200 OK", failed_messages)
+                        } else {
+                            ("500 Internal Server Error", serde_json::json!({"data": []}))
+                        }
+                    } else {
+                        ("200 OK", serde_json::json!({"data": []}))
+                    };
+                    let body = body.to_string();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(), body
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        })
+    };
+    (
+        format!("http://{address}/api"),
+        sse_hits,
+        bad_calls,
+        reached_rx,
+        release_tx,
+        bad_mode,
+        task,
+    )
+}
+
 async fn controlled_detail_server(
     stale: SessionInfo,
     fresh: SessionInfo,
@@ -851,10 +967,10 @@ async fn reconnect_resync_fully_completes_before_the_new_sse_subscription_begins
     server.abort();
 }
 
-/// A failed REST attempt is not a completed resync. The loop must retry REST
+/// A global list failure is not a completed resync. The loop must retry REST
 /// while remaining disconnected rather than opening SSE with partial state.
 #[tokio::test]
-async fn reconnect_resync_failure_is_retried_before_sse_resubscription() {
+async fn reconnect_resync_global_list_failure_is_retried_before_sse_resubscription() {
     let (base_url, reached_retry, release_retry, sse_hits, server) =
         reconnect_ordering_fixture(serde_json::json!({"data": []}), true).await;
     let client = Arc::new(Client::new(
@@ -890,5 +1006,239 @@ async fn reconnect_resync_failure_is_retried_before_sse_resubscription() {
     .expect("timed out waiting for SSE after successful resync retry");
 
     loop_handle.abort();
+    server.abort();
+}
+/// A selective message failure must not discard healthy reconnect observations
+/// or withhold the replacement global SSE subscription. Both routes are
+/// already tracked so the failing route's last publication can be observed
+/// staying unchanged.
+#[tokio::test]
+async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
+    let healthy = info("good", Some("success"), Some(10), 10, 1);
+    let failed = info("bad", Some("success"), Some(10), 10, 1);
+    let new_failed = info("newbad", Some("success"), Some(10), 10, 1);
+    let messages = wire_messages(&finished_messages("current"));
+    let (base_url, sse_hits, bad_calls, _reached, _release, _bad_mode, server) =
+        selective_resync_fixture(
+            serde_json::json!({
+                "data": [wire_info(&healthy), wire_info(&failed), wire_info(&new_failed)]
+            }),
+            serde_json::json!({"data": messages.clone()}),
+            serde_json::json!({"data": messages}),
+        )
+        .await;
+    let client = Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ));
+    let (health, _, _receiver) = health_channel();
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    {
+        let mut runtime = shared.lock();
+        assert!(admit_route(&mut runtime, "good", &healthy, false));
+        assert!(admit_route(&mut runtime, "bad", &failed, false));
+        for (native_id, session) in [("good", &healthy), ("bad", &failed)] {
+            let output = runtime.mapper.resync_session(
+                native_id,
+                session,
+                &MessageFetch::Succeeded(finished_messages("prior")),
+                Timestamp::now(),
+            );
+            assert!(!commit_and_signal(&shared, &mut runtime, &output, &tx));
+        }
+    }
+    while rx.try_recv().is_ok() {}
+
+    let loop_handle = tokio::spawn(run_sse_loop(
+        Arc::clone(&client),
+        Arc::clone(&shared),
+        tx,
+        health,
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while sse_hits.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("selective failure withheld the replacement SSE subscription");
+    assert!(
+        bad_calls.load(Ordering::SeqCst) > 0,
+        "the failing session's message endpoint was not observed"
+    );
+    assert!(
+        shared.lock().mapper.key_for_native("newbad").is_none(),
+        "a newly listed session with an unavailable message observation was admitted"
+    );
+
+    let mut healthy_publications = 0;
+    let mut failed_publications = 0;
+    while let Ok(event) = rx.try_recv() {
+        let SessionEvent::Snapshot(snapshot) = event else {
+            continue;
+        };
+        if snapshot.session_id == SessionId::new(KIND, "good") {
+            healthy_publications += 1;
+        } else if snapshot.session_id == SessionId::new(KIND, "bad") {
+            failed_publications += 1;
+        }
+    }
+    assert!(
+        healthy_publications > 0,
+        "healthy reconnect observation was not published"
+    );
+    assert_eq!(
+        failed_publications, 0,
+        "failed tracked session received a replacement observation"
+    );
+    loop_handle.abort();
+    server.abort();
+}
+
+/// A tracked selective failure retries after SSE is ready and converges after
+/// endpoint recovery without another disconnect.
+#[tokio::test]
+async fn selective_reconnect_failure_retries_after_recovery() {
+    let failed = info("bad", Some("success"), Some(10), 10, 1);
+    let messages = wire_messages(&finished_messages("recovered"));
+    let (base_url, _sse_hits, bad_calls, _reached, _release, bad_mode, server) =
+        selective_resync_fixture(
+            serde_json::json!({"data": [wire_info(&failed)]}),
+            serde_json::json!({"data": messages.clone()}),
+            serde_json::json!({"data": messages}),
+        )
+        .await;
+    let client = Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ));
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    {
+        let mut runtime = shared.lock();
+        assert!(admit_route(&mut runtime, "bad", &failed, false));
+        let output = runtime.mapper.resync_session(
+            "bad",
+            &failed,
+            &MessageFetch::Succeeded(finished_messages("prior")),
+            Timestamp::now(),
+        );
+        assert!(!commit_and_signal(&shared, &mut runtime, &output, &tx));
+        runtime
+            .failed_resyncs
+            .insert("bad".to_string(), FailedResync::new(failed.clone()));
+    }
+    while rx.try_recv().is_ok() {}
+    let retry_handle = tokio::spawn(run_failed_resync_retry_loop(
+        Arc::clone(&client),
+        Arc::clone(&shared),
+        tx,
+    ));
+    shared.sse_ready.send_replace(true);
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    assert!(
+        bad_calls.load(Ordering::SeqCst) <= 2,
+        "persistent failure exceeded the bounded retry cadence"
+    );
+    bad_mode.store(2, Ordering::SeqCst);
+    let recovered = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let Ok(SessionEvent::Snapshot(snapshot)) = rx.try_recv() {
+                if snapshot.session_id == SessionId::new(KIND, "bad") {
+                    break true;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("retry lane did not converge after endpoint recovery");
+    assert!(recovered);
+    assert!(bad_calls.load(Ordering::SeqCst) >= 2);
+    shared.stop.send_replace(true);
+    retry_handle.abort();
+    server.abort();
+}
+
+/// A delayed retry response is rejected by the existing response watermark
+/// after a newer resync write for the same route.
+#[tokio::test]
+async fn delayed_selective_retry_cannot_overwrite_newer_resync() {
+    let failed = info("bad", Some("success"), Some(10), 10, 1);
+    let messages = wire_messages(&finished_messages("retry"));
+    let (base_url, _sse_hits, _bad_calls, reached, release, bad_mode, server) =
+        selective_resync_fixture(
+            serde_json::json!({"data": [wire_info(&failed)]}),
+            serde_json::json!({"data": messages.clone()}),
+            serde_json::json!({"data": messages.clone()}),
+        )
+        .await;
+    let client = Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ));
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    {
+        let mut runtime = shared.lock();
+        assert!(admit_route(&mut runtime, "bad", &failed, false));
+        let output = runtime.mapper.resync_session(
+            "bad",
+            &failed,
+            &MessageFetch::Succeeded(finished_messages("prior")),
+            Timestamp::now(),
+        );
+        assert!(!commit_and_signal(&shared, &mut runtime, &output, &tx));
+        runtime
+            .failed_resyncs
+            .insert("bad".to_string(), FailedResync::new(failed.clone()));
+    }
+    while rx.try_recv().is_ok() {}
+    let retry_sink = tx.clone();
+    let retry_handle = tokio::spawn(run_failed_resync_retry_loop(
+        Arc::clone(&client),
+        Arc::clone(&shared),
+        retry_sink,
+    ));
+    bad_mode.store(1, Ordering::SeqCst);
+    shared.sse_ready.send_replace(true);
+    tokio::time::timeout(std::time::Duration::from_secs(2), reached)
+        .await
+        .expect("retry did not start its blocked message probe")
+        .expect("retry fixture dropped before blocking");
+
+    {
+        let mut runtime = shared.lock();
+        let output = runtime.mapper.resync_session(
+            "bad",
+            &failed,
+            &MessageFetch::Succeeded(finished_messages("newer")),
+            Timestamp::now(),
+        );
+        assert!(!commit_and_signal(&shared, &mut runtime, &output, &tx));
+    }
+    while rx.try_recv().is_ok() {}
+    bad_mode.store(2, Ordering::SeqCst);
+    release.send(()).expect("release delayed retry response");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        rx.try_recv().is_err(),
+        "stale retry response overwrote newer resync truth"
+    );
+    shared.stop.send_replace(true);
+    retry_handle.abort();
     server.abort();
 }

@@ -209,6 +209,7 @@ pub(crate) struct DetailToken {
     generation: u64,
     input_watermark: u64,
     sweep_watermark: u64,
+    response_watermark: u64,
     admission_generation: u64,
     key: SessionKey,
 }
@@ -749,6 +750,7 @@ impl OpenCodeRefreshFence {
             generation: session.detail_generation,
             input_watermark: session.input_watermark,
             sweep_watermark: session.sweep_watermark,
+            response_watermark: session.response_watermark,
             admission_generation: session.admission_generation,
             key: session.key,
         };
@@ -782,6 +784,7 @@ impl OpenCodeRefreshFence {
             admission_generation,
             input_watermark,
             sweep_watermark,
+            response_watermark,
             ..
         } = snapshot
         else {
@@ -803,6 +806,7 @@ impl OpenCodeRefreshFence {
             generation: session.detail_generation,
             input_watermark,
             sweep_watermark,
+            response_watermark,
             admission_generation,
             key,
         };
@@ -921,6 +925,7 @@ impl OpenCodeRefreshFence {
             && session.detail_generation == token.generation
             && session.input_watermark == token.input_watermark
             && session.sweep_watermark == token.sweep_watermark
+            && session.response_watermark == token.response_watermark
             && session.admission_generation == token.admission_generation
             && session.key == token.key
             && token.operation_seq > session.last_detail_commit
