@@ -109,3 +109,15 @@ Why: durable evidence must not retain a known false premise for later tasks — 
 Limitations: the false-Running behavior is pre-existing sweep/mapper behavior, not introduced by T11; it is owned by a separate pre-T13 task, T13c, not by T11's remediation.
 
 Reversal: none — this restates evidence, not a provisional choice.
+
+## APPROVAL: 2026-09-19 — Ajeesh's ruling on unavailable-observation behavior (T13c profile challenge)
+
+Considered: what a session should display when its message observation is unavailable (fetch failed or omitted) while session listing and SSE remain healthy. Current code infers running-ness from the absence (`ObservedTurn::OpenNow`), which can show a finished session as Running; `client.md` R4's own rule ("a failed response changes nothing") instead preserves prior state, which can show a running session as its stale prior state, typically Idle. The advisor withheld T13c's Review Frame as a profile challenge: both "No false state" and "No lost attention signal" are non-deferrable in delivery-profile v1, and neither existing behavior satisfies both.
+
+Chosen (Ajeesh, 2026-09-19, explicit): introduce an observable unknown/degraded per-session state that neither fabricates Running nor hides the session as an ordinary Idle row. Material posture change: adds user-visible scope (session state model, TUI card rendering, `--json` DTO, specs naming the new state) and amends the delivery profile's treatment of an unavailable observation.
+
+Why: it is the only posture that satisfies both non-deferrable bars at once; the alternatives each knowingly violate one — preserve-prior-state can hide a session that is actually running, and conservative assume-running reports a finished session as busy.
+
+Limitations: T13c's scope grows beyond the mapper/mod ownership originally drafted (owned now: state/snapshot model, render path, JSON DTO, specs). The per-session marker must remain distinct from the existing global connection-health marker (`◐ opencode-degraded`). Entry and exit conditions are the contract's business, not this entry's.
+
+Reversal: reopens if the marker proves indistinguishable from Idle in practice (missable the same way), or if rendering it disturbs the existing attention badges' meaning.
