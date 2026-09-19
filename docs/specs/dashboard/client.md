@@ -301,14 +301,14 @@ final on-screen form.
   past a threshold as stale rather than assuming it is still accurate forever.
   An evidenced open turn/tool is the explicit exception described below: it
   remains publication-fresh until its own terminal, even if that terminal is
-  lost. The opencode adapter gets a free safety net from its own 60-second
-  REST reconcile sweep (R4) and, since T11, from its reconnect-triggered
-  resync: a dropped SSE connection self-corrects as soon as the adapter
-  reconnects (idle-timeout-driven, typically within 60s), not only on the
-  next independent sweep tick. The opt-in Claude hook adapter is push-only:
-  it has no REST to reconcile
-  against, so this rule is what keeps its sessions from freezing on a
-  missed message forever. The core's active-window reclassification (R3)
+  lost. The opencode adapter's former 60-second REST reconcile sweep is now a
+  temporary non-mutating divergence checker (R4): it observes and logs whether
+  reactive state agrees with REST but never repairs, admits, or publishes.
+  A dropped SSE connection self-corrects through the reconnect-triggered
+  resync (idle-timeout-driven, typically within 60s), not through that checker.
+  The opt-in Claude hook adapter is push-only: it has no REST to reconcile
+  against, so this rule is what keeps its sessions from freezing on a missed
+  message forever. The core's active-window reclassification (R3)
   currently treats long-quiet Claude sessions as idle; the adapter itself
   records receipt timestamps and removes nothing.
 
@@ -324,9 +324,8 @@ final on-screen form.
   [REVIEW: OPEN, see requirements doc — the exact staleness threshold and
   its on-screen treatment (dimmed? a distinct status? dropped from view
   entirely?) are not decided. T05 owns the final policy and its evidence.
-  Not urgent for V1 since the opencode adapter's reconcile sweep already
-  covers it in practice; this becomes load-bearing once the opt-in Claude
-  adapter is enabled.]
+  The opencode divergence checker is diagnostic only and does not repair stale
+  state; this becomes load-bearing once the opt-in Claude adapter is enabled.]
 
   Cross-reference: `visuals.md` R6.8's naming-claim scheme depends on
   whatever this rule eventually decides — both claim layers there (project→
@@ -425,8 +424,18 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
 - **R4** — The opencode adapter fetches sessions via one
   `GET /api/session?limit=500` request (no cursor pagination is implemented)
   and per-session details on zoom, then keeps them live via `GET
-  /api/event` SSE plus a 60-second periodic reconcile sweep, emitting
-  session snapshots (R1.4) from the result. On every SSE reconnect (T11:
+  /api/event` SSE plus a fixed 60-second **non-mutating divergence checker**.
+  The checker repeats enumeration and newest-message probes, compares each
+  REST observation with the maintained projection, and logs
+  `UNDER-REPORT`, `OVER-REPORT`, `INCOMPARABLE`, `SUPERSEDED`, and
+  `UNRESOLVED` samples plus cumulative coverage to stderr. It never admits a
+  route, publishes a snapshot, changes observation markers, updates health, or
+  advances a fence/generation. A sample whose existing reactive
+  `input_watermark`/detail snapshot changes during the REST observation is
+  `SUPERSEDED` and emits no directional finding. An unavailable probe is
+  `INCOMPARABLE`, never agreement or divergence; a successful REST observation
+  against maintained `Unknown` is `UNRESOLVED`.
+  On every SSE reconnect (T11:
   `tasks/2026-09-19-invariant-rebuild-completion/contracts/
   T11-reconnect-resync-mechanism.md`), the adapter tears down the old
   connection and lists sessions through the same unfiltered call cold start
@@ -440,12 +449,34 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   replacement SSE subscription opens; those retries never delay or recycle
   the global subscription. REST and SSE phases of the reconnect itself never
   run concurrently.
-  Correctness comes from the polling/sweep and reconnect-resync sides; SSE
-  exists for latency, not as the sole source of
-  truth (same pattern as the existing MCP bridge, `SPEC.md:7`). This
-  reconcile mechanism exists only because opencode happens to expose a
-  pollable REST API — a push-only adapter (e.g. a hook-based harness) has no
-  equivalent and relies on R1.7's staleness rule instead.
+  Correctness comes from the reactive SSE and reconnect-resync paths; the
+  checker is a temporary falsification instrument, not a repair mechanism.
+  This diagnostic exists only because opencode exposes a pollable REST API — a
+  push-only adapter (e.g. a hook-based harness) has no equivalent and relies
+  on R1.7's staleness rule instead.
+  Every accepted SSE input, detail request, and reconnect resync participates
+  in one adapter-owned local monotonic operation order. A newer SSE input for
+  a session invalidates an older detail response; a newer detail request
+  invalidates its predecessor; and reconnect resync advances the existing
+  response watermark. Acceptance and snapshot publication occur on one
+  serialized adapter commit path. A failed, malformed, or superseded
+  response changes nothing and emits no snapshot or gone message. The
+  checker reads the existing detail snapshot (including the SSE-advanced
+  `input_watermark`) before and after its observation and never mints a
+  competing ordering token.
+
+  A list response may prove absence only in the reactive reconnect path when
+  it is the newest valid, complete resync and no newer per-session SSE/detail
+  input supersedes it. A response at the current 500-record limit is treated
+  as potentially capped: listed sessions may update, but absence produces no
+  gone message. The checker does not infer absence from an unlisted route.
+  After a valid gone message, late SSE alone cannot recreate the session; a
+  current successful REST detail response proving existence can re-admit it.
+  REST observations can update descriptor and turn facts but never fabricate a
+  per-tool completion. Observation fields distinguish “not established” from
+  “explicitly absent”: a failed/omitted dependent fetch preserves existing
+  content, while a successful current response may explicitly clear content it
+  proves absent.
 
   SSE and REST ordering remains entirely private to this adapter. Every valid
   session-scoped SSE frame carries OpenCode's durable per-session sequence.
@@ -455,23 +486,6 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   Even an otherwise ignored event kind advances this private source watermark,
   preventing an older lifecycle frame from arriving behind it.
 
-  Every accepted SSE input, detail request, and list sweep also participates in one adapter-owned
-  local monotonic operation order. A newer SSE input for a session invalidates an
-  older detail response; a newer detail request invalidates its predecessor;
-  and a newer sweep invalidates an older list response. Acceptance and snapshot
-  publication occur on one serialized adapter commit path. A failed, malformed,
-  or superseded response changes nothing and emits no snapshot or gone message.
-
-  A list response may prove absence only when it is the newest valid, complete
-  sweep and no newer per-session SSE/detail input supersedes it. A response at
-  the current 500-record limit is treated as potentially capped: listed
-  sessions may update, but absence produces no gone message. After a valid gone
-  message, late SSE alone cannot recreate the session; a current successful
-  REST detail response proving existence can re-admit it. REST observations can
-  update descriptor and turn facts but never fabricate a per-tool completion.
-  Observation fields distinguish “not established” from “explicitly absent”:
-  a failed/omitted dependent fetch preserves existing content, while a
-  successful current response may explicitly clear content it proves absent.
 
   A REST response can establish that a turn is open now without establishing
   when it actually started. If an exact SSE start is already known, that basis

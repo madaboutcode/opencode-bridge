@@ -32,7 +32,7 @@ use super::comparable;
 
 /// R13's `schema_version` — bump only alongside a breaking field/type/
 /// semantic change (R15).
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// The five states a consumer can see (R22). `Unknown` is an explicit
 /// unavailable-observation marker; it is not folded into `Idle`.
@@ -219,7 +219,6 @@ pub struct LayoutDto {
 pub enum OpencodeStateDto {
     SseLive,
     SseReconnecting,
-    SweepOnly,
     Unavailable,
 }
 
@@ -228,7 +227,6 @@ impl From<OpencodeState> for OpencodeStateDto {
         match state {
             OpencodeState::SseLive => OpencodeStateDto::SseLive,
             OpencodeState::SseReconnecting => OpencodeStateDto::SseReconnecting,
-            OpencodeState::SweepOnly => OpencodeStateDto::SweepOnly,
             OpencodeState::Unavailable => OpencodeStateDto::Unavailable,
         }
     }
@@ -250,18 +248,16 @@ impl From<ClaudeState> for ClaudeStateDto {
     }
 }
 
-/// R30's OpenCode health facet. `frame_at`/`sweep_at` are derived from the
-/// caller's own `now` (epoch ms) minus `HealthSnapshot`'s monotonic
-/// `Duration` age — `HealthSnapshot` itself carries no wall-clock timestamp
-/// (`std::time::Instant` has none to give), so this is the DTO's own unit
-/// conversion, not a second health derivation.
+/// R30's OpenCode health facet. `frame_at` is derived from the caller's own
+/// `now` (epoch ms) minus `HealthSnapshot`'s monotonic `Duration` age —
+/// `HealthSnapshot` itself carries no wall-clock timestamp (`std::time::Instant`
+/// has none to give), so this is the DTO's own unit conversion, not a second
+/// health derivation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct OpencodeHealthDto {
     pub state: OpencodeStateDto,
     pub frame_age_secs: Option<u64>,
     pub frame_at: Option<i64>,
-    pub sweep_age_secs: Option<u64>,
-    pub sweep_at: Option<i64>,
 }
 
 /// R30's Claude health facet. `envelope_age_secs`/`envelope_at` mirror
@@ -490,8 +486,6 @@ fn health_dto(core: &comparable::HealthCore, health: &HealthSnapshot, now: Times
             state: core.opencode.state,
             frame_age_secs: health.frame_age.map(|d| d.as_secs()),
             frame_at: health.frame_age.map(|d| epoch_millis_ago(now, d)),
-            sweep_age_secs: health.sweep_age.map(|d| d.as_secs()),
-            sweep_at: health.sweep_age.map(|d| epoch_millis_ago(now, d)),
         },
         claude: ClaudeHealthDto {
             state: core.claude.state,
@@ -643,7 +637,6 @@ mod tests {
             opencode_state: OpencodeState::SseLive,
             claude_state: ClaudeState::Listening,
             frame_age: Some(Duration::from_secs(3)),
-            sweep_age: Some(Duration::from_secs(30)),
             claude_envelope_age: None,
         }
     }
@@ -793,7 +786,7 @@ mod tests {
             "0.1.0-test",
         );
 
-        assert_eq!(record.schema_version, 2);
+        assert_eq!(record.schema_version, 3);
         assert_eq!(record.record_type, "snapshot");
         assert_eq!(record.sequence, 1);
 
@@ -953,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_serializes_as_2() {
+    fn schema_version_serializes_as_3() {
         let (sessions, now) = multi_project_fixture();
         let naming = claimed_naming(&sessions);
         let record = build_snapshot(
@@ -967,7 +960,7 @@ mod tests {
         );
 
         let value = serde_json::to_value(&record).expect("serialize snapshot record");
-        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["schema_version"], 3);
         assert_eq!(value["type"], "snapshot");
     }
 
@@ -1053,14 +1046,14 @@ mod tests {
             now,
         );
 
-        assert_eq!(record.schema_version, 2);
+        assert_eq!(record.schema_version, 3);
         assert_eq!(record.record_type, "error");
         assert_eq!(record.sequence, 3);
         assert_eq!(record.agentgrid_version, "0.1.0-test");
         assert_eq!(record.message, "adapter channel disconnected");
 
         let value = serde_json::to_value(&record).expect("serialize error record");
-        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["schema_version"], 3);
         assert_eq!(value["type"], "error");
         assert_eq!(value["sequence"], 3);
         assert!(value["emitted_at"].as_str().is_some_and(|s| !s.is_empty()));
@@ -1075,13 +1068,13 @@ mod tests {
         let now = Timestamp::from_epoch_millis(1_000_000);
         let record = build_shutdown(4, "0.1.0-test", now);
 
-        assert_eq!(record.schema_version, 2);
+        assert_eq!(record.schema_version, 3);
         assert_eq!(record.record_type, "shutdown");
         assert_eq!(record.sequence, 4);
         assert_eq!(record.agentgrid_version, "0.1.0-test");
 
         let value = serde_json::to_value(&record).expect("serialize shutdown record");
-        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["schema_version"], 3);
         assert_eq!(value["type"], "shutdown");
         assert_eq!(value["sequence"], 4);
         assert!(value["emitted_at"].as_str().is_some_and(|s| !s.is_empty()));

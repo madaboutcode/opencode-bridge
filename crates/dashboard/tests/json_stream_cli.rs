@@ -80,7 +80,7 @@ fn json_flag_emits_one_snapshot_line_and_exits_zero_on_sigint() {
 
     let value: serde_json::Value =
         serde_json::from_str(line.trim_end()).expect("first stdout line must be valid JSON");
-    assert_eq!(value["schema_version"], 2, "R13 envelope: schema_version");
+    assert_eq!(value["schema_version"], 3, "R13 envelope: schema_version");
     assert_eq!(value["type"], "snapshot", "R13 envelope: type");
     assert_eq!(value["sequence"], 1, "R13 envelope: sequence");
     assert!(

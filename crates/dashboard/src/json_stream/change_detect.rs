@@ -123,7 +123,6 @@ mod tests {
             opencode_state: opencode,
             claude_state: claude,
             frame_age: Some(Duration::from_secs(3)),
-            sweep_age: Some(Duration::from_secs(30)),
             claude_envelope_age: None,
         }
     }
@@ -409,7 +408,7 @@ mod tests {
             sessions,
             &naming,
             Window::Minutes(15),
-            &health_snapshot(OpencodeState::SweepOnly, ClaudeState::Listening),
+            &health_snapshot(OpencodeState::SseReconnecting, ClaudeState::Listening),
             now,
         );
 

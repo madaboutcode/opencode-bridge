@@ -8,27 +8,40 @@
 //!
 //! Mechanism (R4): `GET /api/session` (paginated — see the "no pagination
 //! loop yet" note on [`OpencodeAdapter::run`] below) for cold-start discovery,
-//! `GET /api/event` SSE for latency, and — while T13/T14 have not retired it —
-//! a fixed 60-second reconcile sweep for staleness and admission. The SSE task
-//! runs a full `list_sessions()` resync on every reconnect
-//! ([`run_reconnect_resync`]), replacing those two sweep roles for reconnects.
+//! `GET /api/event` SSE for latency, and — while T14 has not retired it — a
+//! fixed 60-second divergence checker. The checker repeats the session
+//! enumeration and newest-message probe without admitting routes, publishing
+//! snapshots, or updating health; it compares each REST result with the
+//! maintained state and logs coverage to stderr.
+//! The SSE task runs a full `list_sessions()` resync on every reconnect
+//! ([`run_reconnect_resync`]), replacing the old sweep's staleness and
+//! admission roles for reconnects.
 //! Permission events carry no sequence number, so one deliberately retained
 //! periodic REST dependency remains: [`run_permission_reconcile_loop`] checks
-//! the permission lane for the currently tracked session set without doing its
-//! own session enumeration (R4; T07/T09 and the bridge precedent recorded in
-//! `tasks/2026-09-19-invariant-rebuild-completion/decisions.md`).
+//! the permission lane for the currently tracked session set without doing
+//! its own session enumeration (R4; T07/T09 and the bridge precedent recorded
+//! in `tasks/2026-09-19-invariant-rebuild-completion/decisions.md`).
 //!
-//! CONTRACT: OpenCode adapter mutating-writer ordering (`client.md` R4)
+//! CONTRACT: OpenCode adapter mutating-writer ordering and divergence checker
+//! (`client.md` R4)
 //!
 //! GUARANTEES:
 //!   - Every mapper/registry/publication commit is serialized by [`Shared`]'s
 //!     one runtime mutex. Network requests may overlap; the ordering seams
 //!     below decide whether their results may commit.
+//!   - The temporary divergence checker is read-only by construction: it
+//!     reads maintained projections and [`mapper::DetailSnapshot`] fences
+//!     before and after each REST observation, and never admits, publishes,
+//!     updates health, or advances any generation/fence/watch.
+//!   - A checker sample whose existing detail snapshot changes across the
+//!     REST observation is `SUPERSEDED` and emits no directional divergence.
+//!     The snapshot includes the existing `input_watermark`, which advances
+//!     on accepted SSE input, plus the response/detail/sweep fence state.
 //!   - Reconnect resync is serialized with the old and new SSE streams inside
 //!     `run_sse_loop`. It replaces successfully observed routes and advances
-//!     the existing response watermark, invalidating sweep, permission, and
-//!     failed-session retry baselines captured before the resync. It allocates
-//!     no competing fence token.
+//!     the existing response watermark, invalidating permission and failed-
+//!     session retry baselines captured before the resync. It allocates no
+//!     competing fence token.
 //!   - A per-session message failure leaves a tracked route's last committed
 //!     snapshot unchanged, excludes an unobservable new route from admission,
 //!     and queues only tracked failures for the single capped retry lane that
@@ -43,18 +56,19 @@
 //!     sub-response and the periodic permission loop order against each other
 //!     with `PermissionLane`'s generation; their permission-only writes are
 //!     field-disjoint from status/metadata.
-//!   - The transitional reconcile sweep remains the sole owner of sweep
-//!     fencing while it exists. Its status/metadata writes are field-disjoint
-//!     from permission state; a committed sweep response invalidates an older
-//!     permission fetch, while permission commits do not alter sweep baselines.
-//!     The sweep no longer fetches or applies permission state.
+//!   - The existing sweep fence remains in the mapper for its independently
+//!     owned REST/re-admission proof and detail-supersession invariants; the
+//!     checker does not mint or advance it. T14 may remove only checker-local
+//!     code, not this independently owned ordering seam.
 //!   - The periodic permission loop snapshots only currently tracked native
 //!     routes. It never calls `list_sessions()` and cannot admit a route.
 //!
 //! EXPECTS:
-//!   - Removing the transitional sweep must preserve the independently owned
+//!   - Removing the temporary checker must preserve the independently owned
 //!     SSE detail fence and the response/permission ordering used by the
 //!     retained permission loop.
+//!   - Checker reads do not resolve project identity, touch failed-resync
+//!     retry state, publish through the shell, or send on any runtime watch.
 //!
 //! T08 wires this runtime onto the sealed T06 [`mapper::OpenCodeIngressMapper`]
 //! and the shared `session_state` registry/publication seam
@@ -62,14 +76,15 @@
 //! [`Runtime`] holds the mapper, the [`crate::session_state::SessionRegistry`],
 //! the [`crate::session_state::PublicationShell`], and the project-identity
 //! cache.
+//!
 
 mod mapper;
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-
 use tokio::sync::{mpsc::UnboundedSender, watch};
 use tokio::task::JoinHandle;
 use tracing::Instrument;
@@ -84,7 +99,9 @@ use crate::session_state::{
     Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
     HEARTBEAT_INTERVAL,
 };
-use crate::snapshot::{HarnessKind, ProjectId, SessionId, Timestamp};
+use crate::snapshot::{
+    AttentionState, HarnessKind, ObservationStatus, ProjectId, SessionId, Timestamp,
+};
 
 use mapper::{
     HandoffError, MapperOutput, MessageFetch, OpenCodeIngressMapper, PermissionGate,
@@ -94,10 +111,10 @@ use mapper::{
 /// This adapter's harness tag (`client.md` R1.5/R1.8).
 pub(crate) const KIND: HarnessKind = HarnessKind("opencode");
 
-/// R4's periodic reconcile sweep interval — fixed, independent of SSE
-/// connection state (this is the whole point of the sweep: a dropped SSE
-/// connection self-heals here regardless of how it dropped).
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
+/// R4's temporary divergence-checker interval — fixed and independent of SSE
+/// connection state so the live instrument observes both healthy and broken
+/// reactive windows.
+const DIVERGENCE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 /// The sole periodic REST backstop retained after sweep retirement. Permission
 /// events have no sequence number, so a healthy-looking stream cannot reveal a
 /// dropped asked/replied frame. Sixty seconds preserves the existing maximum
@@ -178,19 +195,177 @@ impl Runtime {
         }
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaintainedTurn {
+    Absent,
+    Running,
+    Finished,
+    Unknown,
+}
 
-/// Shared handle the sweep/SSE/heartbeat/retry tasks all hold. `stop` is a
+impl MaintainedTurn {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Running => "running",
+            Self::Finished => "finished",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MaintainedSample {
+    turn: MaintainedTurn,
+    generation: mapper::DetailSnapshot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckerRestObservation {
+    Running,
+    Finished,
+    Unavailable(&'static str),
+}
+
+impl CheckerRestObservation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Finished => "finished",
+            Self::Unavailable(_) => "unavailable",
+        }
+    }
+
+    fn basis(self) -> &'static str {
+        match self {
+            Self::Running | Self::Finished => "latest-message probe succeeded",
+            Self::Unavailable(basis) => basis,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DivergenceClass {
+    Agree,
+    UnderReport,
+    OverReport,
+    Incomparable,
+    Superseded,
+    Unresolved,
+}
+
+impl DivergenceClass {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Agree => "AGREE",
+            Self::UnderReport => "UNDER-REPORT",
+            Self::OverReport => "OVER-REPORT",
+            Self::Incomparable => "INCOMPARABLE",
+            Self::Superseded => "SUPERSEDED",
+            Self::Unresolved => "UNRESOLVED",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct CheckerCoverage {
+    successful_comparisons: u64,
+    incomparable: u64,
+    superseded: u64,
+    unresolved: u64,
+    under_report: u64,
+    over_report: u64,
+    unresolved_since: HashMap<String, Instant>,
+    unresolved_seen: std::collections::HashSet<String>,
+}
+
+impl CheckerCoverage {
+    fn begin_pass(&mut self) {
+        self.unresolved_seen.clear();
+    }
+
+    fn record(&mut self, native_id: &str, class: DivergenceClass, observed_at: Instant) {
+        match class {
+            DivergenceClass::Agree => {
+                self.successful_comparisons += 1;
+                self.unresolved_since.remove(native_id);
+            }
+            DivergenceClass::UnderReport => {
+                self.successful_comparisons += 1;
+                self.under_report += 1;
+                self.unresolved_since.remove(native_id);
+            }
+            DivergenceClass::OverReport => {
+                self.successful_comparisons += 1;
+                self.over_report += 1;
+                self.unresolved_since.remove(native_id);
+            }
+            DivergenceClass::Incomparable => {
+                self.incomparable += 1;
+                self.unresolved_since.remove(native_id);
+            }
+            DivergenceClass::Superseded => {
+                self.superseded += 1;
+                self.unresolved_since.remove(native_id);
+            }
+            DivergenceClass::Unresolved => {
+                self.unresolved += 1;
+                self.unresolved_seen.insert(native_id.to_string());
+                self.unresolved_since
+                    .entry(native_id.to_string())
+                    .or_insert(observed_at);
+            }
+        }
+    }
+
+    fn finish_pass(&mut self) {
+        self.unresolved_since
+            .retain(|native_id, _| self.unresolved_seen.contains(native_id));
+    }
+
+    fn unresolved_persisting_ids(&self, now: Instant) -> Vec<String> {
+        let mut ids = self
+            .unresolved_since
+            .iter()
+            .filter(|(_, since)| {
+                now.saturating_duration_since(**since) > FAILED_RESYNC_RETRY_MAX_BACKOFF
+            })
+            .map(|(native_id, _)| native_id.clone())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    }
+
+    fn log_summary_to<W: Write + ?Sized>(&self, sink: &mut W) {
+        let persisting_ids = self.unresolved_persisting_ids(Instant::now());
+        let _ = writeln!(
+            sink,
+            "[dashboard] opencode divergence summary: successful_comparisons={} incomparable={} superseded={} unresolved={} under_report={} over_report={} unresolved_active={} unresolved_persisting={} unresolved_persisting_ids={persisting_ids:?}",
+            self.successful_comparisons,
+            self.incomparable,
+            self.superseded,
+            self.unresolved,
+            self.under_report,
+            self.over_report,
+            self.unresolved_since.len(),
+            persisting_ids.len(),
+        );
+    }
+}
+
+/// Shared handle the checker/SSE/heartbeat/retry tasks all hold. `stop` is a
 /// `watch` (not a `Notify`) deliberately: a watch value is always observable
 /// regardless of timing, so a task that only checks it occasionally (e.g.
-/// between SSE frames, or once per sweep) can never miss the transition —
-/// unlike `Notify`, whose wakeup is lost if nothing is waiting the instant
-/// it fires. The readiness watch prevents failed-session retries from running
+/// between SSE frames, or once per checker pass) can never miss the transition —
+/// unlike `Notify`, whose wakeup is lost if nothing is waiting the instant it
+/// fires. The readiness watch prevents failed-session retries from running
 /// while the replacement global SSE subscription is absent.
 struct Shared {
     runtime: Mutex<Runtime>,
     stop: watch::Sender<bool>,
     sse_ready: watch::Sender<bool>,
     retry_wake: watch::Sender<u64>,
+    initial_resync_done: watch::Sender<bool>,
 }
 
 impl Shared {
@@ -198,11 +373,13 @@ impl Shared {
         let (stop, _rx) = watch::channel(false);
         let (sse_ready, _rx) = watch::channel(false);
         let (retry_wake, _rx) = watch::channel(0_u64);
+        let (initial_resync_done, _rx) = watch::channel(false);
         Self {
             runtime: Mutex::new(Runtime::new()),
             stop,
             sse_ready,
             retry_wake,
+            initial_resync_done,
         }
     }
 
@@ -246,7 +423,7 @@ impl HarnessAdapter for OpencodeAdapter {
         KIND
     }
 
-    /// Starts the transitional reconcile sweep, permission backstop, SSE
+    /// Starts the temporary divergence checker, permission backstop, SSE
     /// listener, failed-session retry lane, and heartbeat lane as independent
     /// tasks sharing one [`Shared`] runtime. None depends on another's health
     /// for liveness, but all stop cooperatively the moment any one observes
@@ -266,12 +443,8 @@ impl HarnessAdapter for OpencodeAdapter {
         tokio::spawn(async move {
             let shared = Arc::new(Shared::new());
 
-            let sweep_handle = tokio::spawn(run_reconcile_sweep(
-                client.clone(),
-                shared.clone(),
-                sink.clone(),
-                health.clone(),
-            ));
+            let checker_handle =
+                tokio::spawn(run_divergence_checker(client.clone(), shared.clone()));
             let permission_handle = tokio::spawn(run_permission_reconcile_loop(
                 client.clone(),
                 shared.clone(),
@@ -287,7 +460,7 @@ impl HarnessAdapter for OpencodeAdapter {
             let heartbeat_handle = tokio::spawn(run_heartbeat_loop(shared, sink));
 
             let _ = tokio::join!(
-                sweep_handle,
+                checker_handle,
                 permission_handle,
                 retry_handle,
                 sse_handle,
@@ -297,123 +470,203 @@ impl HarnessAdapter for OpencodeAdapter {
     }
 }
 
-/// One full reconcile sweep (R4): lists every current session, admits/binds
-/// any native route this runtime hasn't seen yet, conservatively fences a
-/// freshly bound route out of this in-flight sweep, then maps and publishes
-/// the sweep's typed observation. Its first observation is deferred until the
-/// next sweep when the route was absent from this pass's pre-fetch baseline.
-async fn run_reconcile_sweep(
-    client: Arc<Client>,
-    shared: Arc<Shared>,
-    sink: UnboundedSender<SessionEvent>,
-    health: OpencodeReporter,
-) {
+/// One read-only divergence pass for the temporary R4 instrument. REST drives
+/// the sample set: every session returned by enumeration is probed, including
+/// routes the reactive path has never admitted. Maintained state and the
+/// existing detail snapshot are captured before the list request; the same
+/// snapshot is read after each newest-message probe. No mapper, registry,
+async fn run_divergence_check_once(
+    client: &Client,
+    shared: &Shared,
+    coverage: &mut CheckerCoverage,
+) -> bool {
+    // One production log seam: the pass buffers its lines, then binds the
+    // complete buffer to stderr here, never stdout. Tests call the `_to` seam
+    // with a buffer to pin line/summary content without process fd capture.
+    let mut sink = Vec::new();
+    let stopped = run_divergence_check_once_to(client, shared, coverage, &mut sink).await;
+    eprint!("{}", String::from_utf8_lossy(&sink));
+    stopped
+}
+
+async fn run_divergence_check_once_to<W: Write + ?Sized>(
+    client: &Client,
+    shared: &Shared,
+    coverage: &mut CheckerCoverage,
+    sink: &mut W,
+) -> bool {
+    let baselines = {
+        let runtime = shared.lock();
+        if runtime.stopped {
+            return true;
+        }
+        maintained_samples(&runtime)
+    };
+    coverage.begin_pass();
+
+    match client.list_sessions().await {
+        Ok(sessions) => {
+            for info in sessions {
+                let baseline = baselines
+                    .get(&info.id)
+                    .copied()
+                    .unwrap_or(MaintainedSample {
+                        turn: MaintainedTurn::Absent,
+                        generation: mapper::DetailSnapshot::Absent,
+                    });
+                let rest = match client.list_latest_message(&info.id).await {
+                    Ok(messages) => {
+                        let probe = MessageFetch::Succeeded(messages);
+                        if is_running(&probe) {
+                            CheckerRestObservation::Running
+                        } else {
+                            CheckerRestObservation::Finished
+                        }
+                    }
+                    Err(_) => CheckerRestObservation::Unavailable(
+                        "latest-message probe transport failure",
+                    ),
+                };
+                let superseded = {
+                    let runtime = shared.lock();
+                    if runtime.stopped {
+                        return true;
+                    }
+                    runtime.mapper.detail_snapshot(&info.id) != baseline.generation
+                };
+                let class = classify_divergence(baseline.turn, rest, superseded);
+                coverage.record(&info.id, class, Instant::now());
+                log_divergence_sample_to(sink, &info.id, class, baseline.turn, rest);
+            }
+        }
+        Err(_) => {
+            // The list itself is the fresh REST observation for every route
+            // that was maintained before the request. A failed list never
+            // becomes agreement; it is an explicit incomparable sample.
+            for (native_id, baseline) in baselines {
+                let superseded = {
+                    let runtime = shared.lock();
+                    if runtime.stopped {
+                        return true;
+                    }
+                    runtime.mapper.detail_snapshot(&native_id) != baseline.generation
+                };
+                let rest =
+                    CheckerRestObservation::Unavailable("session enumeration transport failure");
+                let class = classify_divergence(baseline.turn, rest, superseded);
+                coverage.record(&native_id, class, Instant::now());
+                log_divergence_sample_to(sink, &native_id, class, baseline.turn, rest);
+            }
+        }
+    }
+    coverage.finish_pass();
+    coverage.log_summary_to(sink);
+    false
+}
+async fn run_divergence_checker(client: Arc<Client>, shared: Arc<Shared>) {
+    let mut coverage = CheckerCoverage::default();
     let mut stop_rx = shared.stop.subscribe();
+    let mut initial_resync_rx = shared.initial_resync_done.subscribe();
     loop {
         if *stop_rx.borrow() {
             return;
         }
-
-        let sweep_snapshot = {
-            let runtime = shared.lock();
-            if runtime.stopped {
-                return;
-            }
-            runtime.mapper.sweep_snapshot()
-        };
-        match client.list_sessions().await {
-            Ok(sessions) => {
-                health.note_sweep_ok(Instant::now());
-                // T10: `outcome`/`time.idle` never populate on the live
-                // server (evidence/T08-list-sessions-completed-shape.md), so
-                // "is this session still running" can only be answered from
-                // its newest message's `finish`/`error` field — a cheap
-                // `?limit=1` probe (`list_latest_message`), never the full
-                // history. Only once that probe says the turn is done do we
-                // pay for the full `GET /message` this session's card needs
-                // for its final assistant text / last user prompt
-                // (`layout.md` R5.3's running block never shows either) —
-                // preserving the original cost intent this loop was written
-                // for, now gated on a signal that actually reflects reality.
-                let mut messages = HashMap::new();
-                for info in &sessions {
-                    match client.list_latest_message(&info.id).await {
-                        Ok(msgs) => {
-                            let probe = MessageFetch::Succeeded(msgs);
-                            if !is_running(&probe) {
-                                let fetch = match client.list_messages(&info.id).await {
-                                    Ok(msgs) => MessageFetch::Succeeded(msgs),
-                                    Err(_) => MessageFetch::Failed(RestFailure::Transport),
-                                };
-                                messages.insert(info.id.clone(), fetch);
-                            }
-                        }
-                        Err(_) => {
-                            // Keep probe failure distinct from a successful
-                            // probe that proved the turn is still open.
-                            messages.insert(
-                                info.id.clone(),
-                                MessageFetch::Failed(RestFailure::Transport),
-                            );
-                        }
-                    }
-                }
-
-                let mut runtime = shared.lock();
-                if runtime.stopped {
-                    return;
-                }
-                for info in &sessions {
-                    if runtime.mapper.key_for_native(&info.id).is_none() {
-                        admit_route(&mut runtime, &info.id, info, false);
-                    }
-                }
-                let token = runtime.mapper.begin_sweep_at(sweep_snapshot.clone());
-                let observation = RestObservation::Sweep {
-                    token,
-                    sessions: Ok(sessions.clone()),
-                    messages,
-                    observed_at: Timestamp::now(),
-                    limit: 500,
-                    cursor: None,
-                };
-                let output = runtime.mapper.map_rest_observation(observation);
-                if commit_and_signal(&shared, &mut runtime, &output, &sink) {
-                    return;
-                }
-                for re_admission in &output.re_admissions {
-                    if let Some(info) = sessions.iter().find(|i| i.id == re_admission.native_id) {
-                        admit_route(&mut runtime, &re_admission.native_id, info, true);
+        if !*initial_resync_rx.borrow() {
+            tokio::select! {
+                _ = stop_rx.changed() => return,
+                changed = initial_resync_rx.changed() => {
+                    if changed.is_err() {
+                        return;
                     }
                 }
             }
-            Err(e) => {
-                eprintln!("[dashboard] opencode adapter: reconcile sweep failed: {e}");
-                let mut runtime = shared.lock();
-                if runtime.stopped {
-                    return;
-                }
-                let token = runtime.mapper.begin_sweep_at(sweep_snapshot.clone());
-                let observation = RestObservation::Sweep {
-                    token,
-                    sessions: Err(RestFailure::Transport),
-                    messages: HashMap::new(),
-                    observed_at: Timestamp::now(),
-                    limit: 500,
-                    cursor: None,
-                };
-                let output = runtime.mapper.map_rest_observation(observation);
-                if commit_and_signal(&shared, &mut runtime, &output, &sink) {
-                    return;
-                }
-            }
+            continue;
         }
-
+        if run_divergence_check_once(&client, &shared, &mut coverage).await {
+            return;
+        }
         tokio::select! {
             _ = stop_rx.changed() => return,
-            _ = tokio::time::sleep(RECONCILE_INTERVAL) => {}
+            _ = tokio::time::sleep(DIVERGENCE_CHECK_INTERVAL) => {}
         }
     }
+}
+
+fn maintained_samples(runtime: &Runtime) -> HashMap<String, MaintainedSample> {
+    runtime
+        .mapper
+        .tracked_native_ids()
+        .into_iter()
+        .map(|native_id| {
+            let turn = runtime
+                .mapper
+                .key_for_native(&native_id)
+                .and_then(|key| runtime.registry.cached_projection(key))
+                .map_or(MaintainedTurn::Absent, |projection| {
+                    if projection.observation == ObservationStatus::Unavailable {
+                        MaintainedTurn::Unknown
+                    } else if matches!(projection.attention, AttentionState::Running { .. }) {
+                        MaintainedTurn::Running
+                    } else {
+                        MaintainedTurn::Finished
+                    }
+                });
+            (
+                native_id.clone(),
+                MaintainedSample {
+                    turn,
+                    generation: runtime.mapper.detail_snapshot(&native_id),
+                },
+            )
+        })
+        .collect()
+}
+
+fn classify_divergence(
+    maintained: MaintainedTurn,
+    rest: CheckerRestObservation,
+    superseded: bool,
+) -> DivergenceClass {
+    if superseded {
+        // Superseded is deliberately first: a raced unknown sample is not
+        // evidence of unresolved persistence, and a raced failed probe is not
+        // a stable incomparable observation.
+        return DivergenceClass::Superseded;
+    }
+    match rest {
+        CheckerRestObservation::Unavailable(_) => DivergenceClass::Incomparable,
+        CheckerRestObservation::Running => match maintained {
+            MaintainedTurn::Unknown => DivergenceClass::Unresolved,
+            MaintainedTurn::Running => DivergenceClass::Agree,
+            MaintainedTurn::Absent | MaintainedTurn::Finished => DivergenceClass::UnderReport,
+        },
+        CheckerRestObservation::Finished => match maintained {
+            MaintainedTurn::Unknown => DivergenceClass::Unresolved,
+            MaintainedTurn::Running => DivergenceClass::OverReport,
+            MaintainedTurn::Absent | MaintainedTurn::Finished => DivergenceClass::Agree,
+        },
+    }
+}
+
+fn log_divergence_sample_to<W: Write + ?Sized>(
+    sink: &mut W,
+    native_id: &str,
+    class: DivergenceClass,
+    maintained: MaintainedTurn,
+    rest: CheckerRestObservation,
+) {
+    if class == DivergenceClass::Agree {
+        return;
+    }
+    let _ = writeln!(
+        sink,
+        "[dashboard] opencode divergence: native_session_id={} class={} maintained={} rest={} basis={}",
+        native_id,
+        class.label(),
+        maintained.label(),
+        rest.label(),
+        rest.basis(),
+    );
 }
 /// Reconciles the permission lane independently of the transitional general
 /// sweep. Each pass captures the route's existing permission/REST baseline
@@ -488,12 +741,10 @@ async fn run_sse_loop(
 ) {
     let mut backoff = Duration::from_millis(500);
     let mut stop_rx = shared.stop.subscribe();
-    // T11: false only for the very first connection attempt — there is
-    // nothing to resync against yet, and cold-start population is
-    // `run_reconcile_sweep`'s own immediate first pass, not this loop's
-    // job. Every later iteration follows a lost connection, so it is a
-    // genuine reconnect and must resync first.
-    let mut reconnecting = false;
+    // T11/T13: the initial connection and every replacement subscription
+    // perform the same serialized resync first. This preserves cold-start
+    // enumeration/admission while keeping one reactive mechanism.
+    let mut reconnecting = true;
     loop {
         if *stop_rx.borrow() {
             return;
@@ -508,12 +759,17 @@ async fn run_sse_loop(
             // stream has ended, and `client.events()` below cannot begin
             // until every REST observation has committed. `resync_session`
             // may bypass the sweep-owned fence only while this remains true.
+            let initial_resync = !*shared.initial_resync_done.borrow();
             let outcome = tokio::select! {
                 _ = stop_rx.changed() => return,
                 outcome = run_reconnect_resync(&client, &shared, &sink) => outcome,
             };
             match outcome {
-                ReconnectResync::Complete => {}
+                ReconnectResync::Complete => {
+                    if initial_resync {
+                        shared.initial_resync_done.send_replace(true);
+                    }
+                }
                 ReconnectResync::Stop => return,
                 ReconnectResync::Retry => {
                     tokio::select! {
@@ -553,9 +809,9 @@ async fn run_sse_loop(
                             }
                         }
                         // A frame that isn't valid JSON, or the idle-read
-                        // timeout: log-worthy but not fatal to the loop —
-                        // R4's reconcile sweep is the correctness backstop
-                        // regardless.
+                        // timeout: log-worthy but not fatal to the loop. The
+                        // temporary checker is diagnostic only; reconnect
+                        // resync remains the reactive correctness path.
                         Ok(Some(Err(_parse_err))) => continue,
                         Ok(None) | Err(_) => break,
                     }
@@ -576,19 +832,16 @@ async fn run_sse_loop(
     }
 }
 
-/// T11: on SSE reconnect, replaces `run_reconcile_sweep`'s
-/// staleness-correction and new-route-admission roles for the reconnect
-/// path with one reactive resync — the same enumeration call cold start
-/// uses (`client.list_sessions()`, unfiltered by running state, confirmed
-/// live to include finished sessions), admitting any not-yet-tracked
-/// native id the same way `admit_route` does for cold start and replacing
-/// every listed session's REST-derived state directly via
-/// `resync_session` (mapper.rs). That path allocates no fence token because
-/// the caller awaits it with the old SSE connection torn down and the new
-/// one not yet subscribed; it advances the existing response watermark for
-/// each successful route, invalidating older sweep, permission, and retry
-/// baselines. The sweep's own staleness/admission work remains until T13/T14
-/// retire it.
+/// T11: on SSE reconnect, the reactive resync replaces the old sweep's
+/// staleness-correction and new-route-admission roles for the reconnect path —
+/// the same enumeration call cold start uses (`client.list_sessions()`),
+/// unfiltered by running state, confirmed live to include finished sessions,
+/// admitting any not-yet-tracked native id the same way `admit_route` does for
+/// cold start and replacing every listed session's REST-derived state directly
+/// via `resync_session` (mapper.rs). That path allocates no fence token because
+/// the caller awaits it with the old SSE connection torn down and the new one
+/// not yet subscribed; it advances the existing response watermark for each
+/// successful route, invalidating older permission and retry baselines.
 ///
 /// A global list failure leaves existing state untouched and returns `Retry`;
 /// the SSE loop backs off and retries the complete resync without opening a
@@ -855,11 +1108,10 @@ async fn run_failed_resync_retry_loop(
     }
 }
 
-/// T10-corrected probe-then-fetch message shape for one resync-listed
-/// session — mirrors `run_reconcile_sweep`'s and `fetch_and_commit_detail`'s
-/// identical dance (see either's comment for why): a cheap `?limit=1` probe
-/// decides whether the turn is done before paying for the full `GET
-/// /message` history a finished session's card needs.
+/// T10-corrected probe-then-fetch message shape for one resync-listed session
+/// — mirrors `fetch_and_commit_detail`'s identical dance (see that comment for
+/// why): a cheap `?limit=1` probe decides whether the turn is done before
+/// paying for the full `GET /message` history a finished session's card needs.
 async fn resync_message_fetch(
     client: &Client,
     native_id: &str,
@@ -1022,8 +1274,8 @@ async fn fetch_and_commit_detail(
                 admitted_here = true;
             }
             // A transient failure fetching a never-seen route leaves it
-            // unbound; the frame that triggered this fetch is simply
-            // dropped — the sweep (or a later SSE frame) self-heals.
+            // unbound; the frame that triggered this fetch is simply dropped.
+            // The reactive reconnect resync or a later SSE frame can retry it.
             Err(_) => return false,
             // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
             // a route admitted while this fetch was in flight belongs to newer

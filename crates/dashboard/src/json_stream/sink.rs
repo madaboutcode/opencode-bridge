@@ -15,10 +15,10 @@
 //! (`rx`) disconnecting — every sender dropped, meaning no adapter can ever
 //! report another event again — is this task's chosen "unrecoverable
 //! runtime failure" (R9). A harness source merely degrading (SSE
-//! reconnecting, sweep-only, unavailable) is not this: it stays a
-//! `HealthDto` facet of the next snapshot record (R10), never an `error`
-//! record — `run`'s new disconnect check has no data dependency on health
-//! state at all, so no degradation can ever reach it. T07 (`tasks/2026-09-
+//! reconnecting or unavailable) is not this: it stays a `HealthDto` facet of
+//! the next snapshot record (R10), never an `error` record — `run`'s new
+//! disconnect check has no data dependency on health state at all, so no
+//! degradation can ever reach it. T07 (`tasks/2026-09-
 //! 18-agentgrid-json-state-stream/contracts/T07-shutdown-record-and-
 //! sigterm.md`) adds SIGTERM alongside the existing SIGINT handling and a
 //! `shutdown` record (R11), written and flushed before either signal's
@@ -391,7 +391,7 @@ mod tests {
         );
 
         let record = record.expect("no previous core must always emit");
-        assert_eq!(record.schema_version, 2);
+        assert_eq!(record.schema_version, 3);
         assert_eq!(record.record_type, "snapshot");
         assert_eq!(record.sequence, 1);
         assert_eq!(record.agentgrid_version, "0.1.0-test");
@@ -526,7 +526,7 @@ mod tests {
         assert!(text.ends_with('\n'), "newline-terminated");
         let value: serde_json::Value =
             serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
-        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["schema_version"], 3);
         assert_eq!(value["type"], "snapshot");
     }
 
@@ -583,7 +583,7 @@ mod tests {
         assert!(text.ends_with('\n'), "newline-terminated");
         let value: serde_json::Value =
             serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
-        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["schema_version"], 3);
         assert_eq!(value["type"], "error");
         assert_eq!(value["sequence"], 2);
     }
@@ -602,7 +602,7 @@ mod tests {
         assert!(text.ends_with('\n'), "newline-terminated");
         let value: serde_json::Value =
             serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
-        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["schema_version"], 3);
         assert_eq!(value["type"], "shutdown");
         assert_eq!(value["sequence"], 5);
     }
@@ -641,9 +641,9 @@ mod tests {
         let (_opencode_reporter, _claude_reporter, health_rx) = health_channel();
         let mut live = LiveState::new();
 
-        // No `note_frame`/`note_sweep_ok` ever called: `derive_opencode`'s
-        // default `RawObs` yields `OpencodeState::Unavailable`, a degraded
-        // harness source from the first turn on.
+        // No `note_frame` call: `derive_opencode`'s default `RawObs` yields
+        // `OpencodeState::Unavailable`, a degraded harness source from the
+        // first turn on.
         let (_core, record) = build_turn(
             &mut live,
             &mut rx,

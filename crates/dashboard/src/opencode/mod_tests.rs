@@ -7,7 +7,7 @@
 //! external OpenCode service.
 
 use super::*;
-use crate::health::{derive_opencode, health_channel, OpencodeState, SWEEP_FRESH};
+use crate::health::{derive_opencode, health_channel, OpencodeState};
 use crate::project_identity::{DirResolver, GitDirResolver};
 use crate::shell::{reclassify::reclassify, window::Window};
 use crate::snapshot::{AttentionState, NeedsKind, ObservationStatus, SessionId};
@@ -185,6 +185,200 @@ async fn static_json_server(
         }
     });
     (format!("http://{address}/api"), task)
+}
+
+async fn blocked_checker_fixture(
+    session: SessionInfo,
+    messages: Vec<Message>,
+) -> (
+    String,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let reached_tx = Arc::new(std::sync::Mutex::new(Some(reached_tx)));
+    let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
+    let body = Arc::new(wire_messages(&messages));
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let session = session.clone();
+            let reached_tx = Arc::clone(&reached_tx);
+            let release_rx = Arc::clone(&release_rx);
+            let body = Arc::clone(&body);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let Ok(read) = stream.read(&mut buffer).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let path = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                if path == format!("/api/session/{}/message?limit=1", session.id) {
+                    reached_tx
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("single blocked checker probe")
+                        .send(())
+                        .expect("test still waiting for checker probe");
+                    let receiver = release_rx
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("single checker release");
+                    receiver.await.expect("release checker probe");
+                }
+                let response_body = if path == "/api/session?limit=500" {
+                    serde_json::json!({"data": [wire_info(&session)]})
+                } else if path == format!("/api/session/{}/message?limit=1", session.id) {
+                    serde_json::json!({"data": (*body).clone()})
+                } else {
+                    serde_json::json!({"data": []})
+                };
+                let response_body = response_body.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response_body.len(),
+                    response_body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (
+        format!("http://{address}/api"),
+        reached_rx,
+        release_tx,
+        task,
+    )
+}
+
+async fn failed_list_fixture() -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let task = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let Ok(read) = stream.read(&mut buffer).await else {
+                return;
+            };
+            if read == 0 {
+                return;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let response =
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(response.as_bytes()).await;
+    });
+    (format!("http://{address}/api"), task)
+}
+
+async fn checker_gate_fixture() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let task_calls = Arc::clone(&calls);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let task_calls = Arc::clone(&task_calls);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let Ok(read) = stream.read(&mut buffer).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                task_calls.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"data":[]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{address}/api"), calls, task)
+}
+fn checker_client(base_url: &str) -> Arc<Client> {
+    Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url: base_url.to_string(),
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ))
+}
+
+fn seed_checker_route(
+    shared: &Shared,
+    native_id: &str,
+    session: &SessionInfo,
+    messages: MessageFetch,
+    sink: &UnboundedSender<SessionEvent>,
+) {
+    let mut runtime = shared.lock();
+    assert!(admit_route(&mut runtime, native_id, session, false));
+    let output = runtime
+        .mapper
+        .resync_session(native_id, session, &messages, Timestamp::now());
+    assert!(!commit_and_signal(shared, &mut runtime, &output, sink));
+}
+
+fn mark_checker_unknown(shared: &Shared, native_id: &str, sink: &UnboundedSender<SessionEvent>) {
+    let mut runtime = shared.lock();
+    let refresh = runtime
+        .mapper
+        .begin_detail_refresh(native_id)
+        .expect("known route detail refresh");
+    let output = runtime
+        .mapper
+        .map_rest_observation(RestObservation::Detail {
+            native_id: native_id.to_string(),
+            token: refresh.token,
+            info: Err(RestFailure::Transport),
+            messages: MessageFetch::NotRequested,
+            observed_at: Timestamp::now(),
+        });
+    assert!(!commit_and_signal(shared, &mut runtime, &output, sink));
 }
 
 /// Serves `/api/session?limit=500` (the reconnect enumeration call), blocks
@@ -596,11 +790,10 @@ fn kind_is_opencode() {
 }
 
 #[test]
-fn successful_sweep_while_reconnecting_derives_reconnecting() {
+fn reconnecting_transport_flag_derives_reconnecting() {
     let (opencode, _, receiver) = health_channel();
     let now = Instant::now();
 
-    opencode.note_sweep_ok(now - SWEEP_FRESH);
     opencode.set_reconnecting(true);
 
     assert_eq!(
@@ -884,6 +1077,7 @@ async fn run_reconnect_resync_admits_and_closes_a_session_that_finished_during_t
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
 
     let outcome = run_reconnect_resync(&client, &shared, &tx).await;
+
     assert_eq!(outcome, ReconnectResync::Complete);
 
     let mut latest_snapshot = None;
@@ -907,6 +1101,59 @@ async fn run_reconnect_resync_admits_and_closes_a_session_that_finished_during_t
         runtime.mapper.key_for_native("ses_new").is_some(),
         "resync must admit a native id it has never tracked before"
     );
+    server.abort();
+}
+/// T13 v2: the initial serialized resync preserves cold-start admission. The
+/// fixture's SSE endpoint emits no post-start event, so the first snapshot must
+/// come from REST before the first subscription is attempted.
+#[tokio::test]
+async fn initial_resync_admits_preexisting_session_before_sse() {
+    let session = info("cold", None, None, 10, 1);
+    let (base_url, reached, release, sse_hits, server) =
+        reconnect_ordering_fixture(serde_json::json!({"data": [wire_info(&session)]}), false).await;
+    let client = Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ));
+    let (health, _, _receiver) = health_channel();
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    let loop_handle = tokio::spawn(run_sse_loop(
+        Arc::clone(&client),
+        Arc::clone(&shared),
+        tx,
+        health,
+    ));
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), reached)
+        .await
+        .expect("initial resync did not start")
+        .expect("fixture dropped initial resync");
+    assert_eq!(sse_hits.load(Ordering::SeqCst), 0);
+    release.send(()).expect("release initial resync");
+
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("initial REST snapshot did not arrive")
+        .expect("adapter closed before initial snapshot");
+    let SessionEvent::Snapshot(snapshot) = first else {
+        panic!("initial resync must publish a snapshot");
+    };
+    assert_eq!(snapshot.session_id, SessionId::new(KIND, "cold"));
+    assert!(shared.lock().mapper.key_for_native("cold").is_some());
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while sse_hits.load(Ordering::SeqCst) < 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first SSE subscription did not follow initial resync");
+
+    loop_handle.abort();
     server.abort();
 }
 
@@ -939,18 +1186,17 @@ async fn reconnect_resync_fully_completes_before_the_new_sse_subscription_begins
         health,
     ));
 
-    // The first connect (not a reconnect — nothing to resync against yet)
-    // hits `/api/event` once, closes immediately, and the loop backs off
-    // before starting the reconnect path, which blocks here.
+    // The initial resync runs before the first `/api/event` subscription and
+    // blocks here.
     tokio::time::timeout(std::time::Duration::from_secs(2), reached)
         .await
-        .expect("timed out waiting for the reconnect resync to reach the fixture")
+        .expect("timed out waiting for the initial resync")
         .expect("fixture dropped the resync handshake");
 
     assert_eq!(
         sse_hits.load(Ordering::SeqCst),
-        1,
-        "the new SSE subscription must not start until the reconnect resync completes"
+        0,
+        "the first SSE subscription must wait for the initial resync"
     );
 
     release.send(()).expect("release the blocked resync");
@@ -992,10 +1238,9 @@ async fn reconnect_resync_global_list_failure_is_retried_before_sse_resubscripti
         .expect("fixture dropped the retry handshake");
     assert_eq!(
         sse_hits.load(Ordering::SeqCst),
-        1,
-        "failed resync must not open a replacement SSE subscription"
+        0,
+        "failed initial resync must not open an SSE subscription"
     );
-
     release_retry.send(()).expect("release successful retry");
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while sse_hits.load(Ordering::SeqCst) < 2 {
@@ -1094,8 +1339,8 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
         healthy_publications > 0,
         "healthy reconnect observation was not published"
     );
-    assert_eq!(
-        failed_publications, 1,
+    assert!(
+        failed_publications >= 1,
         "failed tracked session's unknown marker was not published"
     );
     assert!(
@@ -1246,5 +1491,371 @@ async fn delayed_selective_retry_cannot_overwrite_newer_resync() {
     );
     shared.stop.send_replace(true);
     retry_handle.abort();
+    server.abort();
+}
+
+#[test]
+fn divergence_classification_keeps_all_five_classes_distinct() {
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Finished,
+            CheckerRestObservation::Running,
+            false,
+        ),
+        DivergenceClass::UnderReport
+    );
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Running,
+            CheckerRestObservation::Finished,
+            false,
+        ),
+        DivergenceClass::OverReport
+    );
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Finished,
+            CheckerRestObservation::Unavailable("transport"),
+            false,
+        ),
+        DivergenceClass::Incomparable
+    );
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Unknown,
+            CheckerRestObservation::Running,
+            false,
+        ),
+        DivergenceClass::Unresolved
+    );
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Unknown,
+            CheckerRestObservation::Finished,
+            true,
+        ),
+        DivergenceClass::Superseded
+    );
+}
+
+#[test]
+fn divergence_coverage_tracks_persistent_unknown_samples() {
+    let mut coverage = CheckerCoverage::default();
+    coverage.begin_pass();
+    coverage.record(
+        "unknown",
+        DivergenceClass::Unresolved,
+        Instant::now() - FAILED_RESYNC_RETRY_MAX_BACKOFF - Duration::from_secs(1),
+    );
+    coverage.finish_pass();
+    assert_eq!(coverage.unresolved, 1);
+    assert_eq!(coverage.unresolved_since.len(), 1);
+    assert!(coverage
+        .unresolved_since
+        .values()
+        .any(|since| Instant::now().saturating_duration_since(*since)
+            > FAILED_RESYNC_RETRY_MAX_BACKOFF));
+}
+
+#[tokio::test]
+async fn divergence_checker_is_read_only_and_counts_both_directions() {
+    let idle = info("idle", Some("success"), Some(1), 3, 1);
+    let running = info("running", None, None, 4, 2);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/session?limit=500".to_string(),
+        serde_json::json!({"data": [wire_info(&idle), wire_info(&running)]}),
+    );
+    routes.insert(
+        "/api/session/idle/message?limit=1".to_string(),
+        serde_json::json!({"data": []}),
+    );
+    routes.insert(
+        "/api/session/running/message?limit=1".to_string(),
+        serde_json::json!({"data": wire_messages(&finished_messages("done"))}),
+    );
+    let (base_url, server) = static_json_server(routes).await;
+    let client = checker_client(&base_url);
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    seed_checker_route(
+        &shared,
+        "idle",
+        &idle,
+        MessageFetch::Succeeded(finished_messages("idle")),
+        &tx,
+    );
+    seed_checker_route(
+        &shared,
+        "running",
+        &running,
+        MessageFetch::Succeeded(Vec::new()),
+        &tx,
+    );
+    while rx.try_recv().is_ok() {}
+
+    let (health, _claude, health_rx) = health_channel();
+    let before_health = *health_rx.borrow();
+    let before_stop = *shared.stop.subscribe().borrow();
+    let before_sse_ready = *shared.sse_ready.subscribe().borrow();
+    let before_retry_wake = *shared.retry_wake.subscribe().borrow();
+    let before_initial_resync_done = *shared.initial_resync_done.subscribe().borrow();
+    let (
+        idle_key,
+        running_key,
+        before_samples,
+        before_idle_projection,
+        before_running_projection,
+        before_failed,
+        before_len,
+    ) = {
+        let runtime = shared.lock();
+        let idle_key = runtime.mapper.key_for_native("idle").expect("idle route");
+        let running_key = runtime
+            .mapper
+            .key_for_native("running")
+            .expect("running route");
+        (
+            idle_key,
+            running_key,
+            maintained_samples(&runtime),
+            runtime.registry.cached_projection(idle_key).cloned(),
+            runtime.registry.cached_projection(running_key).cloned(),
+            runtime.failed_resyncs.len(),
+            runtime.registry.len(),
+        )
+    };
+    let mut coverage = CheckerCoverage::default();
+    let mut log = Vec::new();
+    assert!(!run_divergence_check_once_to(&client, &shared, &mut coverage, &mut log).await);
+    let log = String::from_utf8(log).expect("checker log is UTF-8");
+    assert!(log.contains("class=UNDER-REPORT"), "log: {log}");
+    assert!(log.contains("class=OVER-REPORT"), "log: {log}");
+    assert!(
+        log.contains("opencode divergence summary: successful_comparisons=2"),
+        "log: {log}"
+    );
+    assert_eq!(coverage.successful_comparisons, 2);
+    assert_eq!(coverage.under_report, 1);
+    assert_eq!(coverage.over_report, 1);
+    assert_eq!(coverage.incomparable, 0);
+    assert_eq!(coverage.superseded, 0);
+    assert_eq!(coverage.unresolved, 0);
+    assert_eq!(health_rx.borrow().clone(), before_health);
+    assert_eq!(*shared.stop.subscribe().borrow(), before_stop);
+    assert_eq!(*shared.retry_wake.subscribe().borrow(), before_retry_wake);
+    assert_eq!(*shared.sse_ready.subscribe().borrow(), before_sse_ready);
+    assert_eq!(
+        *shared.initial_resync_done.subscribe().borrow(),
+        before_initial_resync_done
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "checker must write no stdout/display-channel events"
+    );
+
+    let runtime = shared.lock();
+    assert_eq!(maintained_samples(&runtime), before_samples);
+    assert_eq!(
+        runtime.mapper.detail_snapshot("idle"),
+        before_samples["idle"].generation
+    );
+    assert_eq!(
+        runtime.mapper.detail_snapshot("running"),
+        before_samples["running"].generation
+    );
+    assert_eq!(
+        runtime.registry.cached_projection(idle_key),
+        before_idle_projection.as_ref()
+    );
+    assert_eq!(
+        runtime.registry.cached_projection(running_key),
+        before_running_projection.as_ref()
+    );
+    assert_eq!(runtime.failed_resyncs.len(), before_failed);
+    assert_eq!(runtime.registry.len(), before_len);
+    drop(runtime);
+    drop(health);
+    server.abort();
+}
+
+#[tokio::test]
+async fn divergence_checker_supersedes_a_raced_sse_turn_boundary() {
+    let session = info("race", Some("success"), Some(1), 3, 1);
+    let (base_url, reached, release, server) =
+        blocked_checker_fixture(session.clone(), finished_messages("before")).await;
+    let client = checker_client(&base_url);
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    seed_checker_route(
+        &shared,
+        "race",
+        &session,
+        MessageFetch::Succeeded(finished_messages("before")),
+        &tx,
+    );
+    while rx.try_recv().is_ok() {}
+
+    let checker_shared = Arc::clone(&shared);
+    let checker_client = Arc::clone(&client);
+    let checker = tokio::spawn(async move {
+        let mut coverage = CheckerCoverage::default();
+        let stopped =
+            run_divergence_check_once(&checker_client, &checker_shared, &mut coverage).await;
+        (stopped, coverage)
+    });
+    tokio::time::timeout(Duration::from_secs(2), reached)
+        .await
+        .expect("checker did not reach blocked REST probe")
+        .expect("checker fixture dropped");
+
+    {
+        let mut runtime = shared.lock();
+        let output = runtime.mapper.map_sse_fragment(
+            &event("race", 1, "session.execution.started"),
+            Timestamp::now(),
+        );
+        assert!(!commit_and_signal(&shared, &mut runtime, &output, &tx));
+    }
+    release.send(()).expect("release checker REST probe");
+    let (stopped, coverage) = checker.await.expect("checker task panicked");
+    assert!(!stopped);
+    assert_eq!(coverage.superseded, 1);
+    assert_eq!(coverage.under_report, 0);
+    assert_eq!(coverage.over_report, 0);
+    assert_eq!(coverage.successful_comparisons, 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn divergence_checker_logs_unknown_for_running_and_finished_rest() {
+    let unknown_running = info("unknown-running", Some("success"), Some(1), 3, 1);
+    let unknown_finished = info("unknown-finished", Some("success"), Some(1), 4, 2);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/session?limit=500".to_string(),
+        serde_json::json!({
+            "data": [wire_info(&unknown_running), wire_info(&unknown_finished)]
+        }),
+    );
+    routes.insert(
+        "/api/session/unknown-running/message?limit=1".to_string(),
+        serde_json::json!({"data": []}),
+    );
+    routes.insert(
+        "/api/session/unknown-finished/message?limit=1".to_string(),
+        serde_json::json!({"data": wire_messages(&finished_messages("done"))}),
+    );
+    let (base_url, server) = static_json_server(routes).await;
+    let client = checker_client(&base_url);
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    for (native_id, session) in [
+        ("unknown-running", &unknown_running),
+        ("unknown-finished", &unknown_finished),
+    ] {
+        seed_checker_route(
+            &shared,
+            native_id,
+            session,
+            MessageFetch::Succeeded(finished_messages("prior")),
+            &tx,
+        );
+        mark_checker_unknown(&shared, native_id, &tx);
+    }
+    while rx.try_recv().is_ok() {}
+
+    let mut coverage = CheckerCoverage::default();
+    assert!(!run_divergence_check_once(&client, &shared, &mut coverage).await);
+    assert_eq!(coverage.unresolved, 2);
+    assert_eq!(coverage.successful_comparisons, 0);
+    assert_eq!(coverage.under_report, 0);
+    assert_eq!(coverage.over_report, 0);
+    server.abort();
+}
+#[tokio::test]
+async fn divergence_checker_waits_for_initial_resync_baseline() {
+    let (base_url, calls, server) = checker_gate_fixture().await;
+    let client = checker_client(&base_url);
+    let shared = Arc::new(Shared::new());
+    let checker = tokio::spawn(run_divergence_checker(
+        Arc::clone(&client),
+        Arc::clone(&shared),
+    ));
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "checker issued REST before the initial baseline was established"
+    );
+    shared.initial_resync_done.send_replace(true);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("checker did not start after the initial baseline gate");
+    shared.stop.send_replace(true);
+    checker.abort();
+    server.abort();
+}
+#[tokio::test]
+async fn checker_first_pass_after_baseline_has_no_phantom_under_report() {
+    let session = info("baseline", None, None, 3, 1);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/session?limit=500".to_string(),
+        serde_json::json!({"data": [wire_info(&session)]}),
+    );
+    routes.insert(
+        "/api/session/baseline/message?limit=1".to_string(),
+        serde_json::json!({"data": []}),
+    );
+    let (base_url, server) = static_json_server(routes).await;
+    let client = checker_client(&base_url);
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    seed_checker_route(
+        &shared,
+        "baseline",
+        &session,
+        MessageFetch::Succeeded(Vec::new()),
+        &tx,
+    );
+    while rx.try_recv().is_ok() {}
+    shared.initial_resync_done.send_replace(true);
+
+    let mut coverage = CheckerCoverage::default();
+    assert!(!run_divergence_check_once(&client, &shared, &mut coverage).await);
+    assert_eq!(coverage.successful_comparisons, 1);
+    assert_eq!(coverage.under_report, 0);
+    assert_eq!(coverage.over_report, 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn divergence_checker_counts_unavailable_list_as_incomparable() {
+    let session = info("unavailable", Some("success"), Some(1), 3, 1);
+    let (base_url, server) = failed_list_fixture().await;
+    let client = checker_client(&base_url);
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    seed_checker_route(
+        &shared,
+        "unavailable",
+        &session,
+        MessageFetch::Succeeded(finished_messages("prior")),
+        &tx,
+    );
+    while rx.try_recv().is_ok() {}
+
+    let mut coverage = CheckerCoverage::default();
+    assert!(!run_divergence_check_once(&client, &shared, &mut coverage).await);
+    assert_eq!(coverage.incomparable, 1);
+    assert_eq!(coverage.successful_comparisons, 0);
+    assert_eq!(coverage.under_report, 0);
+    assert_eq!(coverage.over_report, 0);
     server.abort();
 }

@@ -46,7 +46,7 @@ current truncation behavior.
 | Service | State | Header label |
 |---|---|---|
 | opencode | SSE live | `● opencode` |
-| opencode | degraded (reconnecting or sweep-only) | `◐ opencode-degraded` |
+| opencode | degraded (reconnecting) | `◐ opencode-degraded` |
 | opencode | unavailable | `○ opencode-off` |
 | claude | listening | `● claude` |
 | claude | unavailable | `○ claude-off` |

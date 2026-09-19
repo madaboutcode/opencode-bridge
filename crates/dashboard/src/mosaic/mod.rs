@@ -341,9 +341,7 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts, health: Option<&Hea
     let health_parts = health.map(|snapshot| {
         let opencode = match snapshot.opencode_state {
             OpencodeState::SseLive => ("● opencode", palette::STATUS_RUNNING),
-            OpencodeState::SseReconnecting | OpencodeState::SweepOnly => {
-                ("◐ opencode-degraded", palette::STATUS_NEEDS_YOU)
-            }
+            OpencodeState::SseReconnecting => ("◐ opencode-degraded", palette::STATUS_NEEDS_YOU),
             OpencodeState::Unavailable => ("○ opencode-off", palette::TEXT_DIM),
         };
         let claude = match snapshot.claude_state {

@@ -1,12 +1,12 @@
 //! The comparable core — [`SnapshotCore`] and the types it's built from,
 //! structurally incapable of holding any field sampled or derived at
 //! emission time (R37/R39): no `sequence`, `emitted_at`, `*_age_secs`, or
-//! the `frame_at`/`sweep_at`/`envelope_at` triple (themselves recomputed
-//! from a live `Instant` read on every call, despite looking like stored
-//! timestamps — see `dto::OpencodeHealthDto`'s own doc comment). M2's
-//! change-detection engine (T04) compares two `SnapshotCore` values with
-//! `==`; this module is the compile-time guarantee that comparison can
-//! never see a volatile field, because there is no field to see it in.
+//! the `frame_at`/`envelope_at` pair (themselves recomputed from a live
+//! `Instant` read on every call, despite looking like stored timestamps —
+//! see `dto::OpencodeHealthDto`'s own doc comment). M2's change-detection
+//! engine (T04) compares two `SnapshotCore` values with `==`; this module
+//! is the compile-time guarantee that comparison can never see a volatile
+//! field, because there is no field to see it in.
 //!
 //! CONTRACT: json_stream::comparable (requirements R37, R39, R41)
 //!
@@ -71,9 +71,8 @@ pub(crate) struct InventoryCore {
     pub(crate) counts: CountsDto,
 }
 
-/// R30's OpenCode health facet, minus the `frame_age_secs`/`frame_at`/
-/// `sweep_age_secs`/`sweep_at` volatile quartet `dto::OpencodeHealthDto`
-/// carries.
+/// R30's OpenCode health facet, minus the `frame_age_secs`/`frame_at`
+/// volatile pair `dto::OpencodeHealthDto` carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpencodeHealthCore {
     pub(crate) state: OpencodeStateDto,

@@ -82,8 +82,15 @@ current-turn observation is unavailable. This preserves truthful, visibly
 degraded state in `--json` rather than resolving unavailable evidence into
 `running` or ordinary `idle`; per R15, the implementation schema version is
 now `2`.
+
+**2026-09-20 amendment (invariant-rebuild-completion T13):** OpenCode health
+derives `sse_reconnecting` from the reconnect transport flag alone. The
+transitional `sweep_only` state and `sweep_age_secs`/`sweep_at` fields are
+removed because the demoted checker never writes sweep freshness; per R15,
+the implementation schema version is now `3`.
 - R30: Snapshot health includes derived OpenCode and Claude state plus nullable
-  latest-observation timestamps and ages.
+  latest-observation timestamps and ages. OpenCode exposes the latest SSE frame
+  age; it has no sweep-freshness state or sweep-age fields.
 - R31: The public schema excludes prompts, transcript bodies, tool payloads,
   raw upstream events, token/quota details, absolute project paths, geometry,
   coordinates, colors, and internal lease fields in version 1.

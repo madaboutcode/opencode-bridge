@@ -16,14 +16,11 @@ use tokio::sync::watch;
 
 /// An SSE frame is considered fresh for this long.
 pub const FRAME_FRESH: Duration = Duration::from_secs(60);
-/// A successful REST sweep is considered fresh for this long.
-pub const SWEEP_FRESH: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpencodeState {
     SseLive,
     SseReconnecting,
-    SweepOnly,
     Unavailable,
 }
 
@@ -41,7 +38,6 @@ pub enum ClaudeState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RawObs {
     pub last_frame: Option<Instant>,
-    pub last_sweep_ok: Option<Instant>,
     pub reconnecting: bool,
     pub claude_bound: bool,
     pub listener_alive: bool,
@@ -66,10 +62,6 @@ pub struct OpencodeReporter {
 impl OpencodeReporter {
     pub fn note_frame(&self, now: Instant) {
         self.sender.send_modify(|raw| raw.last_frame = Some(now));
-    }
-
-    pub fn note_sweep_ok(&self, now: Instant) {
-        self.sender.send_modify(|raw| raw.last_sweep_ok = Some(now));
     }
 
     pub fn set_reconnecting(&self, reconnecting: bool) {
@@ -152,7 +144,6 @@ pub struct HealthSnapshot {
     pub opencode_state: OpencodeState,
     pub claude_state: ClaudeState,
     pub frame_age: Option<Duration>,
-    pub sweep_age: Option<Duration>,
     /// Telemetry only; this field never contributes to `claude_state`.
     pub claude_envelope_age: Option<Duration>,
 }
@@ -163,7 +154,6 @@ impl HealthSnapshot {
             opencode_state: derive_opencode(raw, now),
             claude_state: derive_claude(raw.claude_bound, raw.listener_alive),
             frame_age: age(raw.last_frame, now),
-            sweep_age: age(raw.last_sweep_ok, now),
             claude_envelope_age: age(raw.last_claude_envelope, now),
         }
     }
@@ -175,14 +165,11 @@ fn age(observation: Option<Instant>, now: Instant) -> Option<Duration> {
 
 pub fn derive_opencode(raw: &RawObs, now: Instant) -> OpencodeState {
     let frame_fresh = age(raw.last_frame, now).is_some_and(|age| age < FRAME_FRESH);
-    let sweep_fresh = age(raw.last_sweep_ok, now).is_some_and(|age| age <= SWEEP_FRESH);
 
     if frame_fresh {
         OpencodeState::SseLive
-    } else if raw.reconnecting && sweep_fresh {
+    } else if raw.reconnecting {
         OpencodeState::SseReconnecting
-    } else if sweep_fresh {
-        OpencodeState::SweepOnly
     } else {
         OpencodeState::Unavailable
     }
@@ -237,36 +224,14 @@ mod tests {
     }
 
     #[test]
-    fn reconnecting_with_fresh_sweep_is_reconnecting() {
+    fn reconnecting_flag_alone_is_reconnecting() {
         let now = Instant::now();
         let raw = RawObs {
             last_frame: Some(at(now, FRAME_FRESH)),
-            last_sweep_ok: Some(at(now, SWEEP_FRESH)),
             reconnecting: true,
             ..RawObs::default()
         };
         assert_eq!(derive_opencode(&raw, now), OpencodeState::SseReconnecting);
-    }
-
-    #[test]
-    fn reconnecting_with_stale_sweep_is_unavailable() {
-        let now = Instant::now();
-        let raw = RawObs {
-            last_sweep_ok: Some(at(now, SWEEP_FRESH + Duration::from_nanos(1))),
-            reconnecting: true,
-            ..RawObs::default()
-        };
-        assert_eq!(derive_opencode(&raw, now), OpencodeState::Unavailable);
-    }
-
-    #[test]
-    fn fresh_sweep_without_reconnect_is_sweep_only() {
-        let now = Instant::now();
-        let raw = RawObs {
-            last_sweep_ok: Some(at(now, SWEEP_FRESH)),
-            ..RawObs::default()
-        };
-        assert_eq!(derive_opencode(&raw, now), OpencodeState::SweepOnly);
     }
 
     #[test]

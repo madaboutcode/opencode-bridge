@@ -66,19 +66,21 @@
 //!     global fragment bounds.  Excess newest fragments are dropped without
 //!     evicting existing fragments or fabricating a tool.
 //!   - Uses a private operation sequence plus per-session detail and sweep
-//!     watermarks to reject superseded REST work. The periodic
-//!     `run_reconcile_sweep` owns sweep tokens, snapshots, and absence
-//!     fencing; the SSE lane's `fetch_and_commit_detail` owns detail tokens
-//!     and detail-response supersession. Permission reconciliation captures
-//!     the route's existing response watermark, so reconnect resync or a
-//!     status/metadata REST response invalidates a permission request begun
-//!     from older truth. Permission REST writers order among themselves with
-//!     `PermissionLane`'s existing generation. Reconnect resync allocates no
-//!     fence token: its caller awaits the whole resync after the old SSE
-//!     connection ends and before the new one opens, then advances the
-//!     response watermark to invalidate older sweep and permission baselines.
-//!     Removing the sweep must not remove the detail or permission ordering
-//!     seams while their writers remain.
+//!     watermarks to reject superseded REST work. The transitional sweep
+//!     tokens/snapshots and absence fencing remain retained mapper surface for
+//!     T14's one-piece removal; the temporary divergence checker never
+//!     constructs or advances them. The SSE lane's
+//!     `fetch_and_commit_detail` owns detail tokens and detail-response
+//!     supersession. Permission reconciliation captures the route's existing
+//!     response watermark, so reconnect resync or a status/metadata REST
+//!     response invalidates a permission request begun from older truth.
+//!     Permission REST writers order among themselves with `PermissionLane`'s
+//!     existing generation. Reconnect resync allocates no fence token: its
+//!     caller awaits the whole resync after the old SSE connection ends and
+//!     before the new one opens, then advances the response watermark to
+//!     invalidate older permission baselines. Removing the checker must not
+//!     remove the detail or permission ordering seams while their writers
+//!     remain.
 //!   - Converts successful REST data to typed keep/set/clear observations and
 //!     explicit open/closed turn facts.  REST never emits a per-tool terminal;
 //!     dependent message-fetch failure keeps existing text unchanged.
@@ -349,6 +351,9 @@ pub(crate) enum RestObservation {
         messages: MessageFetch,
         observed_at: Timestamp,
     },
+    /// Transitional sweep input retained for T14's one-piece removal; the
+    /// live checker intentionally never constructs a mutating sweep.
+    #[allow(dead_code)]
     Sweep {
         token: SweepToken,
         sessions: Result<Vec<SessionInfo>, RestFailure>,
@@ -1182,9 +1187,13 @@ impl OpenCodeIngressMapper {
         self.fence.sweep()
     }
 
+    /// Retained until T14 removes the transitional sweep's mapper surface.
+    #[allow(dead_code)]
     pub(crate) fn sweep_snapshot(&self) -> SweepSnapshot {
         self.fence.sweep_snapshot()
     }
+    /// Retained until T14 removes the transitional sweep's mapper surface.
+    #[allow(dead_code)]
     pub(crate) fn begin_sweep_at(&mut self, snapshot: SweepSnapshot) -> SweepToken {
         self.fence.sweep_at(snapshot)
     }

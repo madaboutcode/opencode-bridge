@@ -33,7 +33,6 @@ fn health(opencode_state: OpencodeState, claude_state: ClaudeState) -> HealthSna
         opencode_state,
         claude_state,
         frame_age: None,
-        sweep_age: None,
         claude_envelope_age: None,
     }
 }
