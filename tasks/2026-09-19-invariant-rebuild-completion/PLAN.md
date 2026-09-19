@@ -31,9 +31,12 @@ zero heartbeats), refined into `tasks/2026-09-14-invariant-rebuild/design.md`
   sweep is demoted to a non-state-mutating checker before it is deleted, not
   deleted directly.
 - Invariant 4b (Claude reactive liveness): `kill(pid, 0)` PID liveness
-  replacing the 45-minute lease / synthetic heartbeat, gated on the live
-  `$PPID` test in Reconciliation. Split from 4a — different mechanism,
-  different dependency health, no shared code or failure mode.
+  replacing the current 10-minute lease (`MAX_LIFETIME_MILLIS`,
+  `session_state/machine.rs:312`) plus the 30-second synthetic heartbeat; T15
+  verified the current value — the design doc's 45-minute figure predates it
+  — gated on the live `$PPID` test in Reconciliation. Split from 4a —
+  different mechanism, different dependency health, no shared code or
+  failure mode.
 - Sequencing: Invariant 2 lands before Invariant 4 (either half) — reordering
   risk is highest exactly when Invariant 4 replaces steady SSE trickle with
   reconnect-triggered bursts. The source design states no such ordering; this
@@ -389,3 +392,5 @@ window, then T14 (delete the sweep).
 | 2026-09-19 | T13 pass-2 escalation closed — advisor ruled correct-now, in scope, shape 1: the checker does not begin comparing until the initial resync reaches the baseline-established point that releases the first SSE subscription (global list failure keeps both waiting; selective failure releases both on the partial baseline), with pre-baseline never encoded as SUPERSEDED and `sse_ready` not reused as the gate; verified by a targeted pass, frame unchanged | escalation | 4a | this session |
 | 2026-09-19 | T13 gated PASS (8408434) — the 60-second sweep is now a non-mutating divergence checker (zero-write including health, atomic comparison window, five classes with `UNDER-REPORT`/`OVER-REPORT`/`INCOMPARABLE`/`SUPERSEDED`/`UNRESOLVED`, coverage accounting distinguishing "zero under-reports across N comparisons" from "nothing comparable", one injected stderr log seam), cold-start enumeration/admission restored through the existing serialized resync before the first SSE subscription, and health derived from transport fact with `SweepOnly` and its plumbing removed (schema_version 2→3); criterion 9 clean, 797 tests | execution | 4a | this session |
 | 2026-09-19 | session end — resume point: Milestone 4a's T13 is gated (8408434) and the divergence checker is in place; T14 (delete the sweep) is blocked on Ajeesh's observation window, whose permission condition is zero UNDER-REPORT with at least some successful comparisons and no UNRESOLVED past T13b's retry cadence. The branch feat/invariant-rebuild-completion is unmerged by design (no merge until a milestone closes cleanly and Ajeesh asks). Nothing is in flight: no running agents, no uncommitted source work | execution | 4a | this session |
+| 2026-09-19 | Milestone 4b groundwork opened while 4a is parked on Ajeesh's observation window: T15 sealed (bare, read-only) and dispatched to inventory-t15 — Claude-side liveness (the lease/heartbeat mechanism and its consumers, whether a pid reaches the adapter today, and the falsification plan for the recycled-PID case) ahead of Milestone 4b's contract. Read-only, disjoint from 4a's surface, so it cannot disturb the window | decomposition | 4b | this session |
+| 2026-09-19 | T15 gated PASS (bare) — Claude-side liveness inventory: the lease is 10 minutes (not the design's 45), no pid crosses the hook boundary today, and `kill(pid,0)` alone is unsound against a recycled pid, so Milestone 4b's contract must add a `(pid, start-time)` identity at ingress with an explicit ambiguity policy before any deletion; consumer inventory and second-order risks recorded | decomposition | 4b | this session |
