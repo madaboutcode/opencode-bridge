@@ -39,3 +39,11 @@ Chosen: proceed as designed. T03 (`evidence/T03-ppid-live-test.md`) found `$PPID
 Why: the fork point named at scoping sign-off was explicitly conditional on a negative finding; the finding is positive.
 Limitations: holds only for hook commands written as a single simple command (true of every hook definition in this codebase today). A shell-pipeline hook command was not tested and would force a persistent forked shell as parent — not a current blocker, but a named limitation if hook command syntax changes later.
 Reversal: reopens if a future hook configuration introduces a pipeline or multi-command hook string, which would need its own liveness check design.
+
+## 2026-09-19 — Standalone display fix and Milestone 0 record merged to main
+
+Considered: whether to merge the run's branch to `main` now (mid-run, after Milestone 0 only) or wait until the run completes.
+Chosen: merge now, per Ajeesh's explicit direction ("leave that liveness lease - get everything merged to main").
+Why: the standalone `FirstObservedOpen` fix was already implemented and verified in an earlier session and had been sitting uncommitted; Milestone 0's investigation-only record (evidence/decisions/gates/contracts, all markdown) carries no build risk. Verified `make build/test/clippy/fmt` before merging — clean except two pre-existing, unrelated `json_stream_state_change.rs` test failures confirmed present with or without this session's changes (isolated via `git stash`).
+Limitations: `tasks/2026-09-10-liveness-lease/` was explicitly left in place, not archived, per Ajeesh's direction — the plan's Deferral posture item about it needing "a named owner or it stays stale indefinitely" remains open. Unrelated in-progress work (e2e-certification's `Makefile` target, `dev/`, `raw_event_tap.rs`, two unrelated task dirs) was deliberately excluded from this merge — still sitting uncommitted in the working tree, untouched.
+Reversal: none needed unless the two pre-existing test failures turn out to matter for this run's own release bar — worth a look before this run's own Milestone 6 final sign-off, not before.
