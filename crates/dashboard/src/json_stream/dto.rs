@@ -535,6 +535,34 @@ pub fn build_error(
     }
 }
 
+/// The complete `type: "shutdown"` record (T07, R11/R13). Carries only the
+/// R13 envelope — a graceful stop has no diagnostic payload the way an
+/// `error` record's `message` does; the record's mere presence, as the
+/// stream's last line, is the signal a consumer needs to distinguish a
+/// graceful stop from a silently closed stream.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShutdownRecord {
+    pub schema_version: u32,
+    #[serde(rename = "type")]
+    pub record_type: &'static str,
+    pub sequence: u64,
+    pub emitted_at: String,
+    pub agentgrid_version: String,
+}
+
+/// Builds one `shutdown` record (R11: emitted on SIGINT/SIGTERM before the
+/// process exits 0). `now`/`sequence`/`agentgrid_version` follow the same
+/// caller-samples-once convention as [`build_snapshot`] and [`build_error`].
+pub fn build_shutdown(sequence: u64, agentgrid_version: &str, now: Timestamp) -> ShutdownRecord {
+    ShutdownRecord {
+        schema_version: SCHEMA_VERSION,
+        record_type: "shutdown",
+        sequence,
+        emitted_at: iso8601(now),
+        agentgrid_version: agentgrid_version.to_string(),
+    }
+}
+
 // Tests live inline (not in a separate `dto_tests.rs`, unlike this crate's
 // usual `#[path = "..._tests.rs"]` convention) — the task contract's
 // Boundaries name exactly `dto.rs` and `mod.rs` as this task's owned files.
@@ -1000,6 +1028,26 @@ mod tests {
         assert_eq!(value["sequence"], 3);
         assert!(value["emitted_at"].as_str().is_some_and(|s| !s.is_empty()));
         assert_eq!(value["message"], "adapter channel disconnected");
+    }
+
+    /// T07/R11/R13: a `shutdown` record carries the same envelope shape
+    /// every other record type carries (schema_version, type, sequence,
+    /// emitted_at, agentgrid_version), and nothing else.
+    #[test]
+    fn build_shutdown_produces_the_r13_envelope() {
+        let now = Timestamp::from_epoch_millis(1_000_000);
+        let record = build_shutdown(4, "0.1.0-test", now);
+
+        assert_eq!(record.schema_version, 1);
+        assert_eq!(record.record_type, "shutdown");
+        assert_eq!(record.sequence, 4);
+        assert_eq!(record.agentgrid_version, "0.1.0-test");
+
+        let value = serde_json::to_value(&record).expect("serialize shutdown record");
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["type"], "shutdown");
+        assert_eq!(value["sequence"], 4);
+        assert!(value["emitted_at"].as_str().is_some_and(|s| !s.is_empty()));
     }
 
     fn collect_keys(value: &serde_json::Value, into: &mut std::collections::HashSet<String>) {

@@ -18,11 +18,18 @@
 //! reconnecting, sweep-only, unavailable) is not this: it stays a
 //! `HealthDto` facet of the next snapshot record (R10), never an `error`
 //! record — `run`'s new disconnect check has no data dependency on health
-//! state at all, so no degradation can ever reach it. The shutdown record
-//! lifecycle (R11/R12) is a later milestone's job.
+//! state at all, so no degradation can ever reach it. T07 (`tasks/2026-09-
+//! 18-agentgrid-json-state-stream/contracts/T07-shutdown-record-and-
+//! sigterm.md`) adds SIGTERM alongside the existing SIGINT handling and a
+//! `shutdown` record (R11), written and flushed before either signal's
+//! `Ok(())` return — the same escalation-fixed pinned-future pattern
+//! (`decisions.md`'s 2026-09-19 escalation-T05 entry) applied to a second
+//! signal, never a differently-shaped one. R12 (SIGKILL) has no branch here
+//! by construction — a killed process never runs this code — only a
+//! documented test.
 //!
-//! CONTRACT: json_stream::sink (requirements R2-R4, R7, R9, R13, R32-R39,
-//! R45, R49)
+//! CONTRACT: json_stream::sink (requirements R2-R4, R7, R9, R11, R13,
+//! R32-R39, R45, R49)
 //!
 //! GUARANTEES:
 //!   - [`run`] emits the first snapshot unconditionally (R32 —
@@ -38,10 +45,13 @@
 //!   - Nothing but the emitted JSON lines ever reaches stdout (R2, R45);
 //!     every diagnostic this module could emit goes to stderr, never
 //!     stdout. Each line is flushed immediately after the write (R4).
-//!   - [`run`] returns `Ok(())` on SIGINT — `main.rs`'s existing
-//!     `Ok(()) => ExitCode::SUCCESS` handling (unchanged from the TUI
-//!     path) turns that into exit code 0. No shutdown record is emitted
-//!     (a later milestone's job, not an oversight here).
+//!   - [`run`] returns `Ok(())` on SIGINT or SIGTERM — `main.rs`'s
+//!     existing `Ok(()) => ExitCode::SUCCESS` handling (unchanged from the
+//!     TUI path) turns that into exit code 0. Before returning, it writes
+//!     and flushes exactly one `shutdown` record (R11 envelope, R13
+//!     shape), with `sequence` continuing from wherever the loop's own
+//!     counter was — the shutdown record is the only content written
+//!     after the signal (R45).
 //!   - R9: once `rx` is observed disconnected (real, or forced by the
 //!     `DASHBOARD_JSON_INJECT_FAILURE=channel-closed` test-only override —
 //!     see [`inject_channel_closed_failure`]), `run` writes exactly one
@@ -71,7 +81,7 @@ use crate::snapshot::Timestamp;
 
 use super::change_detect;
 use super::comparable::{self, SnapshotCore};
-use super::dto::{self, ErrorRecord, SnapshotRecord};
+use super::dto::{self, ErrorRecord, ShutdownRecord, SnapshotRecord};
 
 /// M2's json_stream entry point. `agentgrid_version` is `main.rs`'s own
 /// `env!("CARGO_PKG_VERSION")` (R13). Window defaults to [`WindowState`]'s
@@ -102,6 +112,17 @@ pub async fn run(
     // registration for the whole process lifetime; `select!` only ever drops
     // the borrow, never the future it borrows from.
     let mut sigint = std::pin::pin!(tokio::signal::ctrl_c());
+
+    // T07: SIGTERM follows the identical shape. `signal(SignalKind::
+    // terminate())` registers the handler exactly once, here, before the
+    // loop; the one `recv()` future it produces is pinned once and selected
+    // on `&mut sigterm` below — never reconstructed per iteration, same as
+    // `sigint` above and for the same reason (the escalation-T05 fix this
+    // task must not regress). Like `ctrl_c()`, this future only ever needs
+    // to resolve once: the loop returns as soon as either signal arrives.
+    let mut sigterm_signal =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut sigterm = std::pin::pin!(sigterm_signal.recv());
 
     loop {
         let (core, record) = build_turn(
@@ -143,9 +164,35 @@ pub async fn run(
         }
 
         tokio::select! {
-            _ = &mut sigint => return Ok(()),
+            _ = &mut sigint => return emit_shutdown_and_exit(&mut handle, &mut sequence, agentgrid_version),
+            _ = &mut sigterm => return emit_shutdown_and_exit(&mut handle, &mut sequence, agentgrid_version),
             _ = tokio::time::sleep(change_detect::WAKE_INTERVAL) => {}
         }
+    }
+}
+
+/// R11: writes and flushes exactly one `shutdown` record before `run`
+/// returns `Ok(())` on either signal — `sequence` is the same counter
+/// `run`'s ordinary emit path advances, incremented by one here so it
+/// continues from wherever the loop left it (no reset, no skip). Shared by
+/// both the SIGINT and SIGTERM `select!` arms so the two signals can never
+/// diverge in shape.
+fn emit_shutdown_and_exit<W: Write>(
+    writer: &mut W,
+    sequence: &mut u64,
+    agentgrid_version: &str,
+) -> io::Result<()> {
+    *sequence += 1;
+    let record = dto::build_shutdown(*sequence, agentgrid_version, Timestamp::now());
+    match write_shutdown_line(writer, &record) {
+        Ok(()) => Ok(()),
+        // FALLBACK-OK: a reader that has already stopped reading stdout
+        // (closed its end of the pipe) is not a shutdown-handling failure —
+        // R11's contract is "SIGINT/SIGTERM exits 0", not "guarantees
+        // delivery to a reader that already hung up". Any other write
+        // failure still propagates as a real error.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -215,6 +262,14 @@ fn write_line<W: Write>(writer: &mut W, record: &SnapshotRecord) -> io::Result<(
 /// generic `write_line<T: Serialize>` so [`write_line`]'s existing R32-R39
 /// emission code is never touched by this task (T06's Boundaries).
 fn write_error_line<W: Write>(writer: &mut W, record: &ErrorRecord) -> io::Result<()> {
+    serde_json::to_writer(&mut *writer, record).map_err(io::Error::other)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+/// Same discipline as [`write_line`]/[`write_error_line`] (one flushed,
+/// newline-terminated JSON line), for `shutdown` records (R11).
+fn write_shutdown_line<W: Write>(writer: &mut W, record: &ShutdownRecord) -> io::Result<()> {
     serde_json::to_writer(&mut *writer, record).map_err(io::Error::other)?;
     writer.write_all(b"\n")?;
     writer.flush()
@@ -528,6 +583,44 @@ mod tests {
         assert_eq!(value["schema_version"], 1);
         assert_eq!(value["type"], "error");
         assert_eq!(value["sequence"], 2);
+    }
+
+    /// R11/R45/R49: same one-flushed-line discipline as `write_line`/
+    /// `write_error_line`, for `shutdown` records.
+    #[test]
+    fn write_shutdown_line_emits_exactly_one_flushed_json_line() {
+        let record = dto::build_shutdown(5, "0.1.0-test", Timestamp::from_epoch_millis(1_000_000));
+
+        let mut buf = Vec::new();
+        write_shutdown_line(&mut buf, &record).expect("write to an in-memory buffer never fails");
+
+        let text = String::from_utf8(buf).expect("output is valid UTF-8");
+        assert_eq!(text.matches('\n').count(), 1, "exactly one line");
+        assert!(text.ends_with('\n'), "newline-terminated");
+        let value: serde_json::Value =
+            serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["type"], "shutdown");
+        assert_eq!(value["sequence"], 5);
+    }
+
+    /// R11: `emit_shutdown_and_exit` advances the caller's own `sequence`
+    /// counter by exactly one, continuing from wherever it was — not
+    /// resetting and not skipping — the same discipline `run`'s ordinary
+    /// emit path applies.
+    #[test]
+    fn emit_shutdown_and_exit_advances_sequence_by_exactly_one() {
+        let mut sequence: u64 = 3;
+        let mut buf = Vec::new();
+
+        emit_shutdown_and_exit(&mut buf, &mut sequence, "0.1.0-test")
+            .expect("write to an in-memory buffer never fails");
+
+        assert_eq!(sequence, 4, "sequence continues from where it was, +1");
+        let text = String::from_utf8(buf).unwrap();
+        let value: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(value["sequence"], 4);
+        assert_eq!(value["type"], "shutdown");
     }
 
     /// R10: a degraded harness source (opencode `Unavailable` — the same
