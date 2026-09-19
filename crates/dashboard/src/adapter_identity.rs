@@ -42,6 +42,7 @@ pub(crate) fn materialize_publication(
                 session_id: identity.session_id.clone(),
                 project_id: identity.project_id.clone(),
                 parent_id: identity.parent_id.clone(),
+                observation: projection.observation,
                 attention: projection.attention,
                 current_action: projection.current_action.clone(),
                 wire_title: projection.wire_title.clone(),

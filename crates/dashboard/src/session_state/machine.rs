@@ -60,9 +60,10 @@
 //!   overlapping-wait cases, and nothing in §6.1 provides another channel
 //!   for it.
 //! - **`Category` (Unknown/Running/Stale/Idle, now [`crate::snapshot::
-//!   Category`]) is never a published field, and `AttentionState` still has
-//!   exactly three variants (`Running`/`NeedsYou`/`Idle`)** — T01c
-//!   (`tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`)
+//!   Category`]) is never a published field. `AttentionState` carries the
+//!   substantive Running/NeedsYou/Idle state; the separate
+//!   [`crate::snapshot::ObservationStatus`] marker records an unavailable
+//!   current-turn observation without replacing retained details.** T01c
 //!   decided its display-side fate: `AttentionState::Running` carries an
 //!   opaque [`crate::snapshot::LivenessBasis`] instead, and the honest
 //!   Stale/Idle distinction lives only in [`crate::snapshot::LivenessBasis::
@@ -272,7 +273,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::snapshot::{AttentionState, Category, LivenessBasis, NeedsKind, Timestamp, Usage};
+use crate::snapshot::{
+    AttentionState, Category, LivenessBasis, NeedsKind, ObservationStatus, Timestamp, Usage,
+};
 
 pub use super::events::SessionKey;
 use super::events::{
@@ -390,10 +393,10 @@ struct HumanWait {
 /// not in this struct. The turn's terminal verdict also lives inside `Phase`
 /// (`Phase::Idle { verdict }`) — same containment: a prior turn's verdict
 /// cannot survive into a new turn because constructing `Phase::Running`
-/// cannot carry one.
 #[derive(Debug)]
 struct SessionState {
     descriptor: Descriptor,
+    observation: ObservationStatus,
     phase: Phase,
     active_human_wait: Option<HumanWait>,
     current_action: Option<String>,
@@ -579,6 +582,7 @@ pub enum Diagnostic {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionProjection {
     pub attention: AttentionState,
+    pub observation: ObservationStatus,
     pub current_action: Option<String>,
     pub recent_actions: Vec<String>,
     pub files_touched: Vec<String>,
@@ -711,6 +715,7 @@ impl SessionMachine {
             key,
             state: SessionState {
                 descriptor,
+                observation: ObservationStatus::Current,
                 phase: Phase::Idle { verdict: None },
                 active_human_wait: None,
                 current_action: None,
@@ -931,6 +936,14 @@ impl SessionMachine {
                 turn,
                 content,
             } => self.on_session_observed(descriptor, turn, content),
+            CanonicalEventKind::SessionObservationUnavailable => {
+                if self.state.observation == ObservationStatus::Unavailable {
+                    ReduceOutcome::unchanged()
+                } else {
+                    self.state.observation = ObservationStatus::Unavailable;
+                    ReduceOutcome::changed()
+                }
+            }
             CanonicalEventKind::TurnStarted => self.on_turn_started(at),
             CanonicalEventKind::ToolStarted {
                 id,
@@ -984,6 +997,11 @@ impl SessionMachine {
         turn: ObservedTurn,
         content: ContentObservation,
     ) -> ReduceOutcome {
+        let clears_observation = self.state.observation == ObservationStatus::Unavailable
+            && matches!(
+                turn,
+                ObservedTurn::OpenNow { .. } | ObservedTurn::ClosedNow { .. }
+            );
         let mut changed = false;
         changed |=
             apply_observed_field(&mut self.state.descriptor.wire_title, descriptor.wire_title);
@@ -993,6 +1011,10 @@ impl SessionMachine {
             content.final_assistant_text,
         );
         changed |= self.apply_observed_turn(turn);
+        if clears_observation {
+            self.state.observation = ObservationStatus::Current;
+            changed = true;
+        }
 
         if changed {
             ReduceOutcome::changed()
@@ -1077,6 +1099,7 @@ impl SessionMachine {
         // prior lifecycle's idle_via_event is still set (mirrors the
         // spike's unconditional reset on UserPromptSubmit).
         self.state.idle_via_event = false;
+        self.state.observation = ObservationStatus::Current;
         ReduceOutcome::changed()
     }
 
@@ -1155,6 +1178,7 @@ impl SessionMachine {
         // A genuinely new tool start is real blocking evidence, not an
         // idle claim (mirrors the spike's non-tombstone open branch).
         self.state.idle_via_event = false;
+        self.state.observation = ObservationStatus::Current;
 
         let diagnostic = if let ToolBehavior::RequiresHumanInput(kind) = behavior {
             self.apply_wait(kind, Some(id), None, AttentionDetail::Primary, at)
@@ -1175,7 +1199,13 @@ impl SessionMachine {
     /// advances it) but never invents or mutates a missing tool. There is no
     /// per-tool "last progress" field to update (design §5.1's `OpenTool`
     /// shape has none), so a known id also yields no semantic change.
-    fn on_tool_progressed(&self, _id: ToolId) -> ReduceOutcome {
+    fn on_tool_progressed(&mut self, id: ToolId) -> ReduceOutcome {
+        if matches!(
+            &self.state.phase,
+            Phase::Running { open_tools, .. } if open_tools.contains_key(&id)
+        ) {
+            self.state.observation = ObservationStatus::Current;
+        }
         ReduceOutcome::unchanged()
     }
 
@@ -1201,6 +1231,7 @@ impl SessionMachine {
         if !removed {
             return ReduceOutcome::unchanged();
         }
+        self.state.observation = ObservationStatus::Current;
 
         if outcome == ToolOutcome::Succeeded
             && matches!(&self.state.active_human_wait, Some(w) if w.related_tool.as_ref() == Some(&id))
@@ -1280,7 +1311,8 @@ impl SessionMachine {
         // tool above) -- this is real close evidence for category(), mirrors
         // the spike's Stop handler (turn_open = False; _close_if_nothing_blocks).
         self.state.idle_via_event = true;
-
+        let observation_cleared = self.state.observation == ObservationStatus::Unavailable;
+        self.state.observation = ObservationStatus::Current;
         let text_changed = match text {
             Some(text) => {
                 let changed = self.state.final_assistant_text.as_deref() != Some(text.as_str());
@@ -1290,7 +1322,7 @@ impl SessionMachine {
             None => false,
         };
 
-        if was_open || wait_cleared || verdict_changed || text_changed {
+        if was_open || wait_cleared || verdict_changed || text_changed || observation_cleared {
             ReduceOutcome::changed()
         } else {
             ReduceOutcome::unchanged()
@@ -1460,6 +1492,7 @@ impl SessionMachine {
     fn project(&self, now: Timestamp) -> SessionProjection {
         SessionProjection {
             attention: self.attention(now),
+            observation: self.state.observation,
             current_action: self.state.current_action.clone(),
             recent_actions: self.state.recent_actions.iter().cloned().collect(),
             files_touched: self.state.files_touched.clone(),

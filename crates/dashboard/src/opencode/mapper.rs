@@ -1736,8 +1736,26 @@ impl OpenCodeIngressMapper {
         if !self.fence.can_commit_detail(&native_id, token) {
             return MapperOutput::default();
         }
-        let Ok(info) = info else {
-            return MapperOutput::default();
+        let info = match info {
+            Ok(info) => info,
+            Err(_) => {
+                let Some(session) = self.fence.sessions.get_mut(&native_id) else {
+                    return MapperOutput::default();
+                };
+                if session.tombstoned() {
+                    return MapperOutput::default();
+                }
+                session.last_detail_commit = token.operation_seq;
+                session.note_rest_response(Some(token.operation_seq));
+                session.latest_detail = None;
+                return MapperOutput::event(CanonicalEvent {
+                    target: session.key,
+                    observed_at,
+                    cause: EventCause::ExternalObservation,
+                    kind: CanonicalEventKind::SessionObservationUnavailable,
+                    turn_epoch: session.turn_epoch,
+                });
+            }
         };
         if info.id != native_id || !valid_id(&info.id) {
             return MapperOutput::default();
@@ -2149,6 +2167,9 @@ fn observation_kind(
     messages: &MessageFetch,
     observed_at: Timestamp,
 ) -> CanonicalEventKind {
+    if matches!(messages, MessageFetch::Failed(_)) {
+        return CanonicalEventKind::SessionObservationUnavailable;
+    }
     let (last_user_prompt, final_assistant_text) = match messages {
         MessageFetch::Succeeded(messages) => {
             let user = latest_user_text(messages).map(|text| bound_text(&text));

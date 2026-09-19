@@ -194,7 +194,7 @@ fn inventory_session_core(
     snapshot: &SessionSnapshot,
     naming: &NamingClaimMap,
 ) -> InventorySessionCore {
-    let (state, needs_kind) = dto::from_attention(&snapshot.attention);
+    let (state, needs_kind) = dto::from_observation(snapshot.observation, &snapshot.attention);
     InventorySessionCore {
         id: dto::session_identity(&snapshot.session_id),
         source: snapshot.session_id.harness.0.to_string(),

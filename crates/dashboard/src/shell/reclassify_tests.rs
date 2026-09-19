@@ -1,5 +1,5 @@
 use super::*;
-use crate::snapshot::{HarnessKind, NeedsKind, ProjectId, SessionId};
+use crate::snapshot::{HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId};
 use std::path::PathBuf;
 
 fn snap(last_updated_ms: i64, attention: AttentionState) -> SessionSnapshot {
@@ -7,6 +7,7 @@ fn snap(last_updated_ms: i64, attention: AttentionState) -> SessionSnapshot {
         session_id: SessionId::new(HarnessKind("test"), "s1"),
         project_id: ProjectId::from_canonical(PathBuf::from("/tmp/p")),
         parent_id: None,
+        observation: ObservationStatus::Current,
         attention,
         current_action: None,
         wire_title: None,
@@ -315,4 +316,31 @@ fn r6_promoted_parent_carries_the_earliest_running_childs_turn_started() {
         parent_out.attention,
         AttentionState::running_at(Timestamp::from_epoch_millis(10))
     );
+}
+#[test]
+fn unavailable_observation_is_not_demoted_or_parent_promoted() {
+    let now = Timestamp::from_epoch_millis(90 * 60_000);
+    let mut parent = snap_child(
+        "parent",
+        None,
+        0,
+        AttentionState::Idle {
+            last_update: Timestamp::from_epoch_millis(0),
+        },
+    );
+    let mut child = snap_child(
+        "child",
+        Some("parent"),
+        0,
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
+    );
+    parent.observation = ObservationStatus::Unavailable;
+    child.observation = ObservationStatus::Unavailable;
+    let out = reclassify(vec![parent, child], now, Window::Minutes(1));
+    let parent_out = out
+        .iter()
+        .find(|s| s.session_id.native_id == "parent")
+        .unwrap();
+    assert_eq!(parent_out.observation, ObservationStatus::Unavailable);
+    assert!(matches!(parent_out.attention, AttentionState::Idle { .. }));
 }

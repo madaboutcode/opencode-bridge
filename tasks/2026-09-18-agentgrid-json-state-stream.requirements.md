@@ -60,8 +60,9 @@ a dump of raw OpenCode events or internal Rust structures.
   project/parent relationships, generated display name, source activity time or
   null, activity age or null, lifecycle, and public classification.
 - R22: Session classification exposes the result used by the TUI, including
-  visibility and the relevant state (`running`, `needs_you`, `idle`, or
-  `stale`), plus aggregate-compatible booleans where useful to clients.
+  visibility and the relevant state (`running`, `needs_you`, `idle`, `stale`, or
+  `unknown` for an unavailable current-turn observation), plus
+  aggregate-compatible booleans where useful to clients.
 - R23: Recent terminal sessions may be visible but are never classified as
   `running`.
 - R24: `layout.projects` preserves the TUI's logical project order and generated
@@ -70,10 +71,17 @@ a dump of raw OpenCode events or internal Rust structures.
   generated session names.
 - R26: Layout entries include nested visible subagents in TUI display order.
 - R27: Hidden inventory records remain available in `inventory` but are absent
-  from `layout`.
-- R28: `inventory.counts` describes all discovered records.
+- R28: `inventory.counts` describes all discovered records, including a distinct
+  `unknown` count for unavailable current-turn observations.
 - R29: `layout.counts` uses the same aggregate semantics as the TUI, including
-  live, idle, running, and needs-attention counts.
+  live, idle, running, needs-attention, and unknown counts.
+
+**2026-09-19 amendment (invariant-rebuild-completion T13c):** The public
+classification and aggregate counts add `unknown` for a session whose
+current-turn observation is unavailable. This preserves truthful, visibly
+degraded state in `--json` rather than resolving unavailable evidence into
+`running` or ordinary `idle`; per R15, the implementation schema version is
+now `2`.
 - R30: Snapshot health includes derived OpenCode and Claude state plus nullable
   latest-observation timestamps and ages.
 - R31: The public schema excludes prompts, transcript bodies, tool payloads,

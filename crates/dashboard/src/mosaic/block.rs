@@ -59,6 +59,9 @@ enum Bucket {
     Waiting,
     Running,
     Permission,
+    /// An unavailable current-turn observation. It remains tiled and is
+    /// deliberately distinct from both `Running` and `Idle`.
+    Unknown,
     /// A `Running` badge whose per-session liveness lease expired with no
     /// honest close evidence (`view::State::Stale`'s own doc comment) — the
     /// one bucket in this enum whose state does reach this function, unlike
@@ -66,12 +69,12 @@ enum Bucket {
     /// filters only ever exclude `State::Idle`, never `State::Stale`.
     Stale,
 }
-
 fn resolve_bucket(state: State) -> Bucket {
     match state {
         State::Question | State::NeedsYou => Bucket::Waiting,
         State::Permission => Bucket::Permission,
         State::Running => Bucket::Running,
+        State::Unknown => Bucket::Unknown,
         State::Stale => Bucket::Stale,
         State::Idle => {
             // FALLBACK-OK: unreachable under the current call graph (see
@@ -90,6 +93,7 @@ fn bucket_color(bucket: Bucket) -> ratatui::style::Color {
         Bucket::Waiting => palette::STATUS_NEEDS_YOU,
         Bucket::Running => palette::STATUS_RUNNING,
         Bucket::Permission => palette::STATUS_PERMISSION,
+        Bucket::Unknown => palette::TEXT_DIM,
         Bucket::Stale => palette::STATUS_STALE,
     }
 }
@@ -184,6 +188,7 @@ fn bucket_word(bucket: Bucket) -> &'static str {
         Bucket::Waiting => "waiting",
         Bucket::Running => "running",
         Bucket::Permission => "permission",
+        Bucket::Unknown => "unknown",
         Bucket::Stale => "stale",
     }
 }
@@ -197,6 +202,7 @@ fn bucket_glyph(bucket: Bucket, tick: usize) -> &'static str {
         Bucket::Waiting => "●",
         Bucket::Running => palette::running_glyph(tick),
         Bucket::Permission => palette::permission_glyph(),
+        Bucket::Unknown => "?",
         // Static, not animated (unlike Running's spinner): a stale badge is
         // deliberately not "in motion" — nothing is confirmed happening.
         Bucket::Stale => "?",
@@ -579,10 +585,7 @@ pub(super) fn render(
         // Waiting.
         Bucket::Waiting | Bucket::Permission => bucket_color(bucket),
         Bucket::Running => palette::TEXT_PRIMARY,
-        // Stale gets its own dim title color too — a lease-expired badge
-        // that still looked TEXT_PRIMARY next to a dim stripe would read as
-        // a rendering inconsistency, not a deliberate "uncertain" state.
-        Bucket::Stale => bucket_color(bucket),
+        Bucket::Unknown | Bucket::Stale => bucket_color(bucket),
     };
     left_len += title_shown.chars().count();
     left_spans.push(Span::styled(
@@ -633,6 +636,15 @@ pub(super) fn render(
     }
 
     match bucket {
+        Bucket::Unknown => {
+            if remaining > 0 {
+                hanging.push(Hanging {
+                    line: Line::from(vec![dim("current turn unavailable")]),
+                    kind: "unknown-notice",
+                });
+                remaining -= 1;
+            }
+        }
         Bucket::Stale => {
             if remaining > 0 {
                 let stale_text = if s.age.is_empty() {

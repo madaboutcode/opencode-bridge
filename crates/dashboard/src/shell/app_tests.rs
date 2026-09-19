@@ -1,7 +1,9 @@
 use super::*;
 use crate::quota::model::{Account, QuotaWindow, QuotaWindowStatus, RowState, WindowKind};
 use crate::shell::nav::Direction;
-use crate::snapshot::{AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot};
+use crate::snapshot::{
+    AttentionState, HarnessKind, ObservationStatus, ProjectId, SessionId, SessionSnapshot,
+};
 use chrono::TimeZone;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal as RTerminal;
@@ -10,6 +12,7 @@ use std::path::PathBuf;
 fn snap(session: &str, project: &str) -> SessionSnapshot {
     SessionSnapshot {
         session_id: SessionId::new(HarnessKind("test"), session),
+        observation: ObservationStatus::Current,
         project_id: ProjectId::from_canonical(PathBuf::from(project)),
         parent_id: None,
         attention: AttentionState::running_at(Timestamp::from_epoch_millis(0)),

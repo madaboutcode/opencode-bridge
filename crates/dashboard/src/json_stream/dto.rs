@@ -25,20 +25,17 @@ use crate::mosaic::view::State as ViewState;
 use crate::naming::NamingClaimMap;
 use crate::shell::window::Window;
 use crate::snapshot::{
-    AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+    AttentionState, NeedsKind, ObservationStatus, ProjectId, SessionId, SessionSnapshot, Timestamp,
 };
 
 use super::comparable;
 
 /// R13's `schema_version` — bump only alongside a breaking field/type/
 /// semantic change (R15).
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
-/// The four states a consumer can see (R22) — `mosaic::view::State`'s
-/// `Question`/`Permission` are folded into `NeedsYou` here, with the
-/// distinction preserved separately in [`ClassificationDto::needs_kind`],
-/// matching how `mosaic::compute_header_counts` folds the same pair into
-/// one header bucket.
+/// The five states a consumer can see (R22). `Unknown` is an explicit
+/// unavailable-observation marker; it is not folded into `Idle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
@@ -46,6 +43,7 @@ pub enum SessionState {
     NeedsYou,
     Idle,
     Stale,
+    Unknown,
 }
 
 /// `NeedsYou`'s sub-state — mirrors `crate::snapshot::NeedsKind` and
@@ -151,6 +149,7 @@ pub struct CountsDto {
     pub running: usize,
     pub needs_you: usize,
     pub idle: usize,
+    pub unknown: usize,
 }
 
 impl From<HeaderCounts> for CountsDto {
@@ -165,6 +164,7 @@ impl From<HeaderCounts> for CountsDto {
             running: hc.run,
             needs_you: hc.q + hc.need,
             idle: hc.idle,
+            unknown: hc.unknown,
         }
     }
 }
@@ -368,12 +368,23 @@ fn decorate_inventory_session(
     }
 }
 
+/// Maps the retained attention state and its observation marker to the
+/// consumer-visible classification. `Unavailable` takes precedence over the
+/// retained state so an unknown observation cannot leak as `running`/`idle`.
+pub(crate) fn from_observation(
+    observation: ObservationStatus,
+    attention: &AttentionState,
+) -> (SessionState, Option<NeedsKindDto>) {
+    if observation == ObservationStatus::Unavailable {
+        return (SessionState::Unknown, None);
+    }
+    from_attention(attention)
+}
+
 /// `AttentionState`'s variant already *is* the classification (post-
 /// `reclassify`, it carries every window/liveness judgment already made) —
 /// this is a format translation into the DTO's public enum, not a second
-/// classifier. `pub(crate)`: [`comparable::build_snapshot_core`] is this
-/// function's only other caller (T03 — the comparable core and the wire
-/// DTO share one classification translation, never two).
+/// classifier.
 pub(crate) fn from_attention(attention: &AttentionState) -> (SessionState, Option<NeedsKindDto>) {
     match *attention {
         AttentionState::Running { .. } => (SessionState::Running, None),
@@ -392,6 +403,7 @@ pub(crate) fn from_view_state(state: ViewState) -> (SessionState, Option<NeedsKi
     match state {
         ViewState::Running => (SessionState::Running, None),
         ViewState::Stale => (SessionState::Stale, None),
+        ViewState::Unknown => (SessionState::Unknown, None),
         ViewState::Idle => (SessionState::Idle, None),
         ViewState::NeedsYou => (SessionState::NeedsYou, Some(NeedsKindDto::Nudge)),
         ViewState::Question => (SessionState::NeedsYou, Some(NeedsKindDto::Question)),
@@ -425,6 +437,7 @@ pub(crate) fn fold_counts(
             SessionState::Running => counts.running += 1,
             SessionState::NeedsYou => counts.needs_you += 1,
             SessionState::Idle | SessionState::Stale => counts.idle += 1,
+            SessionState::Unknown => counts.unknown += 1,
         }
     }
     counts
@@ -590,6 +603,7 @@ mod tests {
             session_id: SessionId::new(harness, id),
             project_id: ProjectId::from_canonical(PathBuf::from(project)),
             parent_id: parent.map(|p| SessionId::new(harness, p)),
+            observation: ObservationStatus::Current,
             attention,
             current_action: Some(format!("editing: {id}.rs")),
             wire_title: Some(format!("{id} title")),
@@ -649,6 +663,28 @@ mod tests {
     /// reads honestly.
     fn stale_liveness(turn_started: Timestamp) -> LivenessBasis {
         LivenessBasis::new(true, turn_started, None, false, Some(60_000))
+    }
+    #[test]
+    fn unavailable_observation_maps_to_unknown_dto_state() {
+        let (mut snapshot, _) = (
+            session(
+                OPENCODE,
+                "unknown",
+                "/tmp/proj",
+                None,
+                AttentionState::Idle {
+                    last_update: Timestamp::from_epoch_millis(0),
+                },
+                0,
+                0,
+            ),
+            (),
+        );
+        snapshot.observation = ObservationStatus::Unavailable;
+        assert_eq!(
+            from_observation(snapshot.observation, &snapshot.attention),
+            (SessionState::Unknown, None)
+        );
     }
 
     /// One project (opencode) with a running top-level session carrying a
@@ -757,7 +793,7 @@ mod tests {
             "0.1.0-test",
         );
 
-        assert_eq!(record.schema_version, 1);
+        assert_eq!(record.schema_version, 2);
         assert_eq!(record.record_type, "snapshot");
         assert_eq!(record.sequence, 1);
 
@@ -917,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_serializes_as_1() {
+    fn schema_version_serializes_as_2() {
         let (sessions, now) = multi_project_fixture();
         let naming = claimed_naming(&sessions);
         let record = build_snapshot(
@@ -931,7 +967,7 @@ mod tests {
         );
 
         let value = serde_json::to_value(&record).expect("serialize snapshot record");
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
         assert_eq!(value["type"], "snapshot");
     }
 
@@ -1017,14 +1053,14 @@ mod tests {
             now,
         );
 
-        assert_eq!(record.schema_version, 1);
+        assert_eq!(record.schema_version, 2);
         assert_eq!(record.record_type, "error");
         assert_eq!(record.sequence, 3);
         assert_eq!(record.agentgrid_version, "0.1.0-test");
         assert_eq!(record.message, "adapter channel disconnected");
 
         let value = serde_json::to_value(&record).expect("serialize error record");
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
         assert_eq!(value["type"], "error");
         assert_eq!(value["sequence"], 3);
         assert!(value["emitted_at"].as_str().is_some_and(|s| !s.is_empty()));
@@ -1039,13 +1075,13 @@ mod tests {
         let now = Timestamp::from_epoch_millis(1_000_000);
         let record = build_shutdown(4, "0.1.0-test", now);
 
-        assert_eq!(record.schema_version, 1);
+        assert_eq!(record.schema_version, 2);
         assert_eq!(record.record_type, "shutdown");
         assert_eq!(record.sequence, 4);
         assert_eq!(record.agentgrid_version, "0.1.0-test");
 
         let value = serde_json::to_value(&record).expect("serialize shutdown record");
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
         assert_eq!(value["type"], "shutdown");
         assert_eq!(value["sequence"], 4);
         assert!(value["emitted_at"].as_str().is_some_and(|s| !s.is_empty()));

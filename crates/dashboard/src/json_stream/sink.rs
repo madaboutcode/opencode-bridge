@@ -336,7 +336,9 @@ fn drain(rx: &mut UnboundedReceiver<SessionEvent>) -> Vec<SessionEvent> {
 mod tests {
     use super::*;
     use crate::health::health_channel;
-    use crate::snapshot::{AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot};
+    use crate::snapshot::{
+        AttentionState, HarnessKind, ObservationStatus, ProjectId, SessionId, SessionSnapshot,
+    };
     use std::path::PathBuf;
 
     const OPENCODE: HarnessKind = HarnessKind("opencode");
@@ -345,6 +347,7 @@ mod tests {
         SessionSnapshot {
             session_id: SessionId::new(OPENCODE, id),
             project_id: ProjectId::from_canonical(PathBuf::from("/tmp/proj")),
+            observation: ObservationStatus::Current,
             parent_id: None,
             attention: AttentionState::running_at(Timestamp::from_epoch_millis(900_000)),
             current_action: None,
@@ -388,7 +391,7 @@ mod tests {
         );
 
         let record = record.expect("no previous core must always emit");
-        assert_eq!(record.schema_version, 1);
+        assert_eq!(record.schema_version, 2);
         assert_eq!(record.record_type, "snapshot");
         assert_eq!(record.sequence, 1);
         assert_eq!(record.agentgrid_version, "0.1.0-test");
@@ -523,7 +526,7 @@ mod tests {
         assert!(text.ends_with('\n'), "newline-terminated");
         let value: serde_json::Value =
             serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
         assert_eq!(value["type"], "snapshot");
     }
 
@@ -580,7 +583,7 @@ mod tests {
         assert!(text.ends_with('\n'), "newline-terminated");
         let value: serde_json::Value =
             serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
         assert_eq!(value["type"], "error");
         assert_eq!(value["sequence"], 2);
     }
@@ -599,7 +602,7 @@ mod tests {
         assert!(text.ends_with('\n'), "newline-terminated");
         let value: serde_json::Value =
             serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
         assert_eq!(value["type"], "shutdown");
         assert_eq!(value["sequence"], 5);
     }

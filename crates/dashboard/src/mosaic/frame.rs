@@ -48,6 +48,7 @@ fn state_counts(project: &ProjectView) -> (usize, usize) {
         match s.state {
             State::Question | State::NeedsYou | State::Permission => need += 1,
             State::Running => run += 1,
+            State::Unknown => {}
             // Stale is deliberately not tallied into `run` — it is a lease-
             // expired, unconfirmed badge, not a real running-session count —
             // nor into `need`, since it carries no wait for the user to

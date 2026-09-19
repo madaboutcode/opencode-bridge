@@ -72,7 +72,7 @@ fn json_flag_startup_failure_emits_one_error_record_and_exits_nonzero() {
 
     let value: serde_json::Value =
         serde_json::from_str(lines[0]).expect("R45: the line must be valid JSON");
-    assert_eq!(value["schema_version"], 1, "R13 envelope: schema_version");
+    assert_eq!(value["schema_version"], 2, "R13 envelope: schema_version");
     assert_eq!(value["type"], "error", "R8: record type must be error");
     assert_eq!(value["sequence"], 1, "R13 envelope: sequence");
     assert!(
@@ -134,7 +134,7 @@ fn json_flag_injected_channel_disconnect_emits_an_error_record_and_exits_nonzero
         "R9: the last record before exit must be the injected failure's error record, \
          full stdout: {stdout:?}"
     );
-    assert_eq!(last["schema_version"], 1, "R13 envelope: schema_version");
+    assert_eq!(last["schema_version"], 2, "R13 envelope: schema_version");
     assert!(
         last["sequence"].as_u64().is_some(),
         "R13 envelope: sequence"

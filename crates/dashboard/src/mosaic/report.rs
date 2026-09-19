@@ -68,6 +68,7 @@ pub struct HeaderCounts {
     pub need: usize,
     pub run: usize,
     pub idle: usize,
+    pub unknown: usize,
 }
 
 pub struct DrawReport {

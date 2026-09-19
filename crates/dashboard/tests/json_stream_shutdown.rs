@@ -159,7 +159,7 @@ fn assert_signal_produces_shutdown_record_and_exits_zero(sig: &str) {
         last["type"], "shutdown",
         "the last stdout line after {sig} must be a shutdown record, full stream: {all:?}"
     );
-    assert_eq!(last["schema_version"], 1, "R13 envelope: schema_version");
+    assert_eq!(last["schema_version"], 2, "R13 envelope: schema_version");
     assert!(
         last["emitted_at"].as_str().is_some_and(|s| !s.is_empty()),
         "R13 envelope: emitted_at present"

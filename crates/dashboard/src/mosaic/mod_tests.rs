@@ -17,6 +17,7 @@ fn header_text(width: u16, health: Option<HealthSnapshot>) -> String {
                 need: 0,
                 run: 1,
                 idle: 0,
+                unknown: 0,
             },
             health.as_ref(),
         );

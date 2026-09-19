@@ -6,7 +6,7 @@ use opencode_client::{Message, MessagePart, MessageTime, ModelRef, SessionInfo, 
 use serde_json::json;
 
 use crate::session_state::events::{
-    CanonicalEventKind, ContentObservation, ObservedField, ObservedTurn, ToolBehavior, ToolOutcome,
+    CanonicalEventKind, ObservedField, ObservedTurn, ToolBehavior, ToolOutcome,
 };
 use crate::session_state::{
     Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
@@ -995,7 +995,6 @@ fn failed_and_malformed_detail_emit_nothing_and_can_not_clear_text() {
     let mut mapper = OpenCodeIngressMapper::new();
     bind(&mut mapper, "ses_a", 1);
     let failed = mapper.begin_detail_refresh("ses_a").expect("detail");
-    let before_failure_sessions = format!("{:?}", mapper.fence.sessions);
     let output = mapper.map_rest_observation(RestObservation::Detail {
         native_id: "ses_a".to_string(),
         token: failed.token,
@@ -1003,11 +1002,11 @@ fn failed_and_malformed_detail_emit_nothing_and_can_not_clear_text() {
         messages: MessageFetch::Succeeded(messages("must not appear")),
         observed_at: time(1),
     });
-    assert!(output.events.is_empty());
-    assert_eq!(
-        format!("{:?}", mapper.fence.sessions),
-        before_failure_sessions
-    );
+    assert!(matches!(
+        output.events.first().map(|event| &event.kind),
+        Some(CanonicalEventKind::SessionObservationUnavailable)
+    ));
+    assert_eq!(output.events.len(), 1);
     assert!(mapper.fence.pending_sweep.is_none());
 
     let before_malformed = format!("{mapper:?}");
@@ -1028,7 +1027,7 @@ fn failed_and_malformed_detail_emit_nothing_and_can_not_clear_text() {
         messages: MessageFetch::NotRequested,
         observed_at: time(3),
     });
-    assert_eq!(accepted.events.len(), 2);
+    assert!(accepted.events.is_empty());
 }
 
 #[test]
@@ -1091,14 +1090,8 @@ fn message_fetch_failure_maps_keep_for_existing_text() {
         observed_at: time(1),
     });
     assert!(matches!(
-        output.events[0].kind,
-        CanonicalEventKind::SessionObserved {
-            content: ContentObservation {
-                final_assistant_text: ObservedField::Keep,
-                last_user_prompt: ObservedField::Keep,
-            },
-            ..
-        }
+        output.events.first().map(|event| &event.kind),
+        Some(CanonicalEventKind::SessionObservationUnavailable)
     ));
 }
 

@@ -620,3 +620,18 @@ fn permission_tile_renders_the_permission_word_and_a_distinct_stripe_color() {
         );
     }
 }
+
+#[test]
+fn unknown_state_renders_a_distinct_card_word_and_bucket() {
+    assert_eq!(resolve_bucket(State::Unknown), Bucket::Unknown);
+    assert_eq!(bucket_word(Bucket::Unknown), "unknown");
+    let s = sample_view(State::Unknown, None);
+    let (wi, h) = (30u16, 6u16);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
+    term.draw(|f| {
+        render(f, &s, 1, 0, wi, h, h, 0, false, 0);
+    })
+    .unwrap();
+    let row = row_with(term.backend().buffer(), wi + 1, h, "unknown");
+    assert!(row.contains("unknown"));
+}

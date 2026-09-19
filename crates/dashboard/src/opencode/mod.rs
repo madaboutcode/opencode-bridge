@@ -337,16 +337,25 @@ async fn run_reconcile_sweep(
                 // for, now gated on a signal that actually reflects reality.
                 let mut messages = HashMap::new();
                 for info in &sessions {
-                    let probe = match client.list_latest_message(&info.id).await {
-                        Ok(msgs) => MessageFetch::Succeeded(msgs),
-                        Err(_) => MessageFetch::Failed(RestFailure::Transport),
-                    };
-                    if !is_running(&probe) {
-                        let fetch = match client.list_messages(&info.id).await {
-                            Ok(msgs) => MessageFetch::Succeeded(msgs),
-                            Err(_) => MessageFetch::Failed(RestFailure::Transport),
-                        };
-                        messages.insert(info.id.clone(), fetch);
+                    match client.list_latest_message(&info.id).await {
+                        Ok(msgs) => {
+                            let probe = MessageFetch::Succeeded(msgs);
+                            if !is_running(&probe) {
+                                let fetch = match client.list_messages(&info.id).await {
+                                    Ok(msgs) => MessageFetch::Succeeded(msgs),
+                                    Err(_) => MessageFetch::Failed(RestFailure::Transport),
+                                };
+                                messages.insert(info.id.clone(), fetch);
+                            }
+                        }
+                        Err(_) => {
+                            // Keep probe failure distinct from a successful
+                            // probe that proved the turn is still open.
+                            messages.insert(
+                                info.id.clone(),
+                                MessageFetch::Failed(RestFailure::Transport),
+                            );
+                        }
                     }
                 }
 
@@ -627,6 +636,15 @@ async fn run_reconnect_resync(
         let Some(fetch) = messages.remove(&info.id) else {
             if runtime.mapper.key_for_native(&info.id).is_some() {
                 schedule_failed_resync(&mut runtime, info);
+                let output = runtime.mapper.resync_session(
+                    &info.id,
+                    info,
+                    &MessageFetch::Failed(RestFailure::Transport),
+                    Timestamp::now(),
+                );
+                if commit_and_signal(shared, &mut runtime, &output, sink) {
+                    return ReconnectResync::Stop;
+                }
             } else {
                 // A failed observation cannot admit a route whose state is
                 // unobservable. Do not leave a stale retry for a route that
@@ -814,6 +832,17 @@ async fn run_failed_resync_retry_loop(
                             "[dashboard] opencode adapter: failed resync retry failed for {}: {e}",
                             native_id
                         );
+                        let observation = RestObservation::Detail {
+                            native_id: native_id.clone(),
+                            token,
+                            info: Ok((*info).clone()),
+                            messages: MessageFetch::Failed(RestFailure::Transport),
+                            observed_at: Timestamp::now(),
+                        };
+                        let output = runtime.mapper.map_rest_observation(observation);
+                        if commit_and_signal(&shared, &mut runtime, &output, &sink) {
+                            return;
+                        }
                         if let Some(retry) = runtime.failed_resyncs.get_mut(&native_id) {
                             retry.next_attempt = Instant::now() + retry.backoff;
                             retry.backoff =
@@ -958,20 +987,22 @@ async fn fetch_and_commit_detail(
             // T10: same cheap-probe-then-full-fetch gating as the sweep
             // loop above — see its comment for why `is_running` now reads a
             // message probe rather than `info`.
-            let probe = match client.list_latest_message(native_id).await {
-                Ok(msgs) => MessageFetch::Succeeded(msgs),
-                Err(_) => MessageFetch::Failed(RestFailure::Transport),
-            };
-            if !is_running(&probe) {
-                match client.list_messages(native_id).await {
-                    Ok(msgs) => MessageFetch::Succeeded(msgs),
-                    Err(_) => MessageFetch::Failed(RestFailure::Transport),
+            match client.list_latest_message(native_id).await {
+                Ok(msgs) => {
+                    let probe = MessageFetch::Succeeded(msgs);
+                    if !is_running(&probe) {
+                        match client.list_messages(native_id).await {
+                            Ok(msgs) => MessageFetch::Succeeded(msgs),
+                            Err(_) => MessageFetch::Failed(RestFailure::Transport),
+                        }
+                    } else {
+                        MessageFetch::NotRequested
+                    }
                 }
-            } else {
-                MessageFetch::NotRequested
+                Err(_) => MessageFetch::Failed(RestFailure::Transport),
             }
         }
-        Err(_) => MessageFetch::NotRequested,
+        Err(_) => MessageFetch::Failed(RestFailure::Transport),
     };
     let permissions = client.get_permissions(native_id).await;
 

@@ -37,7 +37,8 @@ use crate::session_state::machine::{
 };
 use crate::shell::window::Window;
 use crate::snapshot::{
-    AttentionState, Category, HarnessKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+    AttentionState, Category, HarnessKind, ObservationStatus, ProjectId, SessionId,
+    SessionSnapshot, Timestamp,
 };
 
 fn ts(ms: i64) -> Timestamp {
@@ -135,6 +136,7 @@ fn snapshot_from(projection: SessionProjection, last_updated: Timestamp) -> Sess
     SessionSnapshot {
         session_id: SessionId::new(HarnessKind("test"), "s1"),
         project_id: ProjectId::from_canonical(PathBuf::from("/tmp/p")),
+        observation: ObservationStatus::Current,
         parent_id: None,
         attention: projection.attention,
         current_action: projection.current_action,

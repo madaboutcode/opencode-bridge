@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::snapshot::{AttentionState, NeedsKind, Timestamp, Usage};
+use crate::snapshot::{AttentionState, NeedsKind, ObservationStatus, Timestamp, Usage};
 
 fn key() -> SessionKey {
     SessionKey::new(1)
@@ -99,6 +99,78 @@ fn verdict(m: &SessionMachine) -> Option<(NeedsKind, Timestamp)> {
     }
 }
 
+#[test]
+fn unavailable_observation_is_visible_until_current_turn_evidence_arrives() {
+    let mut machine = fresh_machine();
+    let now = Instant::now();
+
+    machine.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let unknown = machine.apply(
+        observation(1, CanonicalEventKind::SessionObservationUnavailable),
+        now,
+    );
+    let unknown_projection = expect_snapshot(unknown.publication);
+    assert_eq!(
+        unknown_projection.observation,
+        ObservationStatus::Unavailable
+    );
+    assert!(matches!(
+        unknown_projection.attention,
+        AttentionState::Running { .. }
+    ));
+
+    let metadata = machine.apply(
+        ev(
+            CanonicalEventKind::SessionMetadataUpdated {
+                title: ObservedField::Keep,
+                model: ObservedField::Keep,
+                usage: ObservedField::Keep,
+            },
+            2,
+        ),
+        now,
+    );
+    let metadata_projection = expect_snapshot(metadata.publication);
+    assert_eq!(
+        metadata_projection.observation,
+        ObservationStatus::Unavailable
+    );
+    let permission = machine.apply(
+        ev(
+            CanonicalEventKind::HumanAttentionRequested {
+                kind: NeedsKind::Permission,
+                related_tool: None,
+                text: None,
+                detail: AttentionDetail::Fallback,
+            },
+            2,
+        ),
+        now,
+    );
+    let permission_projection = expect_snapshot(permission.publication);
+    assert_eq!(
+        permission_projection.observation,
+        ObservationStatus::Unavailable
+    );
+
+    let closed = machine.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: Some(TurnOutcome::Succeeded),
+                attention: None,
+                text: None,
+            },
+            3,
+        ),
+        now,
+    );
+    let closed_projection = expect_snapshot(closed.publication);
+    assert_eq!(closed_projection.observation, ObservationStatus::Current);
+    assert!(matches!(
+        closed_projection.attention,
+        AttentionState::Idle { .. }
+    ));
+}
 /// Scenario 1: parallel tools a/b — terminal a leaves b open and Running.
 /// Containment (`tasks/2026-09-14-invariant-rebuild/design.md`) changes the
 /// second half: a whole-turn terminal now drops every open tool by
@@ -1212,17 +1284,25 @@ fn tool_progressed_never_mutates_state_known_or_unknown_id() {
     let known = m.apply(ev(CanonicalEventKind::ToolProgressed { id }, 1), now);
     assert!(!known.semantic_change);
 
+    m.apply(
+        observation(2, CanonicalEventKind::SessionObservationUnavailable),
+        now,
+    );
     let unknown = m.apply(
         ev(
             CanonicalEventKind::ToolProgressed {
                 id: ToolId::new("ghost"),
             },
-            2,
+            3,
         ),
         now,
     );
     assert!(!unknown.semantic_change);
     assert_eq!(unknown.diagnostic, None);
+    assert_eq!(
+        expect_snapshot(unknown.publication).observation,
+        ObservationStatus::Unavailable
+    );
 }
 
 // ---------------------------------------------------------------------------

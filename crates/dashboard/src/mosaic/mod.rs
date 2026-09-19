@@ -284,6 +284,7 @@ pub(crate) fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
                 // (`block.rs`'s `Bucket::Permission`).
                 State::NeedsYou | State::Permission => hc.need += 1,
                 State::Running => hc.run += 1,
+                State::Unknown => hc.unknown += 1,
                 // Stale is folded into the header's `idle` aggregate rather
                 // than getting its own `HeaderCounts` field: from a "how
                 // many sessions actually need me" bird's-eye count, a
@@ -332,7 +333,6 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts, health: Option<&Hea
     ]);
     f.buffer_mut()
         .set_line(rect.x, rect.y, &left_line, rect.width);
-
     let need = hc.q + hc.need;
     let need_text = format!("\u{25cf} {need} need you");
     let run_text = format!("{} {} running", palette::running_static_glyph(), hc.run);

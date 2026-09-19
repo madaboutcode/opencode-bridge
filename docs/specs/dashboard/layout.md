@@ -596,3 +596,12 @@ current truncation behavior.
   renders, then smaller projects degrade to project-summary tiles (or
   further, to an aggregated `+N projects` chip) before any project is
   dropped from view entirely or any text becomes unreadably small.
+
+## Unknown observation tiles (R5.2 / R9)
+
+A session carrying an unavailable current-turn observation remains an active
+tile with an explicit `unknown` state. It contributes a conservative
+non-zero tile weight and sorts after confirmed `running` but before ordinary
+`idle`; an unknown session is never hidden in the `+N idle` summary and never
+promotes its parent as a confirmed running child. A project containing only
+unknown sessions therefore remains visible in the layout.

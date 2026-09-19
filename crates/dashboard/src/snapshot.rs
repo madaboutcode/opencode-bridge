@@ -103,24 +103,16 @@ impl ProjectId {
     }
 }
 
-/// The three-state attention model (`visuals.md` R6.7), each carrying the
-/// timestamp basis its own elapsed-time display needs — turn-start for
-/// running, turn-end for needs-you, last-update for idle. Storing the
-/// timestamp (not a rendered "Nm ago" string) is what lets a redraw compute
-/// fresh elapsed time every frame without the adapter re-emitting anything.
+/// The attention model (`visuals.md` R6.7), with each substantive state
+/// carrying the timestamp basis its own elapsed-time display needs — turn-start
+/// for running, turn-end for needs-you, last-update for idle. An unavailable
+/// current-turn observation is carried separately by [`ObservationStatus`] so
+/// the retained substantive state/details remain available without being
+/// presented as current truth.
 ///
-/// Adapters may construct `Running`, `NeedsYou`, or `Idle`; for example the
-/// Claude adapter projects `Idle` when it has no turn facts. `Idle` exists in
-/// this shared type because `overview.md` R3's active-window filter is a
-/// *display* reclassification of a long-quiet `NeedsYou` session, computed
-/// by the core/T12 from the snapshot's dedicated `last_updated` field (see
-/// `SessionSnapshot` below) — not something the adapter can compute itself,
-/// since the window `W` is a core-owned, keyboard-adjustable setting
-/// (`interactions.md` R8) the adapter has no visibility into. Claude may also
-/// construct `Idle` directly when its authoritative turn facts contain no
-/// active or needs-you transition; this does not change the shared enum or
-/// the core's active-window reclassification.
-///
+/// Storing the timestamp (not a rendered "Nm ago" string) is what lets a
+/// redraw compute fresh elapsed time every frame without the adapter re-emitting
+/// anything.
 /// `Running` additionally carries a [`LivenessBasis`] (T01c,
 /// `tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`):
 /// opaque evidence that `shell::reclassify`'s render-time pass consults,
@@ -170,6 +162,16 @@ pub enum AttentionState {
     Idle {
         last_update: Timestamp,
     },
+}
+/// Whether the adapter established the session's current turn state.
+///
+/// `Unavailable` is a per-session observation marker, not a replacement for
+/// the last substantive attention state. It keeps the prior details available
+/// while every display boundary renders the uncertainty explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ObservationStatus {
+    Current,
+    Unavailable,
 }
 
 impl AttentionState {
@@ -382,6 +384,10 @@ pub struct SessionSnapshot {
     /// parent session's identity (`layout.md` R5.6). `None` for an
     /// ordinary top-level session.
     pub parent_id: Option<SessionId>,
+    /// The current-turn observation status. `Unavailable` means the adapter
+    /// could not establish whether the session is open or closed; consumers
+    /// must not interpret the retained `attention` value as current truth.
+    pub observation: ObservationStatus,
     pub attention: AttentionState,
     /// Already-rendered current-action text (`client.md` R6.5), e.g.
     /// `"editing: foo.rs"` — never a raw tool name or argument object.

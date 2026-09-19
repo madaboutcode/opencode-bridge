@@ -690,3 +690,17 @@ carry `location`, `projectID`, and `subpath` through. This is an M3
 implementation task, not yet scoped elsewhere — recorded in
 `tasks/2026-09-02-opencode-dashboard/deferred.md` (T01 section) and in the
 requirements doc's Open Questions as `[OPEN, M3-relevant]`.
+
+## Unavailable current-turn observation (R4 / R1.4)
+
+When session enumeration succeeds but the message observation required to
+establish the current turn is unavailable (probe failure, omitted dependent
+fetch, or failed full-history fetch), the adapter publishes the retained
+session details with an explicit per-session `Unavailable` observation marker.
+The marker is not a turn claim: consumers must not display the session as
+`Running` or ordinary `Idle` while it is set. A successful newer observation
+that establishes the current turn clears it; metadata and permission events
+that do not establish turn truth do not. A late failed response rejected by
+the adapter's existing detail/sweep fence cannot re-set a marker over newer
+truth. This per-session marker is distinct from the global harness health
+state.

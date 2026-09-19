@@ -215,12 +215,13 @@ fn session_order_key(s: &SessionView) -> (u8, i64) {
         State::Question | State::Permission => (0, -(s.wait_m.unwrap_or(0) as i64)),
         State::NeedsYou => (1, -(s.wait_m.unwrap_or(0) as i64)),
         State::Running => (2, 0),
+        State::Unknown => (3, 0),
         // Stale sorts after Running (it's a lease-expired, unconfirmed
         // badge, not a healthy in-progress one) but stays ahead of Idle,
         // since it's still a tiled/active session the user may want to
         // notice and check on.
-        State::Stale => (3, 0),
-        State::Idle => (4, 0),
+        State::Stale => (4, 0),
+        State::Idle => (5, 0),
     }
 }
 
@@ -256,7 +257,7 @@ fn tile_weight(s: &SessionView) -> f64 {
     match s.state {
         State::Question | State::NeedsYou | State::Permission => WEIGHT_NEEDS_YOU,
         State::Running => WEIGHT_RUNNING,
-        State::Stale => WEIGHT_STALE,
+        State::Unknown | State::Stale => WEIGHT_STALE,
         State::Idle => 0.0,
     }
 }
@@ -492,10 +493,10 @@ fn build_region(
 /// user, or outside the active window. `Question`, `Permission`, and
 /// `NeedsYou` collapse to the same bucket deliberately — the question/
 /// permission sub-badges are not one of the two named triggers, only the
-/// running<->needs-you transition is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ReflowBucket {
     Running,
+    Unknown,
     /// A lease expiring into `State::Stale` changes this session's own
     /// `tile_weight`/`session_order_key` (both give it a distinct tier from
     /// `Running`), so it must be its own reflow bucket too — collapsing it
@@ -509,6 +510,7 @@ enum ReflowBucket {
 fn reflow_bucket(state: State) -> ReflowBucket {
     match state {
         State::Running => ReflowBucket::Running,
+        State::Unknown => ReflowBucket::Unknown,
         State::Stale => ReflowBucket::Stale,
         State::Question | State::NeedsYou | State::Permission => ReflowBucket::NeedsYou,
         State::Idle => ReflowBucket::Idle,

@@ -19,7 +19,8 @@ use chrono::{TimeZone, Utc};
 use crate::naming::{LiveSession, NamingClaimMap};
 use crate::quota::model::{Account, AccountQuota, QuotaWindow, RowState, WindowKind};
 use crate::snapshot::{
-    AttentionState, HarnessKind, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+    AttentionState, HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId,
+    SessionSnapshot, Timestamp,
 };
 use std::path::PathBuf;
 
@@ -71,6 +72,7 @@ impl Builder {
         self.sessions.push(SessionSnapshot {
             session_id: sid(id),
             project_id: pid(project),
+            observation: ObservationStatus::Current,
             parent_id: parent.map(sid),
             attention,
             current_action: current_action.map(String::from),

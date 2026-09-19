@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::naming::NamingClaimMap;
 use crate::snapshot::{
-    AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+    AttentionState, NeedsKind, ObservationStatus, ProjectId, SessionId, SessionSnapshot, Timestamp,
 };
 
 /// The six states a session card renders as. `Question` and `Permission`
@@ -41,6 +41,7 @@ pub enum State {
     NeedsYou,
     Running,
     Stale,
+    Unknown,
     Idle,
 }
 
@@ -48,11 +49,11 @@ pub enum State {
 pub struct SubagentView {
     pub nick: String,
     pub action: String,
-    /// Same 4-state model as a top-level `SessionView` — a subagent is
-    /// itself a full session (`client.md` R1.5) and carries its own
-    /// `AttentionState`. Rendered as a per-line glyph/color in
-    /// `ladder.rs::subagent_line`, and used here to priority-sort the
-    /// list (`build_projects`'s subagent-mapping step) so a `Question`
+    /// Same attention/observation model as a top-level `SessionView` — a
+    /// subagent is itself a full session (`client.md` R1.5) and carries its
+    /// own `AttentionState` plus observation marker. Rendered as a per-line
+    /// glyph/color in `ladder.rs::subagent_line`, and used here to priority-sort
+    /// the list (`build_projects`'s subagent-mapping step) so a `Question`
     /// subagent buried behind three `Running` ones isn't missed.
     pub state: State,
 }
@@ -167,8 +168,12 @@ fn project_display_name(id: &ProjectId) -> String {
 /// (`client.md` R1.5: a subagent is an ordinary session).
 fn resolve_state(
     attention: AttentionState,
+    observation: ObservationStatus,
     now: Timestamp,
 ) -> (State, Timestamp, Option<u32>, bool) {
+    if observation == ObservationStatus::Unavailable {
+        return (State::Unknown, now, None, false);
+    }
     match attention {
         // `liveness` is T01c's opaque carrier for `shell::reclassify`'s
         // render-time demotion, already resolved before a snapshot reaches
@@ -216,8 +221,9 @@ fn state_urgency(state: State) -> u8 {
         State::Question | State::Permission => 0,
         State::NeedsYou => 1,
         State::Running => 2,
-        State::Stale => 3,
-        State::Idle => 4,
+        State::Unknown => 3,
+        State::Stale => 4,
+        State::Idle => 5,
     }
 }
 
@@ -228,7 +234,8 @@ fn session_view(
     subs: Vec<SubagentView>,
     activity: [super::ActivityCell; super::ACTIVITY_BUCKETS],
 ) -> SessionView {
-    let (state, basis, wait_m, basis_is_exact) = resolve_state(snap.attention, now);
+    let (state, basis, wait_m, basis_is_exact) =
+        resolve_state(snap.attention, snap.observation, now);
 
     SessionView {
         session_id: snap.session_id.clone(),
@@ -305,13 +312,12 @@ pub fn build_projects(
                 // own to shrink into — the only display is this text line —
                 // so an idle one is dropped rather than shown smaller.
                 // Without this, a long-lived parent accumulates every
-                // subagent it has ever spawned, since the server only
                 // tombstones a session when it vanishes from its own list,
                 // not when it goes idle.
                 let mut views: Vec<SubagentView> = kids
                     .iter()
                     .filter_map(|k| {
-                        let (state, _, _, _) = resolve_state(k.attention, now);
+                        let (state, _, _, _) = resolve_state(k.attention, k.observation, now);
                         if state == State::Idle {
                             return None;
                         }

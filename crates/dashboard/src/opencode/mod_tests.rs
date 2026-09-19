@@ -10,7 +10,7 @@ use super::*;
 use crate::health::{derive_opencode, health_channel, OpencodeState, SWEEP_FRESH};
 use crate::project_identity::{DirResolver, GitDirResolver};
 use crate::shell::{reclassify::reclassify, window::Window};
-use crate::snapshot::{AttentionState, NeedsKind, SessionId};
+use crate::snapshot::{AttentionState, NeedsKind, ObservationStatus, SessionId};
 use opencode_client::opencode::Tokens;
 use opencode_client::{Message, MessagePart, MessageTime, SessionLocation, SessionTime};
 use std::path::Path;
@@ -1078,6 +1078,7 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
 
     let mut healthy_publications = 0;
     let mut failed_publications = 0;
+    let mut failed_unknown = false;
     while let Ok(event) = rx.try_recv() {
         let SessionEvent::Snapshot(snapshot) = event else {
             continue;
@@ -1086,6 +1087,7 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
             healthy_publications += 1;
         } else if snapshot.session_id == SessionId::new(KIND, "bad") {
             failed_publications += 1;
+            failed_unknown = snapshot.observation == ObservationStatus::Unavailable;
         }
     }
     assert!(
@@ -1093,8 +1095,12 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
         "healthy reconnect observation was not published"
     );
     assert_eq!(
-        failed_publications, 0,
-        "failed tracked session received a replacement observation"
+        failed_publications, 1,
+        "failed tracked session's unknown marker was not published"
+    );
+    assert!(
+        failed_unknown,
+        "failed tracked session was not marked unknown"
     );
     loop_handle.abort();
     server.abort();

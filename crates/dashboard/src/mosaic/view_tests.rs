@@ -28,6 +28,7 @@ fn base_snapshot(
         session_id,
         project_id,
         parent_id: None,
+        observation: ObservationStatus::Current,
         attention,
         current_action: None,
         wire_title: None,
@@ -274,4 +275,24 @@ fn permission_needs_kind_maps_to_its_own_distinct_state() {
     let projects = build_projects(&[permission], &naming, now, &no_activity());
     assert_eq!(projects[0].sessions[0].state, State::Permission);
     assert_eq!(projects[0].sessions[0].wait_m, Some(2));
+}
+
+#[test]
+fn unavailable_observation_maps_to_unknown_card_state() {
+    let mut snapshot = base_snapshot(
+        sid("unknown"),
+        pid("/tmp/proj"),
+        AttentionState::Idle {
+            last_update: Timestamp::from_epoch_millis(0),
+        },
+    );
+    snapshot.observation = ObservationStatus::Unavailable;
+    let projects = build_projects(
+        &[snapshot],
+        &NamingClaimMap::new(),
+        Timestamp::from_epoch_millis(0),
+        &no_activity(),
+    );
+    assert_eq!(projects[0].sessions[0].state, State::Unknown);
+    assert!(projects[0].sessions[0].age.is_empty());
 }

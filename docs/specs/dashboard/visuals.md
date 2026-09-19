@@ -463,3 +463,14 @@ R6.8's word-list rule above.
 - **Supervillains:** Thanos, Joker, Venom, Ultron, Magneto, Vader, Bane, Sauron, Voldemort, Cruella
 - **Sidekicks:** Robin, Samwise, Ron, Pippin, Gimli, Alfred, Sancho, Tonto, Donkey, Chewie
 - **Cricket legends:** Sachin, Kohli, Dhoni, Gavaskar, Kapil, Dravid, Sehwag, Ganguly, Bumrah, Ashwin
+
+## Explicitly unknown session state (R6.7 / R6.9)
+
+An unavailable current-turn observation is rendered as a distinct
+`unknown`/degraded session card, with a `?` glyph, dim styling, the word
+`unknown`, and a short `current turn unavailable` detail line. It remains
+tiled and visible; it is not rendered as `running`, `stale`, `needs-you`, or
+ordinary `idle`. The card may retain the last known action and text as detail,
+but those details do not change the marker's meaning. The marker clears only
+when newer harness evidence establishes the current turn state. It is separate
+from the global `opencode-degraded` health label.

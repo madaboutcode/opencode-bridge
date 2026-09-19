@@ -219,6 +219,11 @@ pub enum CanonicalEventKind {
         turn: ObservedTurn,
         content: ContentObservation,
     },
+    /// The adapter attempted the required current-turn observation but the
+    /// response was unavailable. This is deliberately separate from
+    /// `SessionObserved`: it changes only the observation marker and never
+    /// invents a turn state.
+    SessionObservationUnavailable,
     TurnStarted,
     ToolStarted {
         id: ToolId,

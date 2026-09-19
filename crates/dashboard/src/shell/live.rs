@@ -107,7 +107,7 @@ impl LiveState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::{AttentionState, HarnessKind, ProjectId, Timestamp};
+    use crate::snapshot::{AttentionState, HarnessKind, ObservationStatus, ProjectId, Timestamp};
     use std::path::PathBuf;
 
     const KIND: HarnessKind = HarnessKind("test");
@@ -119,6 +119,7 @@ mod tests {
         created_at_ms: i64,
     ) -> SessionSnapshot {
         SessionSnapshot {
+            observation: ObservationStatus::Current,
             session_id: SessionId::new(KIND, session),
             project_id: ProjectId::from_canonical(PathBuf::from(project)),
             parent_id: parent.map(|p| SessionId::new(KIND, p)),

@@ -27,3 +27,14 @@
   reopens the whole-resync retry policy immediately. **Source task:** T11.
 
 **Promoted 2026-09-19 (trigger fired, T13a):** documentation neither permits nor excludes the failure (`evidence/T13a-reconnect-failure-adjudication.md` §1 — "undetermined by documentation"), and the landed code withholds the single global SSE subscription for every session when any one session's message fetch errors (`crates/dashboard/src/opencode/mod.rs:443-469`, `527-605`). Promoted to T13b (selective reconnect-resync failure isolation), which must land before T13. Proceeding to T13 without it would require explicit maintainer acceptance of an undocumented lost-attention risk, not an "endpoint recovers" assumption.
+
+## T13c unknown-card emphasis — cosmetic follow-up
+
+- **Scenario:** An unavailable-observation card has `age_secs == 0` internally
+  while its displayed age is withheld, so the `unknown` state block may retain
+  bold freshness styling. **Consequence:** the marker remains explicit and
+  truthful, but its dim styling is less visually restrained than intended.
+  **Assumption:** typography does not obscure the distinct `unknown` word,
+  glyph, or unavailable detail line for the supported terminal sizes.
+  **Promotion trigger:** a visual review shows the bold treatment makes
+  `unknown` resemble a confirmed active state. **Source task:** T13c.

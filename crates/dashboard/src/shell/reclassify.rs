@@ -35,11 +35,12 @@
 //! one) — only a child still `AttentionState::Running` (never `Stale`) ever
 //! promotes a parent.
 
+use crate::shell::window::Window;
 use std::collections::HashMap;
 
-use crate::shell::window::Window;
 use crate::snapshot::{
-    AttentionState, Category, LivenessBasis, SessionId, SessionSnapshot, Timestamp,
+    AttentionState, Category, LivenessBasis, ObservationStatus, SessionId, SessionSnapshot,
+    Timestamp,
 };
 
 /// Reclassifies `sessions` for this frame's render call. Under
@@ -87,6 +88,9 @@ pub fn reclassify(
     let lease_checked: Vec<SessionSnapshot> = sessions
         .into_iter()
         .map(|mut s| {
+            if s.observation == ObservationStatus::Unavailable {
+                return s;
+            }
             if let AttentionState::Running {
                 turn_started,
                 liveness,
@@ -136,6 +140,9 @@ pub fn reclassify(
             lease_checked
                 .into_iter()
                 .map(|mut s| {
+                    if s.observation == ObservationStatus::Unavailable {
+                        return s;
+                    }
                     let effective_updated = freshest_child
                         .get(&s.session_id)
                         .map(|child_freshest| s.last_updated.max(*child_freshest))
@@ -157,6 +164,9 @@ pub fn reclassify(
     demoted
         .into_iter()
         .map(|mut s| {
+            if s.observation == ObservationStatus::Unavailable {
+                return s;
+            }
             if !matches!(s.attention, AttentionState::Running { .. }) {
                 if let Some((turn_started, liveness, turn_start_is_exact)) =
                     running_child_turn_started.get(&s.session_id)
@@ -189,6 +199,9 @@ fn earliest_running_child_turn_started(
         let Some(parent) = &s.parent_id else {
             continue;
         };
+        if s.observation == ObservationStatus::Unavailable {
+            continue;
+        }
         let AttentionState::Running {
             turn_started,
             liveness,

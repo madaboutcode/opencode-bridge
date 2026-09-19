@@ -68,7 +68,8 @@ mod tests {
     use crate::naming::{LiveSession, NamingClaimMap};
     use crate::shell::window::Window;
     use crate::snapshot::{
-        AttentionState, HarnessKind, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
+        AttentionState, HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId,
+        SessionSnapshot, Timestamp,
     };
     use std::path::PathBuf;
 
@@ -87,6 +88,7 @@ mod tests {
         SessionSnapshot {
             session_id: SessionId::new(harness, id),
             project_id: ProjectId::from_canonical(PathBuf::from(project)),
+            observation: ObservationStatus::Current,
             parent_id: parent.map(|p| SessionId::new(harness, p)),
             attention,
             current_action: None,
