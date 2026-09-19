@@ -9,13 +9,37 @@
 //! Mechanism (R4): `GET /api/session` (paginated — see the "no pagination
 //! loop yet" note on [`OpencodeAdapter::run`] below) for the full list,
 //! `GET /api/event` SSE for latency, and a fixed 60-second reconcile sweep
-//! as the correctness source, run independently of SSE health. The SSE
-//! task's only job is to notice a state-changing event sooner than the
-//! next sweep would and trigger an immediate single-session REST detail
-//! refresh — it never maintains its own mirror of a session's wire
-//! metadata; every canonical observation this adapter maps comes from a
-//! fresh `GET /session/{id}` (or the sweep's bulk list), never from SSE
+//! as one correctness source, run independently of SSE health. The SSE
+//! task's own job, beyond passing frames to the mapper, is to notice a
+//! state-changing event sooner than the next sweep would (triggering an
+//! immediate single-session REST detail refresh) and — T11 — to run a full
+//! `list_sessions()` resync of its own on every reconnect
+//! ([`run_reconnect_resync`]), replacing the sweep's staleness-correction
+//! and new-route-admission roles for that path specifically: reconnect no
+//! longer waits up to 60s for the next sweep tick to notice what happened
+//! while disconnected. Neither task maintains its own mirror of a
+//! session's wire metadata; every canonical observation this adapter maps
+//! comes from a fresh `GET /session/{id}` (or a bulk list), never from SSE
 //! fields alone.
+//!
+//! CONTRACT: OpenCode reconnect resync (`client.md` R4)
+//!
+//! GUARANTEES:
+//!   - After an established SSE connection ends, its replacement is not
+//!     opened until a complete REST resync has succeeded. The old SSE
+//!     stream, reconnect resync, and new SSE stream execute serially in one
+//!     task; making any of them concurrent invalidates the unfenced resync
+//!     path's correctness argument.
+//!   - A reconnect resync determines every listed session's current turn
+//!     status before publishing its REST observation. A failed list or
+//!     message request leaves state unchanged and is retried before SSE
+//!     subscription.
+//!   - Existing routes retain their adapter-local turn epoch across resync;
+//!     only routes first admitted from the resync begin at epoch zero.
+//!
+//! EXPECTS:
+//!   - `run_reconcile_sweep` remains the sole owner of sweep fencing while
+//!     it exists; reconnect resync never allocates or consumes a fence token.
 //!
 //! T08 wires this runtime onto the sealed T06 [`mapper::OpenCodeIngressMapper`]
 //! and the shared `session_state` registry/publication seam
@@ -372,6 +396,13 @@ async fn run_reconcile_sweep(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReconnectResync {
+    Complete,
+    Retry,
+    Stop,
+}
+
 async fn run_sse_loop(
     client: Arc<Client>,
     shared: Arc<Shared>,
@@ -380,9 +411,38 @@ async fn run_sse_loop(
 ) {
     let mut backoff = Duration::from_millis(500);
     let mut stop_rx = shared.stop.subscribe();
+    // T11: false only for the very first connection attempt — there is
+    // nothing to resync against yet, and cold-start population is
+    // `run_reconcile_sweep`'s own immediate first pass, not this loop's
+    // job. Every later iteration follows a lost connection, so it is a
+    // genuine reconnect and must resync first.
+    let mut reconnecting = false;
     loop {
         if *stop_rx.borrow() {
             return;
+        }
+
+        if reconnecting {
+            // This await is deliberately sequential in the SSE task. The old
+            // stream has ended, and `client.events()` below cannot begin
+            // until every REST observation has committed. `resync_session`
+            // may bypass the sweep-owned fence only while this remains true.
+            let outcome = tokio::select! {
+                _ = stop_rx.changed() => return,
+                outcome = run_reconnect_resync(&client, &shared, &sink) => outcome,
+            };
+            match outcome {
+                ReconnectResync::Complete => {}
+                ReconnectResync::Stop => return,
+                ReconnectResync::Retry => {
+                    tokio::select! {
+                        _ = stop_rx.changed() => return,
+                        _ = tokio::time::sleep(backoff) => {}
+                    }
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    continue;
+                }
+            }
         }
 
         let connected = tokio::select! {
@@ -393,6 +453,7 @@ async fn run_sse_loop(
             Ok(resp) => {
                 backoff = Duration::from_millis(500);
                 health.set_reconnecting(false);
+                reconnecting = true;
                 let mut stream = EventStream::new(resp);
                 loop {
                     if *stop_rx.borrow() {
@@ -429,6 +490,101 @@ async fn run_sse_loop(
             _ = tokio::time::sleep(backoff) => {}
         }
         backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+/// T11: on SSE reconnect, replaces `run_reconcile_sweep`'s
+/// staleness-correction and new-route-admission roles for the reconnect
+/// path with one reactive resync — the same enumeration call cold start
+/// uses (`client.list_sessions()`, unfiltered by running state, confirmed
+/// live to include finished sessions), admitting any not-yet-tracked
+/// native id the same way `admit_route` does for cold start and replacing
+/// every listed session's REST-derived state directly via
+/// `resync_session` (mapper.rs). That path allocates no fence token because
+/// the caller awaits it with the old SSE connection torn down and the new
+/// one not yet subscribed; it advances only the response generation needed
+/// to invalidate an older in-flight periodic sweep. The sweep's own
+/// staleness/admission work remains until T13/T14 retire it.
+///
+/// A failed list or message request leaves existing state untouched and
+/// returns `Retry`; the SSE loop backs off and retries the complete resync
+/// without opening a new subscription. Proceeding after a partial resync
+/// would violate the serialization guarantee and could leave disconnect-
+/// window state stale indefinitely once the periodic sweep is retired.
+///
+/// Returns `Stop` when the sink closed and every task sharing `shared`
+/// must stop.
+async fn run_reconnect_resync(
+    client: &Client,
+    shared: &Shared,
+    sink: &UnboundedSender<SessionEvent>,
+) -> ReconnectResync {
+    let sessions = match client.list_sessions().await {
+        Ok(sessions) => sessions,
+        Err(e) => {
+            eprintln!("[dashboard] opencode adapter: reconnect resync failed: {e}");
+            return ReconnectResync::Retry;
+        }
+    };
+
+    let mut messages = HashMap::with_capacity(sessions.len());
+    for info in &sessions {
+        let fetch = match resync_message_fetch(client, &info.id).await {
+            Ok(fetch) => fetch,
+            Err(e) => {
+                eprintln!(
+                    "[dashboard] opencode adapter: reconnect resync message fetch failed for {}: {e}",
+                    info.id
+                );
+                return ReconnectResync::Retry;
+            }
+        };
+        messages.insert(info.id.clone(), fetch);
+    }
+
+    let mut runtime = shared.lock();
+    if runtime.stopped {
+        return ReconnectResync::Stop;
+    }
+    for info in &sessions {
+        if runtime.mapper.key_for_native(&info.id).is_none()
+            && !admit_route(&mut runtime, &info.id, info, false)
+        {
+            // Admission failed (registry at capacity) — nothing to resync
+            // for this native id; the same bounded-cost posture every
+            // other admission-exhaustion path in this design already
+            // accepts (`admit_route`'s own doc comment).
+            continue;
+        }
+        let fetch = messages
+            .remove(&info.id)
+            .expect("every listed session has a completed message fetch");
+        let output = runtime
+            .mapper
+            .resync_session(&info.id, info, &fetch, Timestamp::now());
+        if commit_and_signal(shared, &mut runtime, &output, sink) {
+            return ReconnectResync::Stop;
+        }
+    }
+    ReconnectResync::Complete
+}
+
+/// T10-corrected probe-then-fetch message shape for one resync-listed
+/// session — mirrors `run_reconcile_sweep`'s and `fetch_and_commit_detail`'s
+/// identical dance (see either's comment for why): a cheap `?limit=1` probe
+/// decides whether the turn is done before paying for the full `GET
+/// /message` history a finished session's card needs.
+async fn resync_message_fetch(
+    client: &Client,
+    native_id: &str,
+) -> opencode_client::Result<MessageFetch> {
+    let probe = MessageFetch::Succeeded(client.list_latest_message(native_id).await?);
+    if is_running(&probe) {
+        Ok(MessageFetch::NotRequested)
+    } else {
+        Ok(MessageFetch::Succeeded(
+            client.list_messages(native_id).await?,
+        ))
     }
 }
 

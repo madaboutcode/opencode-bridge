@@ -2322,3 +2322,191 @@ fn permission_reconcile_event_driven_transport_failure_never_clears_the_badge() 
         }
     );
 }
+
+/// T11 acceptance #4: an already-tracked session's epoch counter is
+/// *preserved*, not reset, across a reconnect resync — and, more than the
+/// counter's own value, the downstream `SessionMachine` must actually
+/// accept the resync's event rather than reject it as stale. This is the
+/// exact failure a naive "reset to 0" implementation would produce: turn 2
+/// already recorded `current_turn_epoch: 2` in the registry, so an event
+/// stamped `turn_epoch: 0` would be silently dropped
+/// (`Diagnostic::StaleTurnEpoch`) and the resync's "correct current state"
+/// would never reach the published snapshot.
+#[test]
+fn resync_preserves_epoch_and_downstream_machine_accepts_it() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let mut registry = SessionRegistry::new();
+    registry
+        .admit_with_key(key(1), Descriptor::default(), time(0), None)
+        .unwrap();
+    assert!(mapper.bind_identity(
+        key(1),
+        SessionId::new(HarnessKind("opencode"), "ses_a"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = EventSink::default();
+
+    // Advance to epoch 2 (two real turns), publishing each through the
+    // registry so `SessionMachine::current_turn_epoch` actually reaches 2 —
+    // not just the mapper's own local counter.
+    for seq in [1, 2, 3] {
+        let kind = match seq {
+            1 | 3 => "session.execution.started",
+            _ => "session.execution.succeeded",
+        };
+        let output = mapper.map_sse_fragment(&tool_signal("ses_a", seq, kind, "unused"), time(0));
+        mapper
+            .publish_output(
+                &mut registry,
+                &mut shell,
+                output,
+                Instant::now(),
+                &mut |e| event_sink.enqueue(e),
+            )
+            .unwrap();
+    }
+
+    let resync = mapper.resync_session(
+        "ses_a",
+        &info("ses_a", Some("success"), Some(10), 10),
+        &MessageFetch::Succeeded(messages("done")),
+        time(5),
+    );
+    assert_eq!(
+        resync.events[0].turn_epoch, 2,
+        "resync must carry the session's real current epoch, not reset it"
+    );
+
+    let events_before = event_sink.events.len();
+    let receipts = mapper
+        .publish_output(
+            &mut registry,
+            &mut shell,
+            resync,
+            Instant::now(),
+            &mut |e| event_sink.enqueue(e),
+        )
+        .unwrap();
+    assert!(
+        receipts.iter().all(|r| r.transition.diagnostic
+            != Some(crate::session_state::machine::Diagnostic::StaleTurnEpoch)),
+        "a preserved epoch must never be rejected as stale by the downstream machine"
+    );
+    assert!(
+        event_sink.events.len() > events_before,
+        "the resync's observation must actually publish, not be silently dropped"
+    );
+}
+
+/// T11 acceptance #6: reconnect resync does not allocate from the fenced
+/// operation sequence. It may advance the independent response generation
+/// needed to invalidate an older in-flight sweep, but the next fenced
+/// allocation must still receive the immediately following sequence value.
+#[test]
+fn resync_session_never_advances_the_fenced_operation_sequence() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    bind(&mut mapper, "ses_b", 2);
+
+    // Binding itself consumes operation-sequence slots (establishing each
+    // route's initial watermark) — irrelevant to what this test proves, so
+    // take a fenced baseline *after* binding and only compare against the
+    // next fenced allocation, isolating whatever happens in between.
+    let baseline = mapper.begin_sweep().operation_seq();
+
+    for _ in 0..5 {
+        mapper.resync_session(
+            "ses_a",
+            &info("ses_a", None, None, 10),
+            &MessageFetch::NotRequested,
+            time(1),
+        );
+        mapper.resync_session(
+            "ses_b",
+            &info("ses_b", Some("success"), Some(10), 10),
+            &MessageFetch::Succeeded(messages("done")),
+            time(1),
+        );
+    }
+
+    let next_fenced_allocation = mapper.begin_sweep();
+    assert_eq!(
+        next_fenced_allocation.operation_seq(),
+        baseline + 1,
+        "no resync_session call between the two fenced allocations may have \
+         consumed an operation-sequence slot"
+    );
+}
+
+/// A periodic sweep that began before reconnect resync must not overwrite the
+/// resync's newer REST truth afterward. The reconnect path invalidates the
+/// sweep baseline without allocating a fenced operation-sequence token.
+#[test]
+fn reconnect_resync_invalidates_an_older_in_flight_sweep() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let snapshot = mapper.sweep_snapshot();
+    let old_sweep = mapper.begin_sweep_at(snapshot);
+
+    let resync = mapper.resync_session(
+        "ses_a",
+        &info("ses_a", Some("success"), Some(10), 10),
+        &MessageFetch::Succeeded(messages("done")),
+        time(2),
+    );
+    assert_eq!(resync.events.len(), 2);
+
+    let stale = mapper.map_rest_observation(RestObservation::Sweep {
+        token: old_sweep,
+        sessions: Ok(vec![info("ses_a", None, None, 1)]),
+        messages: HashMap::new(),
+        observed_at: time(3),
+        limit: 500,
+        cursor: None,
+    });
+    assert!(
+        stale.events.is_empty(),
+        "a sweep fetched before resync must fail its route baseline"
+    );
+}
+
+/// T11 acceptance #3 (T06's falsification case) at the mapper boundary: a
+/// session admitted from a resync whose turn started *and* finished
+/// entirely during the disconnect window — the caller has never seen an
+/// SSE frame for it — must resync as closed, not stuck open. `resync_session`
+/// itself does not admit (that is the caller's `admit_route` job, mirroring
+/// cold start); this proves the observation it produces immediately after
+/// admission is correct for a session whose only evidence is REST.
+#[test]
+fn resync_reports_closed_for_a_session_first_observed_already_finished() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    assert!(mapper.key_for_native("ses_new").is_none());
+    bind(&mut mapper, "ses_new", 1);
+    assert!(mapper.bind_identity(
+        key(1),
+        SessionId::new(HarnessKind("opencode"), "ses_new"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+
+    let output = mapper.resync_session(
+        "ses_new",
+        &info("ses_new", Some("success"), Some(10), 10),
+        &MessageFetch::Succeeded(messages("done")),
+        time(1),
+    );
+    assert!(matches!(
+        output.events[0].kind,
+        CanonicalEventKind::SessionObserved {
+            turn: ObservedTurn::ClosedNow { .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        output.events[0].turn_epoch, 0,
+        "a freshly admitted session starts at epoch 0"
+    );
+}

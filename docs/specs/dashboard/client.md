@@ -301,10 +301,12 @@ final on-screen form.
   past a threshold as stale rather than assuming it is still accurate forever.
   An evidenced open turn/tool is the explicit exception described below: it
   remains publication-fresh until its own terminal, even if that terminal is
-  lost. The opencode adapter gets a free safety net
-  from its own 60-second REST reconcile sweep (R4) — a dropped SSE
-  connection self-corrects on the next sweep regardless of this rule. The
-  opt-in Claude hook adapter is push-only: it has no REST to reconcile
+  lost. The opencode adapter gets a free safety net from its own 60-second
+  REST reconcile sweep (R4) and, since T11, from its reconnect-triggered
+  resync: a dropped SSE connection self-corrects as soon as the adapter
+  reconnects (idle-timeout-driven, typically within 60s), not only on the
+  next independent sweep tick. The opt-in Claude hook adapter is push-only:
+  it has no REST to reconcile
   against, so this rule is what keeps its sessions from freezing on a
   missed message forever. The core's active-window reclassification (R3)
   currently treats long-quiet Claude sessions as idle; the adapter itself
@@ -422,10 +424,18 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
 
 - **R4** — The opencode adapter fetches sessions via one
   `GET /api/session?limit=500` request (no cursor pagination is implemented)
-  and per-session details on zoom, then keeps them live via
-  `GET /api/event` SSE plus a 60-second periodic reconcile sweep, emitting
-  session snapshots (R1.4) from the result. Correctness comes from the
-  polling/sweep side; SSE exists for latency, not as the sole source of
+  and per-session details on zoom, then keeps them live via `GET
+  /api/event` SSE plus a 60-second periodic reconcile sweep, emitting
+  session snapshots (R1.4) from the result. On every SSE reconnect (T11:
+  `tasks/2026-09-19-invariant-rebuild-completion/contracts/
+  T11-reconnect-resync-mechanism.md`), the adapter tears down the old
+  connection, runs one full resync via the same unfiltered
+  `list_sessions()` call cold start uses — replacing every listed
+  session's state from that result, admitting any native id not yet
+  tracked the same way cold start does — and only then re-subscribes to
+  SSE; the two REST and SSE phases of a reconnect never run concurrently.
+  Correctness comes from the polling/sweep and reconnect-resync sides; SSE
+  exists for latency, not as the sole source of
   truth (same pattern as the existing MCP bridge, `SPEC.md:7`). This
   reconcile mechanism exists only because opencode happens to expose a
   pollable REST API — a push-only adapter (e.g. a hook-based harness) has no
@@ -476,9 +486,21 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   new epoch.
 
   Scenario: Given the opencode adapter's SSE connection silently drops
-  without either side detecting the break, when the next 60-second reconcile
-  sweep runs, then it re-fetches session state via REST and corrects any
-  snapshot that the dropped SSE connection would otherwise have left stale.
+  without either side detecting the break at the transport level, when the
+  adapter's own idle-read timeout (60s of no bytes) elapses and the
+  connection is torn down, then the adapter runs one full `list_sessions()`
+  resync — the same call cold start uses — correcting any snapshot the
+  dropped connection would otherwise have left stale, and only then
+  re-subscribes to SSE; independently, the periodic 60-second reconcile
+  sweep continues to run regardless of connection state and would also have
+  corrected it on its own next tick.
+
+  Scenario: Given the opencode adapter reconnects after any SSE break, when
+  its reconnect resync is still in flight, then no new SSE subscription
+  exists yet — the two are never concurrently active for the same
+  reconnect, which is what lets the resync replace session state wholesale
+  from the REST result without needing to fence it against a racing SSE
+  frame.
 
   Scenario: Given a session has one open tool and an active turn, when a
   REST response reports the turn's terminal, then the tool closes along with

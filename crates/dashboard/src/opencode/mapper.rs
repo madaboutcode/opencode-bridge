@@ -34,7 +34,16 @@
 //!     read off the wire. `session_state::machine` rejects an event whose
 //!     `turn_epoch` is older than the session's currently-recorded one,
 //!     closing the reordering gap the `durable.seq` gate alone leaves open
-//!     for the permission and REST lanes.
+//!     for the permission and REST lanes. T11's reconnect resync (see below)
+//!     reads this counter but never advances or resets it: because that
+//!     path only runs with the old SSE connection already torn down and
+//!     the new one not yet subscribed (the serialization invariant
+//!     `opencode/mod.rs::run_sse_loop` enforces), no stale-epoch event from
+//!     the old connection can arrive after a resync — so there is no race
+//!     for a reset to defend against, and resetting would instead make
+//!     `session_state::machine`'s never-decreasing `current_turn_epoch`
+//!     exceed a reset counter's future stamps, silently rejecting every
+//!     later event for that session as stale.
 //!   - Liveness lease (T01, `tasks/2026-09-10-liveness-lease-implementation.plan.md`):
 //!     `accept_sse`'s success path is this session's one write site for
 //!     `SessionFence::last_activity_at`, set to the caller's own
@@ -56,9 +65,16 @@
 //!   - Keeps only the name-to-called join direction, with per-session and
 //!     global fragment bounds.  Excess newest fragments are dropped without
 //!     evicting existing fragments or fabricating a tool.
-//!   - Uses a private operation sequence, per-session input/detail watermarks,
-//!     detail generations, and sweep tokens to reject superseded REST work
-//!     before it can emit an event or an absence tombstone.
+//!   - Uses a private operation sequence plus per-session detail and sweep
+//!     watermarks to reject superseded REST work. The periodic
+//!     `run_reconcile_sweep` owns sweep tokens, snapshots, and absence
+//!     fencing; the SSE lane's `fetch_and_commit_detail` owns detail tokens
+//!     and detail-response supersession. Reconnect resync allocates neither:
+//!     its caller awaits the whole resync after the old SSE connection ends
+//!     and before the new one opens. It only advances the route's response
+//!     generation so a sweep fetched before the resync cannot later overwrite
+//!     the newer observation. Removing the sweep must not remove the detail
+//!     fence while SSE-triggered detail refreshes remain.
 //!   - Converts successful REST data to typed keep/set/clear observations and
 //!     explicit open/closed turn facts.  REST never emits a per-tool terminal;
 //!     dependent message-fetch failure keeps existing text unchanged.
@@ -490,6 +506,19 @@ impl SessionFence {
             response_watermark: self.response_watermark,
             sweep_generation,
         }
+    }
+
+    /// Marks a successful REST response without requiring every response
+    /// source to allocate from the operation-sequence fence. `operation_seq`
+    /// preserves the existing ordering when one exists; the independent
+    /// increment ensures an unfenced reconnect resync still invalidates a
+    /// sweep whose baseline predates it.
+    fn note_rest_response(&mut self, operation_seq: Option<u64>) {
+        let next = self
+            .response_watermark
+            .checked_add(1)
+            .expect("OpenCode response watermark exhausted");
+        self.response_watermark = operation_seq.map_or(next, |operation| next.max(operation));
     }
 }
 
@@ -1729,7 +1758,7 @@ impl OpenCodeIngressMapper {
             return MapperOutput::default();
         };
         session.last_detail_commit = token.operation_seq;
-        session.response_watermark = session.response_watermark.max(token.operation_seq);
+        session.note_rest_response(Some(token.operation_seq));
         session.latest_detail = None;
         if session.tombstoned() {
             let proof = ReAdmissionProof::new(
@@ -1846,7 +1875,7 @@ impl OpenCodeIngressMapper {
             // record belongs to a newer route generation and this old sweep
             // cannot publish it (nor use it as re-admission proof).
             if session.tombstoned() {
-                session.response_watermark = session.response_watermark.max(token.operation_seq);
+                session.note_rest_response(Some(token.operation_seq));
                 let proof = ReAdmissionProof::new(
                     session.key,
                     session.admission_generation,
@@ -1861,7 +1890,7 @@ impl OpenCodeIngressMapper {
                 });
                 continue;
             }
-            session.response_watermark = session.response_watermark.max(token.operation_seq);
+            session.note_rest_response(Some(token.operation_seq));
             let kind = observation_kind(&info, &message_fetch, observed_at);
             let metadata = metadata_kind(&info);
             output.events.push(CanonicalEvent {
@@ -1929,6 +1958,61 @@ impl OpenCodeIngressMapper {
         self.fence.resolve_sweep(token);
         self.fence.last_sweep_commit = token.operation_seq;
         output
+    }
+
+    /// Maps one already-admitted session's current reconnect REST truth
+    /// without allocating an operation-sequence token. The caller awaits the
+    /// whole resync after the old SSE stream ends and before the new one opens,
+    /// so no SSE frame can race this write. A successful resync still advances
+    /// the route's response generation: the independent periodic sweep remains
+    /// active until its later retirement, and a response it fetched before
+    /// this resync must fail its baseline check rather than overwrite newer
+    /// state.
+    ///
+    /// The route's `turn_epoch` is read, never advanced or reset. Resetting it
+    /// would put future adapter stamps below the shared machine's monotonic
+    /// `current_turn_epoch`, silently rejecting every later event as stale.
+    /// Serialized reconnection already prevents an old-connection event from
+    /// arriving after resync, so a reset would buy no ordering safety.
+    ///
+    /// A new native id must be admitted before this call and therefore starts
+    /// at epoch zero. A quarantined route remains owned by the sweep/detail
+    /// re-admission flow and produces no reconnect observation.
+    pub(crate) fn resync_session(
+        &mut self,
+        native_id: &str,
+        info: &SessionInfo,
+        messages: &MessageFetch,
+        observed_at: Timestamp,
+    ) -> MapperOutput {
+        let Some(session) = self.fence.sessions.get_mut(native_id) else {
+            return MapperOutput::default();
+        };
+        if session.tombstoned() {
+            return MapperOutput::default();
+        }
+        session.note_rest_response(None);
+        let kind = observation_kind(info, messages, observed_at);
+        let metadata = metadata_kind(info);
+        MapperOutput {
+            events: vec![
+                CanonicalEvent {
+                    target: session.key,
+                    observed_at,
+                    cause: EventCause::ExternalObservation,
+                    kind,
+                    turn_epoch: session.turn_epoch,
+                },
+                CanonicalEvent {
+                    target: session.key,
+                    observed_at,
+                    cause: EventCause::ExternalObservation,
+                    kind: metadata,
+                    turn_epoch: session.turn_epoch,
+                },
+            ],
+            ..MapperOutput::default()
+        }
     }
 }
 

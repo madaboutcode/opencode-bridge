@@ -12,10 +12,10 @@ use crate::project_identity::{DirResolver, GitDirResolver};
 use crate::shell::{reclassify::reclassify, window::Window};
 use crate::snapshot::{AttentionState, SessionId};
 use opencode_client::opencode::Tokens;
-use opencode_client::{SessionLocation, SessionTime};
+use opencode_client::{Message, MessagePart, MessageTime, SessionLocation, SessionTime};
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -89,6 +89,210 @@ fn event(session: &str, seq: i64, kind: &str) -> opencode_client::sse::Event {
         seq: Some(seq),
         data: serde_json::json!({"data": {"sessionID": session}}),
     }
+}
+
+/// A finished turn's message pair, mirroring `mapper_tests.rs`'s identical
+/// fixture: T10 reads `finish` on the newest (assistant) message to decide a
+/// turn is done, so this must carry it for a resync fixture to read back as
+/// closed rather than still running.
+fn finished_messages(text: &str) -> Vec<Message> {
+    vec![
+        Message {
+            kind: "user".to_string(),
+            time: MessageTime { created: 1 },
+            content: vec![MessagePart {
+                kind: "text".to_string(),
+                text: Some("choose".to_string()),
+            }],
+            error: None,
+            finish: None,
+        },
+        Message {
+            kind: "assistant".to_string(),
+            time: MessageTime { created: 2 },
+            content: vec![MessagePart {
+                kind: "text".to_string(),
+                text: Some(text.to_string()),
+            }],
+            error: None,
+            finish: Some("stop".to_string()),
+        },
+    ]
+}
+
+fn wire_messages(messages: &[Message]) -> serde_json::Value {
+    serde_json::json!(messages
+        .iter()
+        .map(|m| serde_json::json!({
+            "type": m.kind,
+            "time": {"created": m.time.created},
+            "content": m.content.iter().map(|p| serde_json::json!({
+                "type": p.kind,
+                "text": p.text,
+            })).collect::<Vec<_>>(),
+            "finish": m.finish,
+        }))
+        .collect::<Vec<_>>())
+}
+
+/// Serves a fixed JSON body for each exact request path — for
+/// `run_reconnect_resync` tests, where no blocking/racing behavior is
+/// needed (contrast `controlled_detail_server` and
+/// `reconnect_ordering_fixture` below, which both need one).
+async fn static_json_server(
+    routes: HashMap<String, serde_json::Value>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let routes = Arc::new(routes);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let Ok(read) = stream.read(&mut buffer).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let path = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let body = routes
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({"data": []}));
+                let body = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{address}/api"), task)
+}
+
+/// Serves `/api/session?limit=500` (the reconnect enumeration call), blocks
+/// its first successful response on a gate, and counts every `/api/event`
+/// request. With `fail_first_list`, one failed list attempt precedes the
+/// blocked successful retry. The SSE endpoint closes immediately so the real
+/// loop reaches reconnect without a synthetic control path.
+async fn reconnect_ordering_fixture(
+    sessions_body: serde_json::Value,
+    fail_first_list: bool,
+) -> (
+    String,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    Arc<AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let reached_tx = Arc::new(std::sync::Mutex::new(Some(reached_tx)));
+    let (release_tx, release_rx) = oneshot::channel();
+    let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
+    let session_calls = Arc::new(AtomicUsize::new(0));
+    let sse_hits = Arc::new(AtomicUsize::new(0));
+    let task = {
+        let sse_hits = Arc::clone(&sse_hits);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let reached_tx = Arc::clone(&reached_tx);
+                let release_rx = Arc::clone(&release_rx);
+                let session_calls = Arc::clone(&session_calls);
+                let sse_hits = Arc::clone(&sse_hits);
+                let sessions_body = sessions_body.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buffer = [0_u8; 1024];
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let Ok(read) = stream.read(&mut buffer).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buffer[..read]);
+                    }
+                    let path = String::from_utf8_lossy(&request)
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_string();
+                    if path == "/api/event" {
+                        sse_hits.fetch_add(1, Ordering::SeqCst);
+                        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(response.as_bytes()).await;
+                        return;
+                    }
+                    if path == "/api/session?limit=500" {
+                        let call = session_calls.fetch_add(1, Ordering::SeqCst);
+                        if fail_first_list && call == 0 {
+                            let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            let _ = stream.write_all(response.as_bytes()).await;
+                            return;
+                        }
+                        let blocking_call = usize::from(fail_first_list);
+                        if call == blocking_call {
+                            reached_tx
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .expect("single blocked resync")
+                                .send(())
+                                .expect("test still waiting for the resync handshake");
+                            let receiver =
+                                release_rx.lock().unwrap().take().expect("single release");
+                            receiver.await.expect("release the blocked resync");
+                        }
+                        let body = sessions_body.to_string();
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(), body
+                        );
+                        let _ = stream.write_all(response.as_bytes()).await;
+                        return;
+                    }
+                    let body = serde_json::json!({"data": []}).to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(), body
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        })
+    };
+    (
+        format!("http://{address}/api"),
+        reached_rx,
+        release_tx,
+        sse_hits,
+        task,
+    )
 }
 
 async fn controlled_detail_server(
@@ -459,4 +663,166 @@ async fn rest_observed_open_turn_does_not_acquire_a_heartbeat_lease() {
         snapshot.last_updated,
         Timestamp::from_epoch_millis(running.time.updated)
     );
+}
+
+/// T11 acceptance #3 (T06's falsification case), end to end through
+/// `run_reconnect_resync`: a session this runtime has never seen, whose
+/// entire turn started *and* finished during the disconnect window, is
+/// discovered via `list_sessions()` — the same unfiltered, full-history
+/// call cold start uses (not `/api/session/active`'s active-only view,
+/// which would never have listed it) — admitted, and published as closed,
+/// not left stuck running.
+#[tokio::test]
+async fn run_reconnect_resync_admits_and_closes_a_session_that_finished_during_the_disconnect() {
+    let finished = info("ses_new", Some("success"), Some(10), 10, 1);
+    let wire_msgs = wire_messages(&finished_messages("done"));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/session?limit=500".to_string(),
+        serde_json::json!({"data": [wire_info(&finished)]}),
+    );
+    routes.insert(
+        "/api/session/ses_new/message?limit=1".to_string(),
+        serde_json::json!({"data": wire_msgs}),
+    );
+    routes.insert(
+        "/api/session/ses_new/message".to_string(),
+        serde_json::json!({"data": wire_msgs}),
+    );
+    let (base_url, server) = static_json_server(routes).await;
+    let client = Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    );
+    let shared = Shared::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+
+    let outcome = run_reconnect_resync(&client, &shared, &tx).await;
+    assert_eq!(outcome, ReconnectResync::Complete);
+
+    let mut latest_snapshot = None;
+    while let Ok(event) = rx.try_recv() {
+        if let SessionEvent::Snapshot(snapshot) = event {
+            latest_snapshot = Some(snapshot);
+        }
+    }
+    let snapshot =
+        latest_snapshot.expect("a never-seen, already-finished session must still publish");
+    assert_eq!(snapshot.session_id, SessionId::new(KIND, "ses_new"));
+    assert!(
+        !matches!(snapshot.attention, AttentionState::Running { .. }),
+        "a session whose turn finished entirely during the disconnect window \
+         must not resync as running: {:?}",
+        snapshot.attention
+    );
+
+    let runtime = shared.lock();
+    assert!(
+        runtime.mapper.key_for_native("ses_new").is_some(),
+        "resync must admit a native id it has never tracked before"
+    );
+    server.abort();
+}
+
+/// T11 acceptance #1: the serialization invariant. Proven against the real
+/// `run_sse_loop`, not a reimplementation of its control flow: while the
+/// reconnect resync's `/api/session?limit=500` request is deliberately held
+/// open, the new SSE subscription (`/api/event`) must not have been
+/// attempted a second time — only after the resync response is released
+/// does the loop resubscribe.
+#[tokio::test]
+async fn reconnect_resync_fully_completes_before_the_new_sse_subscription_begins() {
+    let (base_url, reached, release, sse_hits, server) =
+        reconnect_ordering_fixture(serde_json::json!({"data": []}), false).await;
+    let client = Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ));
+    let (health, _, _receiver) = health_channel();
+    let shared = Arc::new(Shared::new());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+
+    let loop_handle = tokio::spawn(run_sse_loop(
+        Arc::clone(&client),
+        Arc::clone(&shared),
+        tx,
+        health,
+    ));
+
+    // The first connect (not a reconnect — nothing to resync against yet)
+    // hits `/api/event` once, closes immediately, and the loop backs off
+    // before starting the reconnect path, which blocks here.
+    tokio::time::timeout(std::time::Duration::from_secs(2), reached)
+        .await
+        .expect("timed out waiting for the reconnect resync to reach the fixture")
+        .expect("fixture dropped the resync handshake");
+
+    assert_eq!(
+        sse_hits.load(Ordering::SeqCst),
+        1,
+        "the new SSE subscription must not start until the reconnect resync completes"
+    );
+
+    release.send(()).expect("release the blocked resync");
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while sse_hits.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for the resubscription that follows resync completion");
+
+    loop_handle.abort();
+    server.abort();
+}
+
+/// A failed REST attempt is not a completed resync. The loop must retry REST
+/// while remaining disconnected rather than opening SSE with partial state.
+#[tokio::test]
+async fn reconnect_resync_failure_is_retried_before_sse_resubscription() {
+    let (base_url, reached_retry, release_retry, sse_hits, server) =
+        reconnect_ordering_fixture(serde_json::json!({"data": []}), true).await;
+    let client = Arc::new(Client::new(
+        "opencode2".to_string(),
+        opencode_client::Creds {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+        },
+    ));
+    let (health, _, _receiver) = health_channel();
+    let shared = Arc::new(Shared::new());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    let loop_handle = tokio::spawn(run_sse_loop(client, shared, tx, health));
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), reached_retry)
+        .await
+        .expect("timed out waiting for REST retry")
+        .expect("fixture dropped the retry handshake");
+    assert_eq!(
+        sse_hits.load(Ordering::SeqCst),
+        1,
+        "failed resync must not open a replacement SSE subscription"
+    );
+
+    release_retry.send(()).expect("release successful retry");
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while sse_hits.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for SSE after successful resync retry");
+
+    loop_handle.abort();
+    server.abort();
 }
