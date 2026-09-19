@@ -73,3 +73,15 @@ Why: is_running() sits in the exact subsystem (OpenCode REST-observation → Obs
 Limitations: The permission-lane backstop is a real, if narrow, exception to "zero sweeps" — Milestone 4a will not fully eliminate periodic REST calls, only shrink their scope to the one job with no reactive alternative.
 
 Reversal: If a future investigation proves permission events cannot be silently dropped on a healthy connection (resolving T09's open question), the permission backstop can be removed and Invariant 4 achieves true zero-sweeps.
+
+## 2026-09-19 — T11 contract amendment: epoch-reset requirement corrected
+
+Considered: T11's v1 acceptance criterion required resetting a resynced session's turn_epoch to 0, reasoning by analogy with cold start.
+
+Chosen: Amended to v2: preserve epoch for already-tracked sessions across resync; only newly-admitted sessions start at 0.
+
+Why: The shared state machine's current_turn_epoch only ever advances (T05's design). Resetting the adapter-local counter below it after a resync would make every subsequent real event for that session evaluate as stale and get silently rejected — a false negative on all future activity, not a safety improvement. The serialization invariant (T11's core property: REST resync fully completes before the new SSE subscription begins) already eliminates the race a reset would have been defending against, so no reset is needed.
+
+Limitations: Caught during T11's implementation, before any code was written against the wrong requirement — the implementer flagged the inconsistency and consulted the advisor directly rather than building it as specified. No rework cost incurred.
+
+Reversal: None — this is a correctness correction, not a provisional choice.
