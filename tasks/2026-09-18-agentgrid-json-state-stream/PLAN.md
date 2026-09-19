@@ -93,6 +93,23 @@ contradicted the profile's assumption that a comparable core was separable
 for free — advisor-approved design, see `decisions.md` 2026-09-18 M2 entry.
 M2 signed off, see `gates/M2-milestone.md`.
 
+### M3 — Lifecycle and failure contract
+
+| id | task | depends on | topology | gate |
+|---|---|---|---|---|
+| T06 | Failure-injection infrastructure + startup/runtime error records | none | pipeline start | not started |
+| T07 | Shutdown record + SIGTERM handling | T06 | pipeline, consumes T06 (sequencing only — both add a struct to dto.rs, no functional dependency) | not started |
+
+Contracts: `contracts/T06-failure-injection-and-error-records.md`,
+`contracts/T07-shutdown-record-and-sigterm.md`. Both sealed, Review Frames
+placed (contract version 1 each, advisor-approved as drafted). Pipeline, not
+fan-out: T06 and T07 both add a new struct to `dto.rs`, a shared write
+surface team-lead's scheduling rule treats as "one worker, serially." T07
+also edits the exact `sink.rs` signal-handling block the T05 escalation
+fixed — Conventions and Acceptance carry that fix's pattern forward
+(pinned future held across the loop, 20+ consecutive clean stress runs at
+gate) per the advisor's escalation close-out.
+
 ## Run log
 
 | date | event | stage | milestone | session |
@@ -110,3 +127,5 @@ M2 signed off, see `gates/M2-milestone.md`.
 | 2026-09-19 | rebuild: session resumed, T05 re-executed (prior session's unwritten claims discarded) | execution | M2 | 2 |
 | 2026-09-19 | gate T05 PASS | milestone | M2 | 2 |
 | 2026-09-19 | milestone M2 signed off | decomposition | M2 | 2 |
+| 2026-09-19 | escalation-T05: SIGINT signal-loss race, correct now, fixed (5d4c057) | escalation | M2 | 2 |
+| 2026-09-19 | rebuild: M3 tasks cut (T06, T07), advisor Review Frames placed | decomposition | M3 | 2 |
