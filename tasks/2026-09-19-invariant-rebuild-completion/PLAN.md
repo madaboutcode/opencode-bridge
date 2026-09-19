@@ -216,12 +216,15 @@ call), not as unstarted work.
    gated on Reconciliation's `$PPID` finding. Same two-step-deletion
    discipline and no-review-skip constraint as 4a.
 
-   **Contingency (advisor, scoping sign-off, 2026-09-19):** if Milestone 0's
-   `$PPID` test comes back negative (resolves to a shell/tmux intermediary
-   that outlives Claude, not Claude itself), this milestone is a fork point,
-   not a soft spot to patch around — redesign around a different liveness
-   signal, or descope Invariant 4b, decided explicitly with a `decisions.md`
-   entry before this milestone may enter Decomposition.
+   **Contingency resolved, 2026-09-19 (T03):** live test confirms `$PPID`
+   resolves directly to the Claude Code process itself — no shell/tmux
+   intermediary. The fork point does not materialize; this milestone
+   proceeds as designed (`kill(pid, 0)` against the hook's `$PPID`). One
+   narrow caveat carried forward, not a blocker: this holds for hook
+   commands written as a single simple command (true of every hook
+   definition in this codebase today) — a shell-pipeline hook command
+   would force a persistent forked shell and wasn't tested. See
+   `evidence/T03-ppid-live-test.md`.
 6. **Final spec sync.** Remaining `client.md`/`overview.md`/`claude.md`
    amendments for Invariants 2-4b; retest of the standalone `FirstObservedOpen`
    display fix under the landed Invariant 4 regime (see above); milestone

@@ -31,3 +31,11 @@ Chosen: condition satisfied — T02 (`evidence/T02-epoch-and-seam.md`) names the
 Why: an adapter-local epoch is not just feasible but the only option — Claude's hook contract has no field an epoch could be read from (confirmed against the full R14 field table).
 Limitations: the real OpenCode falsification case lives specifically in the un-seq-gated `permission.asked`/`permission.replied` lane, not in ordinary SSE reordering (already guarded by the existing fence) — Milestone 2's implementer should target that lane, not assume the existing fence needs strengthening generally. Both mappers' CONTRACT/KNOWN LIMITATIONS blocks need reconciling with the new epoch mechanism in the same change.
 Reversal: reopens if Milestone 2's implementer finds the proposed `turn_epoch` counter placement (adapter router / `canonical()` helper for Claude) doesn't fit once actually implemented.
+
+## 2026-09-19 — Milestone 5 fork point resolved: $PPID identifies Claude directly
+
+Considered: whether Milestone 5 (Claude PID liveness via `kill(pid, 0)`) proceeds as designed, is redesigned around a different signal, or is descoped — per the advisor's scoping-sign-off contingency, gated on T03's live finding.
+Chosen: proceed as designed. T03 (`evidence/T03-ppid-live-test.md`) found `$PPID` resolves directly to the Claude Code process itself, with no intermediary, confirmed across multiple trials and cross-checked against a live production session, including correct `kill(pid, 0)`/ESRCH semantics after both graceful exit and SIGKILL.
+Why: the fork point named at scoping sign-off was explicitly conditional on a negative finding; the finding is positive.
+Limitations: holds only for hook commands written as a single simple command (true of every hook definition in this codebase today). A shell-pipeline hook command was not tested and would force a persistent forked shell as parent — not a current blocker, but a named limitation if hook command syntax changes later.
+Reversal: reopens if a future hook configuration introduces a pipeline or multi-command hook string, which would need its own liveness check design.
