@@ -97,7 +97,7 @@ M2 signed off, see `gates/M2-milestone.md`.
 
 | id | task | depends on | topology | gate |
 |---|---|---|---|---|
-| T06 | Failure-injection infrastructure + startup/runtime error records | none | pipeline start | not started |
+| T06 | Failure-injection infrastructure + startup/runtime error records | none | pipeline start | gated (72c89c1) |
 | T07 | Shutdown record + SIGTERM handling | T06 | pipeline, consumes T06 (sequencing only — both add a struct to dto.rs, no functional dependency) | not started |
 
 Contracts: `contracts/T06-failure-injection-and-error-records.md`,
