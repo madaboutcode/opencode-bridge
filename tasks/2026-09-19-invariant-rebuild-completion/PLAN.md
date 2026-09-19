@@ -230,6 +230,12 @@ call), not as unstarted work.
    display fix under the landed Invariant 4 regime (see above); milestone
    review of the whole run.
 
+## Decomposition (Milestone 2)
+
+| task | dependencies | notes |
+|------|--------------|-------|
+| T05 | none | pipeline of one, both harnesses in one task per advisor ruling |
+
 ## Roles (this run's config)
 
 - **advisor** — the persistent `advisor` agent already running this
@@ -275,7 +281,7 @@ for this run):
 
 ## Next action
 
-Milestone 1 complete. Milestone 2 (Monotonic Epoch): awaiting Ajeesh's go-ahead to decompose — T02 cleared the blocking condition, no design question remains open.
+Milestone 2: T05 (Monotonic Epoch) dispatched to a coder implementer, gate report-only (refine-loop) — implementer runs its own refine-loop with a spawned reviewer and reports back. Milestone 1's spec sync is complete.
 
 ## Run log
 
@@ -289,3 +295,4 @@ Milestone 1 complete. Milestone 2 (Monotonic Epoch): awaiting Ajeesh's go-ahead 
 | 2026-09-19 | Merged feat/invariant-rebuild-completion to main (c5e5a74): standalone FirstObservedOpen fix + Milestone 0 record (T01-T03 gates, advisor-brief, delivery-profile, contracts) | decomposition | 0 | this session |
 | 2026-09-19 | Milestone 1 decomposed: T04-invariant1-spec-sync.md written, gate bare, no dependencies. Dispatched to clerk. | decomposition | 1 | this session |
 | 2026-09-19 | T04 gated PASS (client.md R4, overview.md R3.4 corrected; claude.md R17 and client.md R1.7 confirmed no change needed). Milestone 1 complete. | execution | 1 | this session |
+| 2026-09-19 | Ajeesh approved starting Milestone 2. T05-monotonic-epoch.md sealed (advisor Review Frame attached), gate refine-loop. Dispatched to coder implementer. | decomposition | 2 | this session |
