@@ -1428,3 +1428,89 @@ fn parent_rollup_renews_liveness_on_real_change_but_not_on_an_unchanged_reread()
         "an unchanged transcript re-read alone must not renew the parent's liveness lease"
     );
 }
+
+/// Invariant 2 (T05): a stale-epoch event delivered to the registry after a
+/// later turn has already started is rejected, not applied and left to
+/// self-correct on the next real event. Simulates the concurrent hook
+/// connections `claude/listener.rs` admits (`evidence/T02-epoch-and-seam.md`
+/// §2, no preserved firing order): turn 1's own `Notification` is *mapped*
+/// while turn 1 is still current (stamped epoch 1), but its delivery to the
+/// shared registry is delayed past turn 2's own `UserPromptSubmit` (epoch 2).
+#[test]
+fn stale_turn_epoch_rejected_after_later_turn_started() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
+
+    apply(
+        &mut mapper,
+        &mut registry,
+        &envelope(
+            ClaudeEvent::UserPromptSubmit {
+                prompt: "go".to_owned(),
+            },
+            0,
+        ),
+    );
+
+    // Mapped now, while turn 1 is current (epoch 1) -- but held aside rather
+    // than applied, simulating a hook connection whose delivery to the
+    // shared registry lags behind a faster-arriving later connection.
+    let stale = mapper
+        .map_envelope(&mut registry, &notification(None, 5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale.turn_epoch, 1);
+
+    apply(
+        &mut mapper,
+        &mut registry,
+        &envelope(
+            ClaudeEvent::Stop {
+                last_assistant_message: "done".to_owned(),
+                agent_id: None,
+                agent_type: None,
+            },
+            10,
+        ),
+    );
+    apply(
+        &mut mapper,
+        &mut registry,
+        &envelope(
+            ClaudeEvent::UserPromptSubmit {
+                prompt: "again".to_owned(),
+            },
+            20,
+        ),
+    );
+
+    let transition = registry
+        .apply(stale.clone(), Instant::now())
+        .expect("registry still admits this session");
+    assert_eq!(transition.diagnostic, Some(Diagnostic::StaleTurnEpoch));
+    assert!(
+        !transition.semantic_change,
+        "a stale-epoch event must not change state"
+    );
+    assert!(
+        !transition.activity_advanced,
+        "a stale-epoch event must not advance activity"
+    );
+    assert_eq!(transition.publication, Publication::Silent);
+
+    // Turn 2 shows no trace of the rejected turn-1 notification.
+    let followup = apply(
+        &mut mapper,
+        &mut registry,
+        &pre("Bash", "tool-2", None, None, "{}", 21),
+    );
+    let Publication::Snapshot(projection) = followup.publication else {
+        panic!("expected a snapshot for turn 2's tool start");
+    };
+    assert!(
+        !matches!(projection.attention, AttentionState::NeedsYou { .. }),
+        "the rejected turn-1 notification must not surface as turn 2's attention -- got {:?}",
+        projection.attention
+    );
+}

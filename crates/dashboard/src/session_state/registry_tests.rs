@@ -27,6 +27,7 @@ fn ev(target: SessionKey, kind: CanonicalEventKind, at: i64) -> CanonicalEvent {
         observed_at: ts(at),
         cause: EventCause::ExternalEvent,
         kind,
+        turn_epoch: 0,
     }
 }
 
@@ -46,6 +47,7 @@ fn unchanged_observation(target: SessionKey) -> CanonicalEvent {
                 final_assistant_text: ObservedField::Keep,
             },
         },
+        turn_epoch: 0,
     }
 }
 

@@ -66,6 +66,7 @@ fn turn_started(target: SessionKey, at: i64) -> CanonicalEvent {
         observed_at: ts(at),
         cause: EventCause::ExternalEvent,
         kind: CanonicalEventKind::TurnStarted,
+        turn_epoch: 0,
     }
 }
 

@@ -116,6 +116,14 @@
 //!     start without evicting an existing tool.
 //!   - Attention precedence (§5.2) never inspects a tool name; `NeedsKind`
 //!     always comes from the event.
+//!   - Invariant 2 (T05, `tasks/2026-09-19-invariant-rebuild-completion/
+//!     contracts/T05-monotonic-epoch.md`): `apply` rejects an incoming event
+//!     whose `CanonicalEvent::turn_epoch` is older than this session's
+//!     currently-recorded epoch — applying nothing, advancing no marker, and
+//!     returning [`Diagnostic::StaleTurnEpoch`] — instead of the unconditional
+//!     apply this module used before. A same-epoch event is not rejected (no
+//!     false positives); the recorded epoch only ever moves forward, to the
+//!     highest `turn_epoch` seen so far.
 //!   - `SessionMetadataUpdated` (`tasks/2026-09-16-session-metadata/
 //!     design.md` rule 1, "enforce structurally") writes only
 //!     `descriptor.wire_title`/`model`/`usage`: its reducer arm
@@ -206,6 +214,9 @@
 //!     ([`Diagnostic::ConflictingToolStart`]). A repeated terminal for an
 //!     already-closed id is a semantic no-op. Each remains one accepted
 //!     external event and therefore advances `activity_revision` once.
+//!   - An event whose `turn_epoch` is older than the session's current one is
+//!     rejected outright ([`Diagnostic::StaleTurnEpoch`]): no field mutates,
+//!     `activity_revision` does not advance, and nothing publishes.
 //!
 //! DOES NOT:
 //!   - Know wire formats, source-specific names, transport/order metadata, or
@@ -419,6 +430,11 @@ struct SessionState {
     /// constant (Claude's push-only hooks, where a lost hook is otherwise
     /// unobservable). Set once at construction, never mutated.
     max_lifetime_millis: Option<i64>,
+    /// Invariant 2 (T05): the highest [`CanonicalEvent::turn_epoch`] applied
+    /// so far. Starts at 0 (no turn has ever started) and only ever moves
+    /// forward — `apply` rejects an event whose `turn_epoch` is lower than
+    /// this before touching anything else.
+    current_turn_epoch: u64,
 }
 
 impl SessionState {
@@ -550,6 +566,10 @@ pub enum Diagnostic {
     /// A duplicate `ToolStarted` for an already-open id carried conflicting
     /// facts and was rejected without mutation (§8.5).
     ConflictingToolStart,
+    /// An event's `turn_epoch` was older than the session's currently-
+    /// recorded epoch; it was rejected before reaching `reduce` at all
+    /// (Invariant 2, T05).
+    StaleTurnEpoch,
 }
 
 /// The complete generic projection a publication shell (T04) later converts
@@ -708,6 +728,7 @@ impl SessionMachine {
                 created_at,
                 idle_via_event: false,
                 max_lifetime_millis,
+                current_turn_epoch: 0,
             },
         }
     }
@@ -769,6 +790,23 @@ impl SessionMachine {
             event.target, self.key,
             "SessionMachine::apply called with an event targeting a different session key"
         );
+
+        // Invariant 2 (T05): reject an event from an older turn than the one
+        // this session currently records, before anything else observes it —
+        // no field mutates, no marker advances, nothing publishes. A
+        // same-epoch event is not rejected (no false positives); the
+        // recorded epoch only ever moves forward.
+        if event.turn_epoch < self.state.current_turn_epoch {
+            return Transition {
+                target: self.key,
+                activity_revision: self.state.activity_revision,
+                activity_advanced: false,
+                semantic_change: false,
+                publication: Publication::Silent,
+                diagnostic: Some(Diagnostic::StaleTurnEpoch),
+            };
+        }
+        self.state.current_turn_epoch = self.state.current_turn_epoch.max(event.turn_epoch);
 
         let incoming_freshness = event.freshness_at();
         let freshness_advanced = incoming_freshness > self.state.freshness_at;

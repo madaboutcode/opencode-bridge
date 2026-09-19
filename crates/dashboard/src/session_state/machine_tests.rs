@@ -26,12 +26,7 @@ fn fresh_machine() -> SessionMachine {
 }
 
 fn ev(kind: CanonicalEventKind, at: i64) -> CanonicalEvent {
-    CanonicalEvent {
-        target: key(),
-        observed_at: ts(at),
-        cause: EventCause::ExternalEvent,
-        kind,
-    }
+    ev_epoch(kind, at, 0)
 }
 
 fn observation(at: i64, kind: CanonicalEventKind) -> CanonicalEvent {
@@ -40,6 +35,19 @@ fn observation(at: i64, kind: CanonicalEventKind) -> CanonicalEvent {
         observed_at: ts(at),
         cause: EventCause::ExternalObservation,
         kind,
+        turn_epoch: 0,
+    }
+}
+
+/// Invariant 2 (T05): same as [`ev`], with an explicit `turn_epoch` for
+/// tests that exercise `apply`'s epoch rejection directly.
+fn ev_epoch(kind: CanonicalEventKind, at: i64, turn_epoch: u64) -> CanonicalEvent {
+    CanonicalEvent {
+        target: key(),
+        observed_at: ts(at),
+        cause: EventCause::ExternalEvent,
+        kind,
+        turn_epoch,
     }
 }
 
@@ -2734,4 +2742,85 @@ fn interrupted_turn_then_fallback_nudge_sets_needs_you() {
         "no terminal → Fallback Nudge must set NeedsYou for an interrupted turn -- got {:?}",
         p.attention
     );
+}
+
+/// Invariant 2 (T05): an event stamped with an older `turn_epoch` than the
+/// session's current one is rejected outright at `apply` -- not applied and
+/// left to self-correct on the next real event. Turn 1 opens and closes at
+/// epoch 1; turn 2 opens at epoch 2. A `HumanAttentionRequested` genuinely
+/// from turn 1 but delivered after turn 2 already started (the reordering
+/// `evidence/T02-epoch-and-seam.md` confirms is reachable through both
+/// adapters' un-seq-gated lanes) must not contaminate turn 2's state.
+#[test]
+fn stale_turn_epoch_is_rejected_at_ingress() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+
+    m.apply(ev_epoch(CanonicalEventKind::TurnStarted, 0, 1), now);
+    m.apply(
+        ev_epoch(
+            CanonicalEventKind::TurnEnded {
+                outcome: Some(TurnOutcome::Succeeded),
+                attention: None,
+                text: None,
+            },
+            10,
+            1,
+        ),
+        now,
+    );
+    m.apply(ev_epoch(CanonicalEventKind::TurnStarted, 20, 2), now);
+    let revision_before = m.state.activity_revision;
+
+    let stale = m.apply(
+        ev_epoch(
+            CanonicalEventKind::HumanAttentionRequested {
+                kind: NeedsKind::Permission,
+                related_tool: None,
+                text: None,
+                detail: AttentionDetail::Primary,
+            },
+            5,
+            1,
+        ),
+        now,
+    );
+
+    assert_eq!(stale.diagnostic, Some(Diagnostic::StaleTurnEpoch));
+    assert!(
+        !stale.semantic_change,
+        "a stale-epoch event must not change state"
+    );
+    assert!(
+        !stale.activity_advanced,
+        "a stale-epoch event must not advance activity"
+    );
+    assert_eq!(stale.publication, Publication::Silent);
+    assert_eq!(m.state.activity_revision, revision_before);
+    assert_eq!(
+        m.state.current_turn_epoch, 2,
+        "the recorded epoch must not move toward a rejected event's stamp"
+    );
+    assert!(
+        m.state.active_human_wait.is_none(),
+        "turn 1's stale permission request must not open a wait in turn 2"
+    );
+
+    // No false positives: a same-epoch event still applies normally.
+    let same_epoch = m.apply(
+        ev_epoch(
+            CanonicalEventKind::HumanAttentionRequested {
+                kind: NeedsKind::Permission,
+                related_tool: None,
+                text: None,
+                detail: AttentionDetail::Primary,
+            },
+            21,
+            2,
+        ),
+        now,
+    );
+    assert_eq!(same_epoch.diagnostic, None);
+    assert!(same_epoch.semantic_change);
+    assert!(m.state.active_human_wait.is_some());
 }

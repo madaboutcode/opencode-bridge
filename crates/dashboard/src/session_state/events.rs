@@ -29,6 +29,11 @@
 //!     a synthesized value).
 //!   - `CanonicalEvent`'s envelope carries only an opaque `SessionKey` and the
 //!     source-neutral `EventCause` (`ExternalEvent`/`ExternalObservation`).
+//!   - Carries an adapter-stamped `turn_epoch` (Invariant 2, T05): a
+//!     per-session, adapter-local counter incremented only when the adapter
+//!     itself produces a `TurnStarted`, never read off the wire. Shared code
+//!     (`session_state::machine`) compares it to reject an event from an
+//!     older turn than the one currently recorded.
 //!   - Represents observations with explicit keep/set/clear field operations
 //!     (`ObservedField`) and a closed observed-turn union (`ObservedTurn`);
 //!     absent knowledge cannot masquerade as absence — only `Clear` means
@@ -267,6 +272,11 @@ pub struct CanonicalEvent {
     pub observed_at: Timestamp,
     pub cause: EventCause,
     pub kind: CanonicalEventKind,
+    /// Adapter-local turn counter (Invariant 2, T05): the epoch the adapter
+    /// considered current when it produced this event, never a wire-carried
+    /// value. `session_state::machine` rejects an event whose `turn_epoch` is
+    /// older than the session's currently-recorded one.
+    pub turn_epoch: u64,
 }
 
 impl CanonicalEvent {

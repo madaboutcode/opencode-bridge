@@ -215,6 +215,7 @@ fn caller_supplied_routes_are_bidirectional_and_readmission_requires_a_fresh_key
                     observed_at: time(1),
                     cause: super::EventCause::ExternalEvent,
                     kind: CanonicalEventKind::TurnStarted,
+                    turn_epoch: 0,
                 }],
                 ..super::MapperOutput::default()
             },
@@ -287,6 +288,7 @@ fn failed_partial_gone_retry_skips_successful_events_and_retains_identity() {
             observed_at: time(1),
             cause: super::EventCause::ExternalEvent,
             kind: CanonicalEventKind::TurnStarted,
+            turn_epoch: 0,
         }],
         tombstones: vec![super::AbsenceTombstone {
             native_id: "ses_a".to_owned(),
@@ -364,6 +366,7 @@ fn opencode_heartbeat_uses_the_bound_core_identity() {
                     observed_at: time(1),
                     cause: super::EventCause::ExternalEvent,
                     kind: CanonicalEventKind::TurnStarted,
+                    turn_epoch: 0,
                 }],
                 ..super::MapperOutput::default()
             },
@@ -1954,6 +1957,96 @@ fn succeeded_turn_does_not_retire_a_still_open_permission_gate() {
         .events
         .iter()
         .any(|e| matches!(e.kind, CanonicalEventKind::HumanAttentionResolved { .. })));
+}
+
+/// Invariant 2 (T05): `permission.asked`/`permission.replied` carry no
+/// `durable.seq` at all -- T02's actual OpenCode falsification case, the one
+/// lane the SSE ordering gate cannot reach. This simulates the gap it
+/// describes: turn 1's own `permission.asked` is *mapped* while turn 1 is
+/// current (stamped epoch 1), but its delivery to the shared registry is
+/// delayed past turn 2's own `session.execution.started` (epoch 2).
+#[test]
+fn stale_permission_event_rejected_after_later_turn_started() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let mut registry = SessionRegistry::new();
+    registry
+        .admit_with_key(key(1), Descriptor::default(), time(0), None)
+        .unwrap();
+    assert!(mapper.bind_identity(
+        key(1),
+        SessionId::new(HarnessKind("opencode"), "ses_a"),
+        None,
+        ProjectId::from_canonical(PathBuf::from("/project")),
+    ));
+    let mut shell = PublicationShell::new(GenericSink);
+    let mut event_sink = EventSink::default();
+
+    let turn1_started = mapper.map_sse_fragment(
+        &tool_signal("ses_a", 1, "session.execution.started", "unused"),
+        time(0),
+    );
+    assert_eq!(turn1_started.events[0].turn_epoch, 1);
+    mapper
+        .publish_output(
+            &mut registry,
+            &mut shell,
+            turn1_started,
+            Instant::now(),
+            &mut |e| event_sink.enqueue(e),
+        )
+        .unwrap();
+
+    // Mapped now, while turn 1 is current (epoch 1) -- held aside rather
+    // than published, simulating the permission lane's un-seq-gated delivery
+    // lagging behind a faster SSE connection.
+    let stale = mapper.map_sse_fragment(&permission_asked("ses_a", "per_1", "call_1"), time(1));
+    assert_eq!(stale.events[0].turn_epoch, 1);
+
+    let turn1_ended = mapper.map_sse_fragment(
+        &tool_signal("ses_a", 2, "session.execution.succeeded", "unused"),
+        time(2),
+    );
+    mapper
+        .publish_output(
+            &mut registry,
+            &mut shell,
+            turn1_ended,
+            Instant::now(),
+            &mut |e| event_sink.enqueue(e),
+        )
+        .unwrap();
+
+    let turn2_started = mapper.map_sse_fragment(
+        &tool_signal("ses_a", 3, "session.execution.started", "unused"),
+        time(3),
+    );
+    assert_eq!(turn2_started.events[0].turn_epoch, 2);
+    mapper
+        .publish_output(
+            &mut registry,
+            &mut shell,
+            turn2_started,
+            Instant::now(),
+            &mut |e| event_sink.enqueue(e),
+        )
+        .unwrap();
+
+    let events_before = event_sink.events.len();
+    let receipts = mapper
+        .publish_output(&mut registry, &mut shell, stale, Instant::now(), &mut |e| {
+            event_sink.enqueue(e)
+        })
+        .unwrap();
+    assert_eq!(
+        receipts[0].transition.diagnostic,
+        Some(crate::session_state::machine::Diagnostic::StaleTurnEpoch)
+    );
+    assert_eq!(
+        event_sink.events.len(),
+        events_before,
+        "turn 1's stale permission request must not surface as turn 2's attention"
+    );
 }
 
 #[test]

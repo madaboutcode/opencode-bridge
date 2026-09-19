@@ -95,9 +95,18 @@
 //!     an already-tombstoned child).
 //!
 //! KNOWN LIMITATIONS:
-//!   - Claude parallel delivery ordering, question-tool failure/cancellation,
-//!     and resolution of an unprovable permission remain deferred by the
-//!     delivery profile.
+//!   - Claude parallel delivery ordering (concurrent hook connections,
+//!     `claude/listener.rs`'s `MAX_CONCURRENT_CONNECTIONS`, have no preserved
+//!     firing order) is defended at the shared-core boundary, not here
+//!     (Invariant 2, T05, `tasks/2026-09-19-invariant-rebuild-completion/
+//!     contracts/T05-monotonic-epoch.md`): `ClaudeTargetRouter` stamps an
+//!     adapter-local `turn_epoch` on every canonical event via `canonical()`,
+//!     incremented only when the mapped event is `TurnStarted`; never a
+//!     wire-derived value (Claude's hook fields carry none).
+//!     `session_state::machine` rejects an event whose `turn_epoch` is older
+//!     than the session's currently-recorded one instead of applying it.
+//!     Question-tool failure/cancellation and resolution of an unprovable
+//!     permission remain deferred by the delivery profile.
 //!   - Retired keys are retained for the life of the process to prevent
 //!     stale-reference aliasing; reclamation occurs only on process restart.
 //!   - Once a session has any transcript involvement, every subsequent
@@ -186,6 +195,12 @@ pub(crate) struct ClaudeTargetRouter {
     bindings: HashMap<NativeTool, OpenToolBinding>,
     pending_starts: HashMap<(SessionKey, ToolId), OpenToolBinding>,
     pending_terminals: HashMap<(SessionKey, ToolId), NativeTool>,
+    /// Invariant 2 (T05): each admitted session's adapter-local turn
+    /// counter, stamped onto every `CanonicalEvent` this router maps for it
+    /// before it reaches shared core. Absent means 0 (no turn started yet) —
+    /// mirrors every other per-session map here in never needing an
+    /// explicit zero-entry at admission.
+    turn_epochs: HashMap<SessionKey, u64>,
 }
 
 impl ClaudeTargetRouter {
@@ -353,6 +368,7 @@ impl ClaudeTargetRouter {
         self.bindings.retain(|_, binding| binding.target != target);
         self.pending_starts.retain(|(key, _), _| *key != target);
         self.pending_terminals.retain(|(key, _), _| *key != target);
+        self.turn_epochs.remove(&target);
     }
 
     fn prune_stale(&mut self, registry: &SessionRegistry) {
@@ -371,6 +387,24 @@ impl ClaudeTargetRouter {
             .retain(|(key, _), _| registry.contains(*key));
         self.pending_terminals
             .retain(|(key, _), _| registry.contains(*key));
+        self.turn_epochs.retain(|key, _| registry.contains(*key));
+    }
+
+    /// Invariant 2 (T05): `target`'s current adapter-local turn epoch (0 if
+    /// no turn has started it yet). Read-only — every non-`TurnStarted`
+    /// canonical event stamps this value without advancing it.
+    fn current_turn_epoch(&self, target: SessionKey) -> u64 {
+        self.turn_epochs.get(&target).copied().unwrap_or(0)
+    }
+
+    /// Invariant 2 (T05): advances `target`'s turn epoch and returns the new
+    /// value. Called only when this router is about to map a
+    /// `CanonicalEventKind::TurnStarted` for `target` — the sole event kind
+    /// that opens a new turn.
+    fn advance_turn_epoch(&mut self, target: SessionKey) -> u64 {
+        let next = self.current_turn_epoch(target) + 1;
+        self.turn_epochs.insert(target, next);
+        next
     }
 }
 
@@ -462,6 +496,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::SessionStarted {
                         descriptor: Descriptor::default(),
                     },
@@ -474,6 +509,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.advance_turn_epoch(target),
                     CanonicalEventKind::TurnStarted,
                 ))
             }
@@ -507,6 +543,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::ToolStarted {
                         id: tool_id,
                         behavior,
@@ -561,6 +598,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::ToolFinished {
                         id: ToolId::new(tool_use_id),
                         outcome,
@@ -594,6 +632,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::HumanAttentionRequested {
                         kind: NeedsKind::Permission,
                         related_tool: binding.map(|binding| binding.tool_id),
@@ -615,6 +654,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::HumanAttentionResolved {
                         related_tool: ToolId::new(tool_use_id),
                     },
@@ -637,6 +677,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::HumanAttentionRequested {
                         kind: NeedsKind::Question,
                         related_tool: binding.map(|binding| binding.tool_id),
@@ -658,6 +699,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::HumanAttentionResolved {
                         related_tool: ToolId::new(tool_use_id),
                     },
@@ -689,6 +731,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::HumanAttentionRequested {
                         kind,
                         related_tool: binding.map(|binding| binding.tool_id),
@@ -713,6 +756,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::TurnEnded {
                         outcome: Some(TurnOutcome::Succeeded),
                         attention: Some(attention),
@@ -727,6 +771,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::TurnEnded {
                         outcome: Some(TurnOutcome::Failed),
                         attention: Some(NeedsKind::Nudge),
@@ -741,6 +786,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.advance_turn_epoch(target),
                     CanonicalEventKind::TurnStarted,
                 ))
             }
@@ -751,6 +797,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::SessionEnded,
                 ))
             }
@@ -761,6 +808,7 @@ impl ClaudeIngressMapper {
                 Some(canonical(
                     target,
                     observed_at,
+                    self.router.current_turn_epoch(target),
                     CanonicalEventKind::SessionEnded,
                 ))
             }
@@ -966,6 +1014,7 @@ impl ClaudeIngressMapper {
             observed_at,
             cause: EventCause::ExternalObservation,
             kind,
+            turn_epoch: self.router.current_turn_epoch(target),
         };
         let identities = &self.router.identities;
         let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
@@ -1034,6 +1083,7 @@ impl ClaudeIngressMapper {
 fn canonical(
     target: SessionKey,
     observed_at: Timestamp,
+    turn_epoch: u64,
     kind: CanonicalEventKind,
 ) -> CanonicalEvent {
     CanonicalEvent {
@@ -1041,6 +1091,7 @@ fn canonical(
         observed_at,
         cause: EventCause::ExternalEvent,
         kind,
+        turn_epoch,
     }
 }
 

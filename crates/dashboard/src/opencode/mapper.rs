@@ -22,7 +22,19 @@
 //!     route bindings unchanged.
 //!   - Requires a session-scoped `durable.seq` before accepting an SSE frame;
 //!     missing, duplicate, and decreasing sequences are rejected before any
-//!     fragment or canonical mutation.
+//!     fragment or canonical mutation. This defends only the SSE lane's own
+//!     ordering; the permission and REST/`operation_seq` lanes are un-seq-
+//!     gated by design (design §7's ephemeral admission lane; REST has no
+//!     wire sequence at all).
+//!   - Invariant 2 (T05, `tasks/2026-09-19-invariant-rebuild-completion/
+//!     contracts/T05-monotonic-epoch.md`): every canonical event this module
+//!     produces, on all three lanes (SSE, permission, REST), is stamped with
+//!     `SessionFence::turn_epoch` — an adapter-local counter advanced only by
+//!     the SSE lane's own `session.execution.started` (`TurnStarted`), never
+//!     read off the wire. `session_state::machine` rejects an event whose
+//!     `turn_epoch` is older than the session's currently-recorded one,
+//!     closing the reordering gap the `durable.seq` gate alone leaves open
+//!     for the permission and REST lanes.
 //!   - Liveness lease (T01, `tasks/2026-09-10-liveness-lease-implementation.plan.md`):
 //!     `accept_sse`'s success path is this session's one write site for
 //!     `SessionFence::last_activity_at`, set to the caller's own
@@ -410,6 +422,13 @@ struct SessionFence {
     /// permission gates (`mapper_permission.rs`) — deliberately untouched by
     /// every sequencing field above it; see that module's CONTRACT.
     permission: PermissionLane,
+    /// Invariant 2 (T05): this session's adapter-local turn epoch, stamped
+    /// onto every canonical event this mapper produces for it (SSE,
+    /// permission, and REST/`operation_seq` lanes alike). Incremented only
+    /// when the SSE lane maps `session.execution.started` (`TurnStarted`) —
+    /// the durable-sequenced lane is the sole source of truth for when a new
+    /// turn opens; the permission and REST lanes only ever read it.
+    turn_epoch: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,6 +470,7 @@ impl SessionFence {
             started: HashMap::new(),
             completed: HashSet::new(),
             permission: PermissionLane::default(),
+            turn_epoch: 0,
         }
     }
 
@@ -1255,9 +1275,13 @@ impl OpenCodeIngressMapper {
                     if let Some(session) = self.fence.sessions.get_mut(native_id) {
                         let decision = session.permission.on_turn_ended();
                         log_permission_decision(&decision, "turn_ended_retire_all");
-                        if let Some(event) =
-                            permission_event(key, decision, observed_at, EventCause::ExternalEvent)
-                        {
+                        if let Some(event) = permission_event(
+                            key,
+                            decision,
+                            observed_at,
+                            EventCause::ExternalEvent,
+                            session.turn_epoch,
+                        ) {
                             output.events.push(event);
                         }
                     }
@@ -1353,11 +1377,26 @@ impl OpenCodeIngressMapper {
             }
         };
 
+        // Invariant 2 (T05): the SSE lane is the sole place a turn epoch
+        // advances -- `session.execution.started` is the only wire kind that
+        // maps to `TurnStarted`. Every other kind (here and the permission/
+        // REST lanes) only ever reads the session's current value.
+        let turn_epoch = match self.fence.sessions.get_mut(native_id) {
+            Some(session) => {
+                if matches!(canonical_kind, CanonicalEventKind::TurnStarted) {
+                    session.turn_epoch += 1;
+                }
+                session.turn_epoch
+            }
+            None => 0,
+        };
+
         Some(CanonicalEvent {
             target: key,
             observed_at,
             cause: EventCause::ExternalEvent,
             kind: canonical_kind,
+            turn_epoch,
         })
     }
 
@@ -1500,7 +1539,13 @@ impl OpenCodeIngressMapper {
             ),
         };
         log_permission_decision(&decision, kind);
-        match permission_event(key, decision, observed_at, EventCause::ExternalEvent) {
+        match permission_event(
+            key,
+            decision,
+            observed_at,
+            EventCause::ExternalEvent,
+            session.turn_epoch,
+        ) {
             Some(event) => MapperOutput::event(event),
             None => MapperOutput::default(),
         }
@@ -1611,6 +1656,7 @@ impl OpenCodeIngressMapper {
                             decision,
                             observed_at,
                             EventCause::ExternalObservation,
+                            session.turn_epoch,
                         ) {
                             Some(event) => MapperOutput::event(event),
                             None => MapperOutput::default(),
@@ -1623,8 +1669,13 @@ impl OpenCodeIngressMapper {
                     .permission
                     .on_reconcile_transport_failed(sweep_paced, PERMISSION_RECONCILE_FAILURE_BOUND);
                 log_permission_decision(&decision, "permission.reconcile_transport_failed");
-                match permission_event(key, decision, observed_at, EventCause::ExternalObservation)
-                {
+                match permission_event(
+                    key,
+                    decision,
+                    observed_at,
+                    EventCause::ExternalObservation,
+                    session.turn_epoch,
+                ) {
                     Some(event) => MapperOutput::event(event),
                     None => MapperOutput::default(),
                 }
@@ -1707,12 +1758,14 @@ impl OpenCodeIngressMapper {
                     observed_at,
                     cause: EventCause::ExternalObservation,
                     kind,
+                    turn_epoch: session.turn_epoch,
                 },
                 CanonicalEvent {
                     target: session.key,
                     observed_at,
                     cause: EventCause::ExternalObservation,
                     kind: metadata,
+                    turn_epoch: session.turn_epoch,
                 },
             ],
             ..MapperOutput::default()
@@ -1816,12 +1869,14 @@ impl OpenCodeIngressMapper {
                 observed_at,
                 cause: EventCause::ExternalObservation,
                 kind,
+                turn_epoch: session.turn_epoch,
             });
             output.events.push(CanonicalEvent {
                 target: session.key,
                 observed_at,
                 cause: EventCause::ExternalObservation,
                 kind: metadata,
+                turn_epoch: session.turn_epoch,
             });
         }
 
@@ -1919,6 +1974,7 @@ fn permission_event(
     decision: PermissionDecision,
     observed_at: Timestamp,
     cause: EventCause,
+    turn_epoch: u64,
 ) -> Option<CanonicalEvent> {
     let kind = match decision {
         PermissionDecision::Opened(correlation) => CanonicalEventKind::HumanAttentionRequested {
@@ -1939,6 +1995,7 @@ fn permission_event(
         observed_at,
         cause,
         kind,
+        turn_epoch,
     })
 }
 

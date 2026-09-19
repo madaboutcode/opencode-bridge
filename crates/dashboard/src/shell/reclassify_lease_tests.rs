@@ -63,6 +63,7 @@ fn ev(kind: CanonicalEventKind, at: i64) -> CanonicalEvent {
         observed_at: ts(at),
         cause: EventCause::ExternalEvent,
         kind,
+        turn_epoch: 0,
     }
 }
 
@@ -72,6 +73,7 @@ fn observation(at: i64, kind: CanonicalEventKind) -> CanonicalEvent {
         observed_at: ts(at),
         cause: EventCause::ExternalObservation,
         kind,
+        turn_epoch: 0,
     }
 }
 

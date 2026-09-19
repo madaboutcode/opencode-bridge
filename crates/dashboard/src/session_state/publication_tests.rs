@@ -52,6 +52,7 @@ fn ev(target: SessionKey, kind: CanonicalEventKind, at: i64) -> CanonicalEvent {
         observed_at: ts(at),
         cause: EventCause::ExternalEvent,
         kind,
+        turn_epoch: 0,
     }
 }
 
@@ -141,6 +142,7 @@ fn observation(target: SessionKey, receipt_at: i64, source_updated_at: i64) -> C
                 final_assistant_text: ObservedField::Keep,
             },
         },
+        turn_epoch: 0,
     }
 }
 
