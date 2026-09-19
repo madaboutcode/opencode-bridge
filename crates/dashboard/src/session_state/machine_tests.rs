@@ -650,6 +650,63 @@ fn rest_only_observed_open_turn_does_not_create_a_heartbeat_lease() {
     ));
 }
 
+/// R4's display-honesty requirement, machine-level: a session admitted
+/// straight from `ObservedTurn::OpenNow` with no prior `TurnStarted` event
+/// carries `turn_start_is_exact: false` — `mosaic::view` reads this to
+/// withhold the displayed duration rather than render REST-observation
+/// time as if it were the real turn start.
+#[test]
+fn rest_only_observed_open_turn_is_not_an_exact_basis() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+
+    let transition = m.apply(
+        no_op_observation(
+            10,
+            ObservedTurn::OpenNow {
+                observed_open_at: ts(10),
+            },
+        ),
+        now,
+    );
+
+    let projection = expect_snapshot(transition.publication);
+    assert!(
+        matches!(
+            projection.attention,
+            AttentionState::Running {
+                turn_start_is_exact: false,
+                ..
+            }
+        ),
+        "expected an inexact basis for a pure REST discovery, got {:?}",
+        projection.attention
+    );
+}
+
+/// Contrast case: a real `TurnStarted` event carries `turn_start_is_exact:
+/// true` — the display's duration is only withheld for the REST-observed
+/// case above, never for a genuine event-evidenced turn.
+#[test]
+fn event_started_turn_is_an_exact_basis() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+
+    let t = m.apply(ev(CanonicalEventKind::TurnStarted, 5), now);
+    let projection = expect_snapshot(t.publication);
+    assert!(
+        matches!(
+            projection.attention,
+            AttentionState::Running {
+                turn_start_is_exact: true,
+                ..
+            }
+        ),
+        "expected an exact basis for a real TurnStarted event, got {:?}",
+        projection.attention
+    );
+}
+
 /// Scenario 7b: an observed terminal closes the turn. Containment
 /// (`tasks/2026-09-14-invariant-rebuild/design.md`) changes this from the
 /// pre-rebuild "leaves any open tool untouched": `ClosedNow` on a `Running`

@@ -90,6 +90,7 @@ pub fn reclassify(
             if let AttentionState::Running {
                 turn_started,
                 liveness,
+                turn_start_is_exact,
             } = s.attention
             {
                 match liveness.category(now) {
@@ -101,6 +102,7 @@ pub fn reclassify(
                         s.attention = AttentionState::Stale {
                             turn_started,
                             liveness,
+                            turn_start_is_exact,
                         };
                     }
                     // Honest event-evidenced idle, or nothing ever opened —
@@ -156,12 +158,13 @@ pub fn reclassify(
         .into_iter()
         .map(|mut s| {
             if !matches!(s.attention, AttentionState::Running { .. }) {
-                if let Some((turn_started, liveness)) =
+                if let Some((turn_started, liveness, turn_start_is_exact)) =
                     running_child_turn_started.get(&s.session_id)
                 {
                     s.attention = AttentionState::Running {
                         turn_started: *turn_started,
                         liveness: *liveness,
+                        turn_start_is_exact: *turn_start_is_exact,
                     };
                 }
             }
@@ -180,8 +183,8 @@ pub fn reclassify(
 /// promotion step leaves it untouched.
 fn earliest_running_child_turn_started(
     sessions: &[SessionSnapshot],
-) -> HashMap<SessionId, (Timestamp, LivenessBasis)> {
-    let mut result: HashMap<SessionId, (Timestamp, LivenessBasis)> = HashMap::new();
+) -> HashMap<SessionId, (Timestamp, LivenessBasis, bool)> {
+    let mut result: HashMap<SessionId, (Timestamp, LivenessBasis, bool)> = HashMap::new();
     for s in sessions {
         let Some(parent) = &s.parent_id else {
             continue;
@@ -189,19 +192,21 @@ fn earliest_running_child_turn_started(
         let AttentionState::Running {
             turn_started,
             liveness,
+            turn_start_is_exact,
         } = s.attention
         else {
             continue;
         };
         result
             .entry(parent.clone())
-            .and_modify(|(t, l)| {
+            .and_modify(|(t, l, e)| {
                 if turn_started < *t {
                     *t = turn_started;
                     *l = liveness;
+                    *e = turn_start_is_exact;
                 }
             })
-            .or_insert((turn_started, liveness));
+            .or_insert((turn_started, liveness, turn_start_is_exact));
     }
     result
 }

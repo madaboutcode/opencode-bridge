@@ -137,6 +137,17 @@ pub enum AttentionState {
     Running {
         turn_started: Timestamp,
         liveness: LivenessBasis,
+        /// `false` when `turn_started` is opencode's `FirstObservedOpen`
+        /// basis — the moment this session was first REST-observed already
+        /// running, not the turn's real start (`client.md` R4's last
+        /// scenario: "the running elapsed basis is the first accepted
+        /// observation time and is not described as the actual turn
+        /// start"). `true` for a real `TurnStarted`/`EventStarted` basis.
+        /// Render layers must not display an elapsed duration computed from
+        /// `turn_started` when this is `false` — the number would be a
+        /// lower bound presented as a fact, which is the defect this field
+        /// exists to prevent.
+        turn_start_is_exact: bool,
     },
     /// A `Running` badge whose lease expired with no honest close evidence
     /// (`Category::Stale`) — distinct from `Idle`, which means the session
@@ -145,10 +156,12 @@ pub enum AttentionState {
     /// (mirrors how `Idle`'s own render-time demotion works). `turn_started`
     /// keeps the same meaning as `Running`'s own field — the display-
     /// elapsed-time basis — so a demoted tile's "how long ago" reading
-    /// doesn't jump.
+    /// doesn't jump. `turn_start_is_exact` carries the same meaning as
+    /// `Running`'s own field too, forwarded unchanged by the demotion.
     Stale {
         turn_started: Timestamp,
         liveness: LivenessBasis,
+        turn_start_is_exact: bool,
     },
     NeedsYou {
         kind: NeedsKind,
@@ -172,6 +185,19 @@ impl AttentionState {
         AttentionState::Running {
             turn_started,
             liveness: LivenessBasis::new(true, turn_started, None, false, None),
+            turn_start_is_exact: true,
+        }
+    }
+
+    /// Fixture/test convenience for the `FirstObservedOpen` case: a
+    /// `Running` value whose `turn_started` is a lower bound, not a real
+    /// turn start — for tests exercising the display-withholding behavior.
+    #[cfg(test)]
+    pub(crate) fn running_first_observed_at(turn_started: Timestamp) -> Self {
+        AttentionState::Running {
+            turn_started,
+            liveness: LivenessBasis::new(true, turn_started, None, false, None),
+            turn_start_is_exact: false,
         }
     }
 }

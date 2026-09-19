@@ -164,7 +164,28 @@ omitted rather than splitting the group.
 
   - **running** — at least one ordinary tool or the turn itself is still open,
     with no active human wait. The card shows its live current action line
-    (R6.3 line 3). Not urgent; sorts after `needs-you`.
+    (R6.3 line 3). Not urgent; sorts after `needs-you`. Elapsed time is
+    shown as `Nm` next to the state word/glyph (R6.3) when the turn's start
+    is known from a real event (`client.md`'s `TurnBasis::EventStarted`).
+    When it is not — opencode's `client.md` R4 scenario, "REST first
+    discovers a running session without a captured execution-start event" —
+    the elapsed time is **withheld entirely**: the card shows the glyph and
+    state word alone, no duration. Landed 2026-09-19 as the fix for a real
+    defect: REST-observation time (when agentgrid happened to first see the
+    session, not when its turn began) was rendered as the elapsed duration,
+    so every session discovered in the same connect burst showed an
+    identical, coincidentally-clustered number — reading as a correlated
+    freeze across unrelated sessions. A qualified `≥Nm` was considered and
+    rejected: it satisfies `client.md` R4's letter ("not described as the
+    actual turn start") but leaves the clustering — the actual harm — fully
+    intact, since every such session still renders the same number. `age`
+    is empty rather than qualified for exactly this reason.
+
+    Scenario: Given a session's `Running` badge carries a `FirstObservedOpen`
+    basis (REST discovered it already running, no captured start event), when
+    agentgrid renders its card, then the card shows its glyph and state word
+    with no elapsed-time number — never a duration computed from
+    REST-observation time presented as if it were the turn's real age.
   - **needs-you** — agentgrid has evidence that the session is waiting on the
     user. This can occur after a turn ends or during an open human-blocking
     tool. Three visual sub-states share this one underlying status (widened
@@ -238,12 +259,17 @@ omitted rather than splitting the group.
   R6.7's permission badge color was. Whether a session's harness can ever
   produce `stale` depends on whether that harness's own lease has a bound at
   all — a harness-specific fact stated in `client.md`/`claude.md`, not here.
+  Carries R6.7's elapsed-time-withholding rule forward unchanged: a `Stale`
+  badge demoted from a `FirstObservedOpen`-basis `Running` one shows "stale"
+  with no `Xm` duration, for the same reason `Running` withholds it.
 
   Scenario: Given a session is `running` and its harness's lease window
   elapses with no confirming activity and no honest turn-end evidence, when
   agentgrid next renders that session, then it shows the stale badge with
   "stale for `Xm`" in dimmed text instead of the current-action line — not
-  `running`, and not `idle`.
+  `running`, and not `idle`; if that session's `Running` badge carried a
+  `FirstObservedOpen` basis, the stale badge instead reads "stale" with no
+  duration.
 
 ## Session and project naming
 

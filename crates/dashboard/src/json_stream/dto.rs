@@ -709,6 +709,7 @@ mod tests {
                 AttentionState::Stale {
                     turn_started: Timestamp::from_epoch_millis(870_000),
                     liveness: stale_liveness(Timestamp::from_epoch_millis(870_000)),
+                    turn_start_is_exact: true,
                 },
                 850_000,
                 980_000,

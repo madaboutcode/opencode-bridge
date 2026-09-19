@@ -165,14 +165,31 @@ fn project_display_name(id: &ProjectId) -> String {
 /// minutes waited. Shared by top-level sessions and subagents alike — a
 /// subagent's `SessionSnapshot` carries the same `AttentionState` shape
 /// (`client.md` R1.5: a subagent is an ordinary session).
-fn resolve_state(attention: AttentionState, now: Timestamp) -> (State, Timestamp, Option<u32>) {
+fn resolve_state(
+    attention: AttentionState,
+    now: Timestamp,
+) -> (State, Timestamp, Option<u32>, bool) {
     match attention {
         // `liveness` is T01c's opaque carrier for `shell::reclassify`'s
         // render-time demotion, already resolved before a snapshot reaches
         // this module (`shell::app::render` calls `reclassify` first) — this
         // function only ever needs the display-elapsed-time basis.
-        AttentionState::Running { turn_started, .. } => (State::Running, turn_started, None),
-        AttentionState::Stale { turn_started, .. } => (State::Stale, turn_started, None),
+        //
+        // `turn_start_is_exact` (R4's display-honesty requirement): `false`
+        // means `turn_started` is opencode's `FirstObservedOpen` basis, a
+        // lower bound, not a real turn start — `session_view` withholds the
+        // displayed duration rather than render a number the harness never
+        // reported.
+        AttentionState::Running {
+            turn_started,
+            turn_start_is_exact,
+            ..
+        } => (State::Running, turn_started, None, turn_start_is_exact),
+        AttentionState::Stale {
+            turn_started,
+            turn_start_is_exact,
+            ..
+        } => (State::Stale, turn_started, None, turn_start_is_exact),
         AttentionState::NeedsYou { kind, turn_ended } => {
             let state = match kind {
                 NeedsKind::Question => State::Question,
@@ -180,9 +197,9 @@ fn resolve_state(attention: AttentionState, now: Timestamp) -> (State, Timestamp
                 NeedsKind::Nudge => State::NeedsYou,
             };
             let minutes = (elapsed_secs(now, turn_ended) / 60) as u32;
-            (state, turn_ended, Some(minutes))
+            (state, turn_ended, Some(minutes), true)
         }
-        AttentionState::Idle { last_update } => (State::Idle, last_update, None),
+        AttentionState::Idle { last_update } => (State::Idle, last_update, None, true),
     }
 }
 
@@ -211,14 +228,28 @@ fn session_view(
     subs: Vec<SubagentView>,
     activity: [super::ActivityCell; super::ACTIVITY_BUCKETS],
 ) -> SessionView {
-    let (state, basis, wait_m) = resolve_state(snap.attention, now);
+    let (state, basis, wait_m, basis_is_exact) = resolve_state(snap.attention, now);
 
     SessionView {
         session_id: snap.session_id.clone(),
         nick: nickname_or_fallback(naming, &snap.session_id),
         title: snap.wire_title.clone().unwrap_or_default(),
         state,
-        age: format_elapsed(now, basis),
+        // R4's display-honesty requirement: an inexact basis (opencode's
+        // `FirstObservedOpen`) withholds the duration entirely rather than
+        // render a number derived from REST-observation/connect time as if
+        // it were the real elapsed turn time — a qualified `≥Nm` was
+        // considered and rejected (advisor ruling, 2026-09-19): it still
+        // leaves every session discovered in the same connect burst showing
+        // an identical number, which is the actual reported harm. `age_secs`
+        // stays a real elapsed-since-basis value regardless — it drives
+        // internal freshness/animation logic (`block.rs`'s `FRESH_SECS`
+        // check), never shown to the user as text.
+        age: if basis_is_exact {
+            format_elapsed(now, basis)
+        } else {
+            String::new()
+        },
         age_secs: elapsed_secs(now, basis),
         wait_m,
         action: snap.current_action.clone(),
@@ -280,7 +311,7 @@ pub fn build_projects(
                 let mut views: Vec<SubagentView> = kids
                     .iter()
                     .filter_map(|k| {
-                        let (state, _, _) = resolve_state(k.attention, now);
+                        let (state, _, _, _) = resolve_state(k.attention, now);
                         if state == State::Idle {
                             return None;
                         }

@@ -251,7 +251,11 @@ current truncation behavior.
   `glyph` is the per-state status glyph (see `visuals.md` R6.7 for what each
   state's glyph is). `nick` is the session's assigned name (R6.8, see
   `visuals.md`), truncated with `…` to fit. `age` is an elapsed-time string
-  (`9m`, `45s`, `2h`).
+  (`9m`, `45s`, `2h`) — empty for a `running`/`stale` session whose turn-start
+  basis is not a real event (`visuals.md` R6.7's `FirstObservedOpen`
+  withholding rule), in which case every cell form above shows `glyph`
+  (or `glyph nick`) alone, with no trailing separator left dangling for the
+  missing `age`.
 
   ### Status line forms
 

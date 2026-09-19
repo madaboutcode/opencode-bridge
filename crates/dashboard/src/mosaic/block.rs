@@ -167,6 +167,18 @@ const SCAN_LEAD: f64 = 1.3;
 /// full-height amber border even where the head isn't.
 const SCAN_FLOOR: f64 = 0.14;
 
+/// Joins a state glyph with its elapsed-time string, omitting the trailing
+/// space when `age` is empty (R4's display-honesty requirement: a
+/// `FirstObservedOpen`-basis session's `age` is withheld, not qualified —
+/// `mosaic::view::session_view`'s own doc comment explains why).
+fn glyph_and_age(glyph: &str, age: &str) -> String {
+    if age.is_empty() {
+        glyph.to_string()
+    } else {
+        format!("{glyph} {age}")
+    }
+}
+
 fn bucket_word(bucket: Bucket) -> &'static str {
     match bucket {
         Bucket::Waiting => "waiting",
@@ -461,7 +473,7 @@ pub(super) fn render(
     // "title + handle only" rule below — there isn't room for a title at
     // this width at all.
     if wiu < 12 {
-        let glyph_age = format!("{} {}", bucket_glyph(bucket, tick), s.age);
+        let glyph_age = glyph_and_age(bucket_glyph(bucket, tick), &s.age);
         let mut style = Style::new().fg(bucket_color(bucket));
         if fresh {
             style = style.add_modifier(Modifier::BOLD);
@@ -542,7 +554,9 @@ pub(super) fn render(
     }
 
     let state_block = if narrow {
-        format!("{} {}", bucket_glyph(bucket, tick), s.age)
+        glyph_and_age(bucket_glyph(bucket, tick), &s.age)
+    } else if s.age.is_empty() {
+        format!("{} {}", bucket_glyph(bucket, tick), bucket_word(bucket))
     } else {
         format!(
             "{} {} {}",
@@ -621,7 +635,12 @@ pub(super) fn render(
     match bucket {
         Bucket::Stale => {
             if remaining > 0 {
-                let line = Line::from(vec![dim(format!("stale for {}", s.age))]);
+                let stale_text = if s.age.is_empty() {
+                    "stale".to_string()
+                } else {
+                    format!("stale for {}", s.age)
+                };
+                let line = Line::from(vec![dim(stale_text)]);
                 hanging.push(Hanging {
                     line,
                     kind: "stale-notice",

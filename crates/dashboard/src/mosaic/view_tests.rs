@@ -143,6 +143,56 @@ fn elapsed_time_is_computed_at_call_time_from_stored_timestamp() {
     assert_eq!(projects_later[0].sessions[0].age, "1m");
 }
 
+/// R4's display-honesty requirement: a `FirstObservedOpen` basis
+/// (`AttentionState::running_first_observed_at`) is a lower bound, not a
+/// real turn start — withheld entirely rather than rendered as if it were
+/// known, per the advisor's 2026-09-19 ruling (a qualified `≥Nm` still
+/// leaves same-connect-burst sessions showing an identical number, the
+/// actual reported harm).
+#[test]
+fn first_observed_open_basis_withholds_the_displayed_age() {
+    let naming = NamingClaimMap::new();
+    let snap = base_snapshot(
+        sid("s1"),
+        pid("/tmp/proj"),
+        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
+    );
+
+    let projects = build_projects(
+        &[snap],
+        &naming,
+        Timestamp::from_epoch_millis(5_000),
+        &no_activity(),
+    );
+    assert_eq!(
+        projects[0].sessions[0].age, "",
+        "a FirstObservedOpen basis must not render a duration"
+    );
+}
+
+/// `age_secs` is an internal freshness/animation signal (`block.rs`'s
+/// `FRESH_SECS` check), never shown to the user as text — it must stay a
+/// real elapsed-since-basis value even when the displayed `age` string is
+/// withheld, or freshness-driven animation silently breaks for every
+/// `FirstObservedOpen` session.
+#[test]
+fn first_observed_open_basis_still_computes_a_real_age_secs() {
+    let naming = NamingClaimMap::new();
+    let snap = base_snapshot(
+        sid("s1"),
+        pid("/tmp/proj"),
+        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
+    );
+
+    let projects = build_projects(
+        &[snap],
+        &naming,
+        Timestamp::from_epoch_millis(5_000),
+        &no_activity(),
+    );
+    assert_eq!(projects[0].sessions[0].age_secs, 5);
+}
+
 #[test]
 fn idle_subagents_are_excluded_from_the_parent_subs_list() {
     let now = Timestamp::from_epoch_millis(10_000);

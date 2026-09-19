@@ -1404,6 +1404,7 @@ impl SessionMachine {
                 return AttentionState::Running {
                     turn_started: turn_basis.timestamp(),
                     liveness,
+                    turn_start_is_exact: matches!(turn_basis, TurnBasis::EventStarted(_)),
                 };
             }
         }
