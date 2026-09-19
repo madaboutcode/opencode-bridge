@@ -1,6 +1,6 @@
 # Agentgrid JSON State Stream — PLAN
 
-status: active
+status: done
 touches: crates/dashboard (session-state, classification, layout, TUI adapters).
 Working tree and this base branch's history are shared with two other active
 conductor runs — `tasks/2026-09-10-liveness-lease/` (stage: execution, last
@@ -108,7 +108,9 @@ surface team-lead's scheduling rule treats as "one worker, serially." T07
 also edits the exact `sink.rs` signal-handling block the T05 escalation
 fixed — Conventions and Acceptance carry that fix's pattern forward
 (pinned future held across the loop, 20+ consecutive clean stress runs at
-gate) per the advisor's escalation close-out.
+gate) per the advisor's escalation close-out. M3 signed off, see
+`gates/M3-milestone.md`. **This was the run's last milestone — run status
+below is now `done`.**
 
 ## Run log
 
@@ -129,3 +131,6 @@ gate) per the advisor's escalation close-out.
 | 2026-09-19 | milestone M2 signed off | decomposition | M2 | 2 |
 | 2026-09-19 | escalation-T05: SIGINT signal-loss race, correct now, fixed (5d4c057) | escalation | M2 | 2 |
 | 2026-09-19 | rebuild: M3 tasks cut (T06, T07), advisor Review Frames placed | decomposition | M3 | 2 |
+| 2026-09-19 | gate T06 PASS | execution | M3 | 2 |
+| 2026-09-19 | gate T07 PASS | milestone | M3 | 2 |
+| 2026-09-19 | milestone M3 signed off — run complete | done | M3 | 2 |
