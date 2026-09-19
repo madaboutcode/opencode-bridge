@@ -217,6 +217,34 @@ omitted rather than splitting the group.
   then the wait clears, while any other open tool or the still-open turn keeps
   the session `running`.
 
+- **R6.9** — **[REVIEW: OPEN — this requirement documents shipped behavior
+  that contradicts R6.7's "CONFIRMED FINAL" 3-state annotation above; the
+  conflict itself is unresolved, not just the visual treatment below. R6.7
+  says every session is in exactly one of three states; this requirement
+  describes a fourth, already implemented and visible. Reconciling the two
+  — widening R6.7's model, or reclassifying `stale` as a sub-state of one of
+  the three — needs a decision, not a spec-writer's guess.]** A `running`
+  session (R6.7) whose harness stops confirming activity within its lease
+  window, without ever reporting the turn's own honest end, is shown as
+  **stale** rather than staying `running` or falling through to `idle`:
+  a distinct badge and dimmed tile text reading "stale for `Xm`" in place of
+  the usual current-action line, using the same dim, unsaturated treatment
+  as inactive chrome elsewhere in the theme (R6). Stale means "may still be
+  running — the harness just stopped telling us," never "confirmed
+  finished"; a session that genuinely finishes is `idle`, not `stale`. Landed
+  2026-09-14 without a dedicated real-terminal visual spike (dashboard/
+  CLAUDE.md's own convention for a new visual state) — the dim treatment is
+  a conservative placeholder, not a confirmed final visual choice the way
+  R6.7's permission badge color was. Whether a session's harness can ever
+  produce `stale` depends on whether that harness's own lease has a bound at
+  all — a harness-specific fact stated in `client.md`/`claude.md`, not here.
+
+  Scenario: Given a session is `running` and its harness's lease window
+  elapses with no confirming activity and no honest turn-end evidence, when
+  agentgrid next renders that session, then it shows the stale badge with
+  "stale for `Xm`" in dimmed text instead of the current-action line — not
+  `running`, and not `idle`.
+
 ## Session and project naming
 
 - **R6.8** — Every session card's identity is a single word, drawn from a

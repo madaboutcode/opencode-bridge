@@ -461,15 +461,24 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   when it actually started. If an exact SSE start is already known, that basis
   is preserved. Otherwise the first accepted open observation becomes the
   displayed activity-time basis and identical later polls do not restart it.
-  A current terminal observation closes only the turn, never any open tool.
-  Valid removal and REST-proven re-admission allocate a fresh session machine
-  and source watermark. A durable sequence reset while the native session is
-  still admitted is rejected rather than guessed to be a new epoch.
+  A current terminal observation closes the turn and drops every open tool by
+  construction (revised 2026-09-14 — a terminal observation and an open tool
+  can no longer coexist in a session's tracked state; a prior revision of
+  this rule preserved open tools across a terminal, which let an orphaned
+  tool badge survive a turn the harness had already ended). Valid removal
+  and REST-proven re-admission allocate a fresh session machine and source
+  watermark. A durable sequence reset while the native session is still
+  admitted is rejected rather than guessed to be a new epoch.
 
   Scenario: Given the opencode adapter's SSE connection silently drops
   without either side detecting the break, when the next 60-second reconcile
   sweep runs, then it re-fetches session state via REST and corrects any
   snapshot that the dropped SSE connection would otherwise have left stale.
+
+  Scenario: Given a session has one open tool and an active turn, when a
+  REST response reports the turn's terminal, then the tool closes along with
+  the turn in the same observation — no open tool ever survives past its
+  turn's terminal.
 
   Scenario: Given a detail request starts and a newer SSE event for the same
   session is accepted before that detail response returns, when the older
