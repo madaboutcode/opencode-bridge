@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::claude::hook::{
-    ClaudeHookRecord, ReceivedAt, SessionStartSource, ENVELOPE_PROTOCOL_VERSION,
+    ClaudeHookRecord, ProcessIdentity, ReceivedAt, SessionStartSource, ENVELOPE_PROTOCOL_VERSION,
 };
 use crate::session_state::events::{CanonicalEventKind, ToolBehavior};
 use crate::session_state::machine::{Diagnostic, MAX_LIFETIME_MILLIS, MAX_OPEN_TOOLS_PER_SESSION};
@@ -17,6 +17,7 @@ fn envelope(event: ClaudeEvent, received_at: u64) -> ClaudeIpcEnvelope {
     ClaudeIpcEnvelope {
         protocol_version: ENVELOPE_PROTOCOL_VERSION,
         record: ClaudeHookRecord {
+            process_identity: ProcessIdentity::default(),
             session_id: "top".to_owned(),
             cwd: "/work/project".to_owned(),
             event,

@@ -49,12 +49,14 @@
 //!   - Own stdout output, configuration access, transcript access, OpenCode
 //!     pairing, or the listener.
 
+use super::hook::{
+    capture_process_identity, deliver, parse_hook_input_with_identity, ParseOutcome, ReceivedAt,
+    MAX_HOOK_INPUT_BYTES,
+};
 use std::io::Read;
 use std::process::ExitCode;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::Duration;
-
-use super::hook::{deliver, parse_hook_input, ParseOutcome, ReceivedAt, MAX_HOOK_INPUT_BYTES};
 
 /// The exact first argument that selects helper mode (`claude.md` R11).
 pub const HOOK_COMMAND: &str = "claude-hook";
@@ -79,6 +81,9 @@ impl ClaudeHookCommand {
     /// thread is still blocked holding an open stdin — the deadline is a real
     /// process bound, which cancelling an async read alone would not be.
     pub fn run() -> ExitCode {
+        // Capture the direct Claude parent before reading stdin; this keeps
+        // the getppid/start-time sample at the ingress boundary.
+        let process_identity = capture_process_identity();
         // Bounded read: at most MAX_HOOK_INPUT_BYTES + 1 bytes so an oversized
         // payload is observable without reading an unbounded stream, under a
         // single finite wall-clock deadline so a stalled runner cannot hang
@@ -165,7 +170,7 @@ impl ClaudeHookCommand {
             crate::logging::log_raw_payload(&log_kind, input);
         }
 
-        match parse_hook_input(input, ReceivedAt::now()) {
+        match parse_hook_input_with_identity(input, ReceivedAt::now(), process_identity) {
             ParseOutcome::Accepted(record) => {
                 // Delivery needs a Tokio runtime; build it only after the
                 // bounded read completed, so no runtime ever outlives or

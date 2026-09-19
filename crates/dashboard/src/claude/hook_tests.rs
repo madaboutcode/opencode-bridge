@@ -1332,6 +1332,7 @@ fn escaped_envelope_overflow_is_dropped_without_serialization_panic() {
     );
 
     let record = ClaudeHookRecord {
+        process_identity: ProcessIdentity::default(),
         session_id: "s".to_owned(),
         cwd: "/w".to_owned(),
         event: ClaudeEvent::UserPromptSubmit {
@@ -1395,12 +1396,22 @@ fn envelope_is_versioned_newline_delimited_and_bounded() {
         .cloned()
         .collect();
     keys.sort();
-    assert_eq!(keys, ["cwd", "event", "received_at", "session_id"]);
+    assert_eq!(
+        keys,
+        [
+            "cwd",
+            "event",
+            "process_identity",
+            "received_at",
+            "session_id"
+        ]
+    );
 }
 
 #[test]
 fn envelope_wire_bytes_use_the_declared_order_and_compact_shape() {
     let record = ClaudeHookRecord {
+        process_identity: ProcessIdentity::default(),
         session_id: "s".to_owned(),
         cwd: "/w".to_owned(),
         event: ClaudeEvent::PreToolUse {
@@ -1415,7 +1426,7 @@ fn envelope_wire_bytes_use_the_declared_order_and_compact_shape() {
     };
     assert_eq!(
         serialize_envelope(&record).unwrap(),
-        "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"pre_tool_use\",\"tool_name\":\"Edit\",\"tool_use_id\":\"call-1\",\"tool_input\":\"{\\\"path\\\":\\\"a\\\"}\",\"agent_type\":\"general\"},\"received_at\":1700000000000}}\n"
+        "{\"protocol_version\":1,\"record\":{\"session_id\":\"s\",\"cwd\":\"/w\",\"event\":{\"kind\":\"pre_tool_use\",\"tool_name\":\"Edit\",\"tool_use_id\":\"call-1\",\"tool_input\":\"{\\\"path\\\":\\\"a\\\"}\",\"agent_type\":\"general\"},\"received_at\":1700000000000,\"process_identity\":{\"status\":\"unknown\",\"reason\":\"missing_from_envelope\"}}}\n"
     );
 }
 

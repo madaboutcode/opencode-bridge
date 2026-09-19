@@ -474,6 +474,17 @@ impl ClaudeIngressMapper {
         self.router.identity_for_key(key)
     }
 
+    /// Returns every currently bound native route and its opaque key. This is
+    /// a read-only seam for Claude's process-identity checker; it does not
+    /// expose or mutate shared state.
+    pub(crate) fn tracked_routes(&self) -> Vec<(String, Option<String>, SessionKey)> {
+        self.router
+            .routes
+            .iter()
+            .map(|(native, key)| (native.session_id.clone(), native.agent_id.clone(), *key))
+            .collect()
+    }
+
     /// Maps one corrected envelope to zero or one canonical event. Route
     /// admission happened through [`Self::bind_session`]; a tool binding is
     /// deliberately only staged until [`Self::map_and_publish`] returns its

@@ -261,6 +261,17 @@ entirely on `SubagentStop`/`SessionEnd` (design rule 4).
 - Stops cleanly when its input channel closes; a bad decoded record (a
   non-version-1 protocol, which the decoder makes unreachable from the wire)
   is a category-only drop that cannot panic the task or emit partial state.
+- T16 retains each route's own hook-observed `ProcessIdentity`, including
+  child routes, and marks a contradictory tuple `IDENTITY_CHANGED` without
+  rebinding it.
+- The non-mutating checker classifies exactly `PID_ALIVE`, `PID_DEAD`,
+  `RECYCLED_PID`, or `INCOMPARABLE`; raw lease category is a separate
+  cross-product dimension. It only logs to stderr and leaves the lease,
+  heartbeat, publication, registry, and health surfaces untouched.
+- `PID_DEAD` and `RECYCLED_PID` paired with an attention-bearing lease are
+  distinct blocking findings (`PID_DEAD_WHILE_ATTENTION_BEARING` and
+  `RECYCLED_PID_WHILE_ATTENTION_BEARING`); recycled PID evidence is recorded
+  separately from a free PID and never folded into incomparable evidence.
 - Does not own the listener, configuration, persistence, session control, or
   authenticated completeness claims.
 

@@ -28,7 +28,7 @@ use tokio::time::timeout;
 
 use claude_hook::{
     parse_hook_input, ClaudeEvent, ClaudeHookRecord, DeliveryOutcome, DropReason, ParseOutcome,
-    ReceivedAt,
+    ProcessIdentity, ReceivedAt,
 };
 
 const RECEIVED: ReceivedAt = ReceivedAt(1_700_000_000_000);
@@ -240,7 +240,16 @@ async fn accepted_observed_events_are_delivered_over_a_real_socket() {
         .cloned()
         .collect();
     start_keys.sort();
-    assert_eq!(start_keys, ["cwd", "event", "received_at", "session_id"]);
+    assert_eq!(
+        start_keys,
+        [
+            "cwd",
+            "event",
+            "process_identity",
+            "received_at",
+            "session_id"
+        ]
+    );
 
     let failure_frame = by_session["sess-b"].as_str();
     let failure: Value = serde_json::from_str(failure_frame).unwrap();
@@ -506,6 +515,7 @@ async fn escaped_envelope_overflow_drops_before_any_ipc() {
     // own truncation bound, measured in raw bytes before escaping — is
     // enough to blow the serialized-envelope bound (raised to 24 KiB).
     let record = ClaudeHookRecord {
+        process_identity: ProcessIdentity::default(),
         session_id: "s".to_owned(),
         cwd: "/w".to_owned(),
         event: ClaudeEvent::UserPromptSubmit {
@@ -568,7 +578,16 @@ async fn sensitive_fields_never_cross_the_ipc_boundary() {
         .cloned()
         .collect();
     record_keys.sort();
-    assert_eq!(record_keys, ["cwd", "event", "received_at", "session_id"]);
+    assert_eq!(
+        record_keys,
+        [
+            "cwd",
+            "event",
+            "process_identity",
+            "received_at",
+            "session_id"
+        ]
+    );
     let mut event_keys: Vec<String> = start_value["record"]["event"]
         .as_object()
         .unwrap()

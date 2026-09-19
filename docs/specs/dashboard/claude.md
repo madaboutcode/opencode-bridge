@@ -245,6 +245,7 @@ operation of agentgrid's own listener process; and anything about the
   | `Elicitation` | `tool_use_id` (label), `server_name` (label), `elicitation_request` (bounded) |
   | `ElicitationResult` | `tool_use_id` (label), `server_name` (label), `user_response` (bounded) |
   | `SessionEnd` | `reason` (closed set) |
+  | Every event | `process_identity` (known PID plus bounded opaque Darwin birth token, or explicit unknown reason) |
 
   Correlation is used only when the payload supplies it. A successful
   `PostToolUse` closes the open tool carrying the same `tool_use_id` and clears
@@ -310,11 +311,11 @@ operation of agentgrid's own listener process; and anything about the
   wire title.
 
   Every event also carries `session_id`, `cwd`, the event name
-  (`hook_event_name`), `prompt_id` when present, and `received_at` — the local time agentgrid
-  received the event, never a Claude timestamp. `agent_transcript_path` is
-  never read by name and never crosses this boundary under any event,
-  including `SubagentStop`, the one event that carries it. `transcript_path`
-  crosses on exactly two events, `SessionStart` and `SubagentStart` — the two
+  (`hook_event_name`), `prompt_id` when present, and `received_at` — the local
+  time agentgrid received the event, never a Claude timestamp. `agent_transcript_path`
+  is never read by name and never crosses this boundary under any event,
+  including `SubagentStop`, the one event that carries it.
+  `transcript_path` crosses on exactly two events, `SessionStart` and `SubagentStart` — the two
   moments a session or subagent begins — and on every other event it is
   still discarded exactly as before. On `SubagentStart` the value crossing
   under that name is the parent session's own transcript path, the only one
@@ -325,6 +326,17 @@ operation of agentgrid's own listener process; and anything about the
   discarded before anything leaves the hook helper and never appears in the
   delivered envelope, in any log line, in retained state, or anywhere
   Claude's output could surface it.
+
+  In addition to the event-specific fields above, every envelope carries
+  `process_identity` captured by the short-lived `agentgrid claude-hook`
+  process. A `known` identity contains the direct OS parent PID and its
+  opaque Darwin process-birth token (`ps lstart`), or an explicit `unknown`
+  reason (`parent_unavailable`, `unsupported_parent`, `parent_changed`,
+  `birth_sample_unavailable`, `unsupported_platform`, or
+  `missing_from_envelope`). The hook never walks ancestors, guesses from
+  `agent_id`, or treats a command name as identity. This field is adapter
+  evidence only; it does not change publication, lease, or heartbeat behavior
+  in this step.
 
   A crossed `transcript_path` names a file, not a stream of content
   (added 2026-09-16): the adapter may open it and read forward, but only to
@@ -519,6 +531,15 @@ operation of agentgrid's own listener process; and anything about the
     above rather than a third form of either one.
 
   Nothing partial is ever sent for a whole-event drop.
+
+  `process_identity` is bounded independently: a known PID is an integer from
+  2 through `i32::MAX`, and its opaque birth token is non-empty and at most 64
+  UTF-8 bytes. Capture failures are the explicit bounded `unknown` reasons
+  named in R14. An older version-1 envelope that omits this field remains
+  accepted for local compatibility and is mapped to `unknown { reason:
+  missing_from_envelope }`; a malformed identity shape or an out-of-bounds
+  known identity is rejected as an invalid envelope, never normalized into
+  `unknown`.
 
   Scenario: Given a hook payload whose session id is longer than the
   128-UTF-8-byte bound, when the hook helper parses it, then the entire

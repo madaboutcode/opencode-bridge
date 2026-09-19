@@ -311,6 +311,17 @@ final on-screen form.
   message forever. The core's active-window reclassification (R3)
   currently treats long-quiet Claude sessions as idle; the adapter itself
   records receipt timestamps and removes nothing.
+  Step one of the Claude liveness replacement additionally carries each hook's
+  direct-parent process identity (PID plus birth token, or explicit unknown)
+  and runs a read-only comparison against this raw lease category. The
+  comparison is diagnostic only: it never publishes, removes, admits, marks
+  `Gone`, advances heartbeat scheduling, or changes health, and this step
+  leaves the lease and 30-second heartbeat authoritative. The comparison is
+  recorded as the four mutually exclusive process classes and the raw lease
+  category separately; `PID_DEAD_WHILE_ATTENTION_BEARING` and
+  `RECYCLED_PID_WHILE_ATTENTION_BEARING` are distinct named safety findings
+  for the later deletion step, while recycled or alive processes in other
+  lease categories remain recorded evidence only.
 
   Synthetic freshness is not proof of new harness activity. Under R3.4, a turn
   evidenced by a real start event, or an open tool, can generate synthetic complete snapshots until

@@ -1,7 +1,7 @@
 use super::*;
 use crate::claude::hook::{
-    parse_hook_input, serialize_envelope, ClaudeHookRecord, ParseOutcome, ReceivedAt,
-    SessionEndReason, SessionStartSource, MAX_HOOK_INPUT_BYTES,
+    parse_hook_input, serialize_envelope, ClaudeHookRecord, ParseOutcome, ProcessIdentity,
+    ReceivedAt, SessionEndReason, SessionStartSource, MAX_HOOK_INPUT_BYTES,
 };
 
 const RECEIVED: u64 = 1_700_000_000_000;
@@ -234,6 +234,7 @@ fn assert_optional_fixture(
     let expected = ClaudeIpcEnvelope {
         protocol_version: ENVELOPE_PROTOCOL_VERSION,
         record: ClaudeHookRecord {
+            process_identity: ProcessIdentity::default(),
             session_id: "s".to_owned(),
             cwd: "/w".to_owned(),
             event: expected_event,
@@ -878,4 +879,63 @@ fn serde_json_recursion_boundary_is_128_containers() {
             assert_eq!(decode_envelope(&line), Err(DecodeError::Malformed));
         }
     }
+}
+#[test]
+fn process_identity_round_trips_and_capture_failure_stays_explicit() {
+    let input =
+        r#"{"hook_event_name":"SessionStart","session_id":"s","cwd":"/w","source":"startup"}"#;
+    let known = crate::claude::hook::parse_hook_input_with_identity(
+        input,
+        ReceivedAt(RECEIVED),
+        ProcessIdentity::known(42, "Sun Sep 20 10:00:00 2026"),
+    );
+    let ParseOutcome::Accepted(record) = known else {
+        panic!("known identity fixture must parse");
+    };
+    let decoded = decode_envelope(&serialize_envelope(&record).unwrap()).unwrap();
+    assert_eq!(
+        decoded.record.process_identity,
+        ProcessIdentity::known(42, "Sun Sep 20 10:00:00 2026")
+    );
+
+    let unknown = crate::claude::hook::parse_hook_input_with_identity(
+        input,
+        ReceivedAt(RECEIVED),
+        ProcessIdentity::Unknown {
+            reason: crate::claude::hook::IdentityUnknownReason::UnsupportedParent,
+        },
+    );
+    let ParseOutcome::Accepted(record) = unknown else {
+        panic!("intentional capture failure must remain deliverable");
+    };
+    assert!(matches!(
+        decode_envelope(&serialize_envelope(&record).unwrap())
+            .unwrap()
+            .record
+            .process_identity,
+        ProcessIdentity::Unknown {
+            reason: crate::claude::hook::IdentityUnknownReason::UnsupportedParent
+        }
+    ));
+}
+
+#[test]
+fn malformed_or_out_of_bounds_process_identity_is_rejected() {
+    let malformed = r#"{"protocol_version":1,"record":{"session_id":"s","cwd":"/w","event":{"kind":"session_start"},"received_at":1,"process_identity":{"status":"known","pid":"42","birth":"birth"}}}"#;
+    assert_rejected(malformed, DecodeError::Malformed);
+
+    let out_of_bounds = r#"{"protocol_version":1,"record":{"session_id":"s","cwd":"/w","event":{"kind":"session_start"},"received_at":1,"process_identity":{"status":"known","pid":0,"birth":"birth"}}}"#;
+    assert_rejected(out_of_bounds, DecodeError::OutOfBounds);
+}
+
+#[test]
+fn older_envelope_without_identity_maps_to_explicit_unknown() {
+    let line = r#"{"protocol_version":1,"record":{"session_id":"s","cwd":"/w","event":{"kind":"session_start"},"received_at":1}}"#;
+    let decoded = decode_envelope(line).unwrap();
+    assert_eq!(
+        decoded.record.process_identity,
+        ProcessIdentity::Unknown {
+            reason: crate::claude::hook::IdentityUnknownReason::MissingFromEnvelope
+        }
+    );
 }

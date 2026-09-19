@@ -35,10 +35,11 @@
 //! GUARANTEES:
 //!   - Only the fifteen R13 events are accepted; any other hook event name is
 //!     dropped with no output (R13).
-//!   - An accepted record contains only `session_id`, `cwd`, the event name,
-//!     local receipt time, and exactly the R14 fields documented for that
-//!     event's own hook payload — nothing else ever enters it and nothing
-//!     rejected ever appears in logs (R14).
+//!   - Every accepted record carries the direct hook-parent process identity
+//!     captured by `agentgrid claude-hook`, or an explicit bounded unknown
+//!     reason. No ancestor walk or PID guess is performed (R14/R15).
+//!   - Identity capture uses the OS parent query and an immediate Darwin birth
+//!     sample; a parent race or unsupported shell/pipeline shape is unknown.
 //!   - A field marked "(bounded)" in R14 (`prompt`, `tool_input`,
 //!     `tool_response`, `error`, `notification_message`, `agent_prompt`,
 //!     `last_assistant_message`, `denial_reason`, `elicitation_request`,
@@ -111,6 +112,7 @@ use std::env;
 use std::io::ErrorKind;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -170,6 +172,10 @@ pub const MAX_TRANSCRIPT_PATH_LEN: usize = 4096;
 /// this bound, or missing where its event requires it, drops the whole
 /// event — never truncated.
 pub const MAX_LABEL_LEN: usize = 256;
+/// Maximum UTF-8 byte length of a Darwin process birth identity (`claude.md`
+/// R14/R15). `ps lstart` is treated as an opaque start-time token: it is
+/// compared for equality, never parsed into a dashboard timestamp.
+pub const MAX_PROCESS_BIRTH_ID_LEN: usize = 64;
 
 /// Trailing marker appended to a "(bounded)" field cut at [`MAX_FIELD_BYTES`]
 /// (`claude.md` R14).
@@ -467,20 +473,162 @@ impl ClaudeEvent {
             // (`tasks/spikes/2026-09-08-question-tool-events.md`), unlike
             // every other tool_use_id-bearing event above (`claude.md` R14).
             Self::PermissionRequest { tool_use_id, .. } => tool_use_id.as_deref(),
+
             _ => None,
         }
     }
 }
 
-/// The internal allowlisted record (`claude.md` R13-R14). Built only from
-/// `parse_hook_input`; contains no `serde_json::Value` and no rejected
-/// field. This is what `claude::state` maps into snapshot types.
+/// Why process identity could not be captured at the hook boundary. These are
+/// intentional, bounded failures and therefore remain explicit on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityUnknownReason {
+    ParentUnavailable,
+    UnsupportedParent,
+    ParentChanged,
+    BirthSampleUnavailable,
+    UnsupportedPlatform,
+    MissingFromEnvelope,
+}
+
+/// The exact process identity observed by `agentgrid claude-hook`, or an
+/// explicit capture failure. A PID without a birth token is never considered
+/// identity evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ProcessIdentity {
+    Known { pid: u32, birth: String },
+    Unknown { reason: IdentityUnknownReason },
+}
+
+impl Default for ProcessIdentity {
+    fn default() -> Self {
+        Self::Unknown {
+            reason: IdentityUnknownReason::MissingFromEnvelope,
+        }
+    }
+}
+#[allow(dead_code)]
+impl ProcessIdentity {
+    pub fn known(pid: u32, birth: impl Into<String>) -> Self {
+        Self::Known {
+            pid,
+            birth: birth.into(),
+        }
+    }
+
+    pub fn is_known(&self) -> bool {
+        matches!(self, Self::Known { .. })
+    }
+}
+
+/// Capture the direct Claude parent and an immediate Darwin process-birth
+/// sample. This deliberately performs no ancestor walk: a pipeline/shell
+#[allow(dead_code)]
+pub fn capture_process_identity() -> ProcessIdentity {
+    #[cfg(not(unix))]
+    {
+        return ProcessIdentity::Unknown {
+            reason: IdentityUnknownReason::UnsupportedPlatform,
+        };
+    }
+
+    #[cfg(unix)]
+    {
+        let parent_pid = unsafe { getppid() };
+        if parent_pid <= 1 {
+            return ProcessIdentity::Unknown {
+                reason: IdentityUnknownReason::ParentUnavailable,
+            };
+        }
+        let pid = parent_pid as u32;
+        let Some((birth, command)) = sample_parent(pid) else {
+            return ProcessIdentity::Unknown {
+                reason: IdentityUnknownReason::BirthSampleUnavailable,
+            };
+        };
+        // Command name is corroboration only. It is used here to reject the
+        // known unsupported pipeline shape, never to establish identity.
+        if is_shell_command(&command) {
+            return ProcessIdentity::Unknown {
+                reason: IdentityUnknownReason::UnsupportedParent,
+            };
+        }
+        if unsafe { getppid() } != parent_pid {
+            return ProcessIdentity::Unknown {
+                reason: IdentityUnknownReason::ParentChanged,
+            };
+        }
+        ProcessIdentity::known(pid, birth)
+    }
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+extern "C" {
+    fn getppid() -> i32;
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+fn sample_parent(pid: u32) -> Option<(String, String)> {
+    let birth = Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let value = String::from_utf8(output.stdout).ok()?;
+            let value = value.trim().to_owned();
+            (!value.is_empty() && value.len() <= MAX_PROCESS_BIRTH_ID_LEN).then_some(value)
+        })?;
+    let command = Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|value| value.trim().to_owned())?;
+    if command.is_empty() {
+        return None;
+    }
+    Some((birth, command))
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+fn is_shell_command(command: &str) -> bool {
+    let basename = command.rsplit('/').next().unwrap_or(command);
+    matches!(
+        basename,
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh"
+    )
+}
+
+pub(crate) fn valid_process_identity(identity: &ProcessIdentity) -> bool {
+    match identity {
+        ProcessIdentity::Known { pid, birth } => {
+            *pid > 1
+                && *pid <= i32::MAX as u32
+                && !birth.trim().is_empty()
+                && birth.len() <= MAX_PROCESS_BIRTH_ID_LEN
+        }
+        ProcessIdentity::Unknown { .. } => true,
+    }
+}
+/// The internal allowlisted record (`claude.md` R13-R15). Built only from
+/// `parse_hook_input`; contains no `serde_json::Value` and no rejected field.
+/// This is what `claude::state` maps into snapshot types.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaudeHookRecord {
     pub session_id: String,
     pub cwd: String,
     pub event: ClaudeEvent,
     pub received_at: ReceivedAt,
+    /// Captured by the short-lived hook command, not inferred by the adapter.
+    #[serde(default)]
+    pub process_identity: ProcessIdentity,
 }
 
 /// Versioned local IPC envelope (`claude.md` R15): one bounded JSON object,
@@ -547,6 +695,8 @@ pub enum DropReason {
     /// An opaque short label (see `MAX_LABEL_LEN`'s doc comment) was longer
     /// than the bound, or the wrong JSON type.
     InvalidLabel,
+    /// A known process identity violated its PID or birth-token bounds.
+    InvalidProcessIdentity,
     /// The complete escaped envelope exceeds `MAX_ENVELOPE_BYTES`.
     OversizedEnvelope,
 }
@@ -561,6 +711,7 @@ impl DropReason {
             Self::InvalidCwd => "invalid cwd",
             Self::InvalidMetadata => "invalid metadata",
             Self::InvalidLabel => "invalid label",
+            Self::InvalidProcessIdentity => "invalid process identity",
             Self::OversizedEnvelope => "oversized envelope",
         }
     }
@@ -568,52 +719,32 @@ impl DropReason {
 
 /// Result of parsing one hook payload: an accepted allowlisted record, or a
 /// dropped category. Dropped payloads must never reach `deliver*`.
-///
-/// `ClaudeHookRecord` grew considerably with the R14 widening (bounded
-/// content fields, multiple optional labels per event), so clippy flags the
-/// size gap against `Dropped`. Not boxed: exactly one `ParseOutcome` exists
-/// per hook invocation in this short-lived CLI process — there is no
-/// collection of these and no hot loop — so the allocation clippy is
-/// steering toward would cost more than the size gap it avoids.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
 pub enum ParseOutcome {
     Accepted(ClaudeHookRecord),
     Dropped(DropReason),
 }
-
-/// Parse one Claude command-hook payload into an allowlisted record
-/// (`claude.md` R13-R15).
-///
-/// Only allowlisted keys are ever read. The input is deserialized into a
-/// transient `serde_json::Value` strictly for extraction and dropped before
-/// the record is built — the original JSON is never retained, stored, or
-/// forwarded (R14: "never retain the original `serde_json::Value`"). Values
-/// in rejected fields are never extracted at all.
-///
-/// Tier A/B debug logging (`logging/DESIGN.md`) for the raw payload this
-/// function receives is deliberately *not* wired in here: this module has
-/// no `crate::` dependencies (it is compiled standalone via `#[path]` in
-/// `tests/claude_ingress.rs`, which has no `dashboard::logging` to link
-/// against), so the caller — `command.rs::ClaudeHookCommand::run` — logs
-/// the raw ingress record immediately around this call instead.
-pub fn parse_hook_input(input: &str, received_at: ReceivedAt) -> ParseOutcome {
+/// Parse one Claude command-hook payload using an explicit process-identity
+/// capture result. The command boundary supplies the result immediately after
+/// querying its direct OS parent; unit callers can inject deterministic
+/// fixtures without starting a process.
+pub fn parse_hook_input_with_identity(
+    input: &str,
+    received_at: ReceivedAt,
+    process_identity: ProcessIdentity,
+) -> ParseOutcome {
     if input.len() > MAX_HOOK_INPUT_BYTES {
         return dropped(DropReason::OversizedInput);
     }
-
     let raw: Value = match serde_json::from_str(input) {
         Ok(value) => value,
         Err(_) => return dropped(DropReason::MalformedInput),
     };
-
-    // Classify by event name first: an unknown event is dropped without
-    // ever parsing its other fields (which may hold sensitive content).
     let event_name = match raw.get("hook_event_name").and_then(Value::as_str) {
         Some(name) => name,
         None => return dropped(DropReason::MalformedInput),
     };
-
     let event = match event_name {
         "SessionStart" => parse_session_start(&raw),
         "UserPromptSubmit" => parse_user_prompt_submit(&raw),
@@ -636,30 +767,37 @@ pub fn parse_hook_input(input: &str, received_at: ReceivedAt) -> ParseOutcome {
         Ok(event) => event,
         Err(reason) => return dropped(reason),
     };
-
     let session_id = match raw.get("session_id").and_then(Value::as_str) {
         Some(value) if valid_session_id(value) => value.to_owned(),
         Some(_) => return dropped(DropReason::InvalidSessionId),
         None => return dropped(DropReason::MalformedInput),
     };
-
     let cwd = match raw.get("cwd").and_then(Value::as_str) {
         Some(value) if valid_cwd(value) => value.to_owned(),
         Some(_) => return dropped(DropReason::InvalidCwd),
         None => return dropped(DropReason::MalformedInput),
     };
-
+    if !valid_process_identity(&process_identity) {
+        return dropped(DropReason::InvalidProcessIdentity);
+    }
     let record = ClaudeHookRecord {
         session_id,
         cwd,
         event,
         received_at,
+        process_identity,
     };
-
     match serialize_envelope(&record) {
         Ok(_) => ParseOutcome::Accepted(record),
         Err(EnvelopeSerializeError::Oversized) => dropped(DropReason::OversizedEnvelope),
     }
+}
+
+/// Compatibility entry point for in-process callers. Older callers are
+/// accepted with an explicit `MissingFromEnvelope` identity rather than an
+/// implicit live-PID assumption.
+pub fn parse_hook_input(input: &str, received_at: ReceivedAt) -> ParseOutcome {
+    parse_hook_input_with_identity(input, received_at, ProcessIdentity::default())
 }
 
 /// Truncates `value` at a valid UTF-8 char boundary at or before

@@ -37,9 +37,19 @@ fn repo_root() -> std::path::PathBuf {
 }
 
 fn envelope(session: &str, event: ClaudeEvent, received_at: u64) -> ClaudeIpcEnvelope {
+    envelope_with_identity(session, event, received_at, ProcessIdentity::default())
+}
+
+fn envelope_with_identity(
+    session: &str,
+    event: ClaudeEvent,
+    received_at: u64,
+    process_identity: ProcessIdentity,
+) -> ClaudeIpcEnvelope {
     ClaudeIpcEnvelope {
         protocol_version: ENVELOPE_PROTOCOL_VERSION,
         record: ClaudeHookRecord {
+            process_identity,
             session_id: session.to_string(),
             cwd: dir(),
             event,
@@ -522,4 +532,353 @@ async fn open_turn_heartbeats_through_the_adapter() {
 
     drop(tx);
     handle.await.expect("adapter task must end cleanly");
+}
+struct FixtureProbe;
+
+impl ProcessProbe for FixtureProbe {
+    fn probe(&self, identity: &ProcessIdentity) -> ProbeObservation {
+        match identity {
+            ProcessIdentity::Known { birth, .. } if birth == "alive" => ProbeObservation::Exists {
+                birth: "alive".to_owned(),
+            },
+            ProcessIdentity::Known { birth, .. } if birth == "dead" => ProbeObservation::NoProcess,
+            ProcessIdentity::Known { birth, .. } if birth == "recycled" => {
+                ProbeObservation::Exists {
+                    birth: "other".to_owned(),
+                }
+            }
+            ProcessIdentity::Known { .. } => ProbeObservation::PermissionDenied,
+            ProcessIdentity::Unknown { .. } => ProbeObservation::OtherError,
+        }
+    }
+}
+
+#[test]
+fn darwin_probe_maps_errno_and_birth_sampling_conservatively() {
+    assert_eq!(
+        map_kill_result(KillZeroResult::Exists, Some("birth".to_owned())),
+        ProbeObservation::Exists {
+            birth: "birth".to_owned()
+        }
+    );
+    assert_eq!(
+        map_kill_result(KillZeroResult::Exists, None),
+        ProbeObservation::ExitedBetweenReads
+    );
+    assert_eq!(
+        map_kill_result(KillZeroResult::Errno(ESRCH), None),
+        ProbeObservation::NoProcess
+    );
+    assert_eq!(
+        map_kill_result(KillZeroResult::Errno(ESRCH), Some("reappeared".to_owned())),
+        ProbeObservation::ExitedBetweenReads
+    );
+    assert_eq!(
+        map_kill_result(KillZeroResult::Errno(EPERM), None),
+        ProbeObservation::PermissionDenied
+    );
+    assert_eq!(
+        map_kill_result(KillZeroResult::Errno(97), None),
+        ProbeObservation::OtherError
+    );
+    assert_eq!(
+        map_kill_result(KillZeroResult::OtherError, None),
+        ProbeObservation::OtherError
+    );
+}
+
+#[test]
+fn process_probe_classes_are_mutually_exclusive_and_conservative() {
+    let same = ProcessIdentity::known(42, "alive");
+    assert_eq!(
+        classify_process_probe(
+            &same,
+            false,
+            &ProbeObservation::Exists {
+                birth: "alive".to_owned()
+            }
+        ),
+        ProcessProbeClass::PidAlive
+    );
+    assert_eq!(
+        classify_process_probe(&same, false, &ProbeObservation::NoProcess),
+        ProcessProbeClass::PidDead
+    );
+    assert_eq!(
+        classify_process_probe(
+            &same,
+            false,
+            &ProbeObservation::Exists {
+                birth: "other".to_owned()
+            }
+        ),
+        ProcessProbeClass::RecycledPid
+    );
+    for observation in [
+        ProbeObservation::PermissionDenied,
+        ProbeObservation::OtherError,
+        ProbeObservation::ExitedBetweenReads,
+    ] {
+        assert_eq!(
+            classify_process_probe(&same, false, &observation),
+            ProcessProbeClass::Incomparable
+        );
+    }
+    assert_eq!(
+        classify_process_probe(&same, true, &ProbeObservation::NoProcess),
+        ProcessProbeClass::Incomparable,
+        "route identity changes during a probe cannot become a stale death claim"
+    );
+    assert_eq!(
+        classify_process_probe(
+            &ProcessIdentity::Unknown {
+                reason: IdentityUnknownReason::UnsupportedParent
+            },
+            false,
+            &ProbeObservation::NoProcess,
+        ),
+        ProcessProbeClass::Incomparable
+    );
+}
+
+#[test]
+fn checker_cross_product_coverage_fixture_is_explicit() {
+    let routes = vec![
+        ProbeRoute {
+            native: NativeRoute {
+                session_id: "alive".to_owned(),
+                agent_id: None,
+            },
+            identity: ProcessIdentity::known(1, "alive"),
+            identity_changed: false,
+            lease: RawLeaseCategory::AttentionBearing,
+        },
+        ProbeRoute {
+            native: NativeRoute {
+                session_id: "dead".to_owned(),
+                agent_id: None,
+            },
+            identity: ProcessIdentity::known(2, "dead"),
+            identity_changed: false,
+            lease: RawLeaseCategory::AttentionBearing,
+        },
+        ProbeRoute {
+            native: NativeRoute {
+                session_id: "recycled".to_owned(),
+                agent_id: Some("child".to_owned()),
+            },
+            identity: ProcessIdentity::known(3, "recycled"),
+            identity_changed: false,
+            lease: RawLeaseCategory::ExpiredOrStale,
+        },
+        ProbeRoute {
+            native: NativeRoute {
+                session_id: "recycled-attention".to_owned(),
+                agent_id: None,
+            },
+            identity: ProcessIdentity::known(4, "recycled"),
+            identity_changed: false,
+            lease: RawLeaseCategory::AttentionBearing,
+        },
+        ProbeRoute {
+            native: NativeRoute {
+                session_id: "alive-expired".to_owned(),
+                agent_id: None,
+            },
+            identity: ProcessIdentity::known(5, "alive"),
+            identity_changed: false,
+            lease: RawLeaseCategory::ExpiredOrStale,
+        },
+        ProbeRoute {
+            native: NativeRoute {
+                session_id: "unknown".to_owned(),
+                agent_id: None,
+            },
+            identity: ProcessIdentity::Unknown {
+                reason: IdentityUnknownReason::UnsupportedParent,
+            },
+            identity_changed: false,
+            lease: RawLeaseCategory::Unknown,
+        },
+    ];
+    let before = routes.clone();
+    let mut coverage = CheckerCoverage::default();
+    let mut stderr = Vec::new();
+    run_checker_pass(&routes, &FixtureProbe, &mut coverage, &mut stderr);
+    coverage.log_summary_to(&mut stderr);
+    assert_eq!(routes, before, "checker must not mutate route fixtures");
+    assert_eq!(coverage.cells.values().sum::<u64>(), 6);
+    assert_eq!(coverage.safety_findings, 1);
+    assert_eq!(coverage.recycled_safety_findings, 1);
+    assert_eq!(coverage.alive_expired_or_stale, 1);
+    let output = String::from_utf8(stderr).unwrap();
+    assert!(output.contains("PID_DEAD_WHILE_ATTENTION_BEARING=1"));
+    assert!(output.contains("RECYCLED_PID_WHILE_ATTENTION_BEARING=1"));
+    assert!(output
+        .contains("probe=RECYCLED_PID lease=expired_or_stale count=1 disposition=RECORDED_ONLY"));
+    assert!(output
+        .contains("probe=RECYCLED_PID lease=attention_bearing count=1 disposition=BLOCKS_T17"));
+    assert!(output.contains("probe=INCOMPARABLE lease=unknown count=1"));
+
+    let empty = CheckerCoverage::default();
+    let mut empty_output = Vec::new();
+    empty.log_summary_to(&mut empty_output);
+    assert_eq!(empty.safety_findings, 0);
+    assert_eq!(empty.recycled_safety_findings, 0);
+    assert!(
+        empty.cells.is_empty(),
+        "zero findings without cells is not coverage"
+    );
+    assert!(!String::from_utf8(empty_output)
+        .unwrap()
+        .contains("PID_DEAD_WHILE_ATTENTION_BEARING=1"));
+}
+
+#[test]
+fn checker_pass_does_not_mutate_real_adapter_or_publication_state() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    let mut project_cache = ProjectIdentityCache::new(GitDirResolver);
+    let mut bindings = HashMap::new();
+    let identity = ProcessIdentity::known(42, "alive");
+    let start = envelope_with_identity(
+        "checker-state",
+        ClaudeEvent::SessionStart {
+            source: None,
+            transcript_path: None,
+        },
+        R1,
+        identity,
+    );
+    assert!(ensure_route(
+        &mut mapper,
+        &mut registry,
+        &mut project_cache,
+        &mut bindings,
+        &start
+    ));
+    let mut shell = PublicationShell::new(NullSink);
+    let mut published = Vec::new();
+    let mut enqueue = |event: SessionEvent| {
+        published.push(event);
+        Ok(())
+    };
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &start,
+            std::time::Instant::now(),
+            &mut enqueue,
+        )
+        .expect("state fixture must publish");
+
+    let routes = probe_routes(&mapper, &registry, &bindings);
+    let mapper_before = format!("{mapper:?}");
+    let registry_before = format!("{registry:?}");
+    let shell_before = format!("{shell:?}");
+    let bindings_before = bindings.clone();
+    let published_before = published.clone();
+    let routes_before = routes.clone();
+    let mut coverage = CheckerCoverage::default();
+    let mut stderr = Vec::new();
+    run_checker_pass(&routes, &FixtureProbe, &mut coverage, &mut stderr);
+
+    assert_eq!(format!("{mapper:?}"), mapper_before);
+    assert_eq!(format!("{registry:?}"), registry_before);
+    assert_eq!(format!("{shell:?}"), shell_before);
+    assert_eq!(bindings, bindings_before);
+    assert_eq!(published, published_before);
+    assert_eq!(routes, routes_before);
+    assert_eq!(coverage.cells.values().sum::<u64>(), routes.len() as u64);
+}
+#[test]
+fn route_identity_binding_is_isolated_and_contradictions_are_incomparable() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    let mut project_cache = ProjectIdentityCache::new(GitDirResolver);
+    let mut bindings = HashMap::new();
+    let parent_identity = ProcessIdentity::known(10, "parent");
+    let child_identity = ProcessIdentity::known(11, "child");
+
+    let parent = envelope_with_identity(
+        "session",
+        ClaudeEvent::SessionStart {
+            source: None,
+            transcript_path: None,
+        },
+        R1,
+        parent_identity.clone(),
+    );
+    assert!(ensure_route(
+        &mut mapper,
+        &mut registry,
+        &mut project_cache,
+        &mut bindings,
+        &parent
+    ));
+    let child = envelope_with_identity(
+        "session",
+        ClaudeEvent::SubagentStart {
+            agent_id: "worker".to_owned(),
+            agent_type: None,
+            agent_prompt: None,
+            transcript_path: None,
+        },
+        R2,
+        child_identity.clone(),
+    );
+    assert!(ensure_route(
+        &mut mapper,
+        &mut registry,
+        &mut project_cache,
+        &mut bindings,
+        &child
+    ));
+
+    let contradictory = envelope_with_identity(
+        "session",
+        ClaudeEvent::SessionStart {
+            source: None,
+            transcript_path: None,
+        },
+        R3,
+        ProcessIdentity::known(99, "recycled"),
+    );
+    assert!(ensure_route(
+        &mut mapper,
+        &mut registry,
+        &mut project_cache,
+        &mut bindings,
+        &contradictory
+    ));
+    assert_eq!(
+        bindings
+            .get(&NativeRoute {
+                session_id: "session".to_owned(),
+                agent_id: None,
+            })
+            .map(|(_, changed)| *changed),
+        Some(true)
+    );
+    assert_eq!(
+        bindings
+            .get(&NativeRoute {
+                session_id: "session".to_owned(),
+                agent_id: Some("worker".to_owned()),
+            })
+            .map(|(identity, changed)| (identity.clone(), *changed)),
+        Some((child_identity, false))
+    );
+    let routes = probe_routes(&mapper, &registry, &bindings);
+    assert_eq!(routes.len(), 2);
+    assert!(routes
+        .iter()
+        .any(|route| route.native.agent_id.is_none() && route.identity_changed));
+    assert!(routes.iter().any(|route| {
+        route.native.agent_id.as_deref() == Some("worker")
+            && !route.identity_changed
+            && route.identity == ProcessIdentity::known(11, "child")
+    }));
+    assert_eq!(parent_identity, ProcessIdentity::known(10, "parent"));
 }

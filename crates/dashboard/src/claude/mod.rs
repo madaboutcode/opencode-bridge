@@ -21,29 +21,39 @@
 //! T04 provides the listener, process dispatch, and dashboard startup wiring;
 //! this module never opens a socket.
 //!
-//! CONTRACT: ClaudeAdapter (T03/T08; `docs/specs/dashboard/claude.md` R13-R17;
+//! CONTRACT: ClaudeAdapter (T03/T08/T16; `docs/specs/dashboard/claude.md` R13-R17;
 //! `crates/dashboard/src/claude/DESIGN.md`)
 //!
 //! GUARANTEES:
 //!   - Implements [`HarnessAdapter`] with `HarnessKind("claude")` and exposes
 //!     [`ClaudeAdapter::channel`], an unbounded channel on which T04 submits
 //!     typed T02 envelopes in receipt order.
-//!   - Processes envelopes serially in channel order; a bad decoded record
-//!     (a non-version-1 protocol) is a category-only drop that does not stop
-//!     the task or emit partial state.
-//!   - Every validated envelope's native top-level/child route is admitted and
-//!     bound to a fresh, caller-owned [`SessionKey`] before mapping, and is
-//!     processed through exactly one [`mapper::ClaudeIngressMapper::map_and_publish`]
-//!     call; the shared reducer is the sole semantic owner (design §1). This
-//!     adapter never constructs a `SessionSnapshot`/`SessionEvent` directly and
-//!     never calls a private per-adapter reducer.
-//!   - Runs a 30-second heartbeat lane against the same task-local mapper/
-//!     registry/publication state (`session_state::HEARTBEAT_INTERVAL`).
-//!   - Stops cleanly when the input channel closes, and stops the whole task
-//!     (processing no further input or heartbeat) the moment the sink closes —
-//!     a `SinkClosed` handoff error is a typed stop condition, never a
-//!     panic and never a reason to fabricate a `Gone`.
+//!   - Processes envelopes serially in channel order; every native route,
+//!     including a child route, binds the exact identity observed by its own
+//!     hook. A contradictory tuple is retained as `IDENTITY_CHANGED` and
+//!     remains incomparable; it is never silently rebound.
+//!   - Runs a read-only PID checker alongside the existing heartbeat. Its only
+//!     outcomes are `PID_ALIVE`, `PID_DEAD`, `RECYCLED_PID`, and
+//!     `INCOMPARABLE`; raw lease categories are logged separately as a
+//!     cross-product. The checker never publishes, removes, admits, finalizes
+//!     `Gone`, advances heartbeat scheduling, or mutates health.
+//!   - Keeps the Claude lease and synthetic heartbeat authoritative in this
+//!     step; no display/publication behavior is changed.
+//!   - T17's deletion gate remains responsible for death-versus-late-envelope
+//!     ordering and the single terminal publication: a late hook after a death
+//!     observation must not resurrect the route, and exactly one terminal
+//!     publication is allowed. T17 must cite T15's verified ten-minute lease
+//!     (`MAX_LIFETIME_MILLIS`), not the stale design-document figure.
+
 //!
+//!   - Every validated envelope's native route is admitted/bound before
+//!     exactly one mapper handoff; the shared reducer remains semantic owner.
+//!   - Runs the existing 30-second heartbeat lane against the same task-local
+//!     mapper/registry/publication state.
+//!   - Stops cleanly when input closes, and stops immediately when the sink
+//!     closes; it never fabricates a `Gone`.
+//!
+
 //! EXPECTS:
 //!   - T04 to decode socket lines with [`decode_envelope`] and to own socket
 //!     listening, startup order, and process-level command dispatch.
@@ -82,9 +92,10 @@ mod transcript_state;
 mod transcript_tail;
 pub mod wire;
 
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::Path;
-use std::time::Instant;
-
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
@@ -105,10 +116,12 @@ pub(crate) const KIND: HarnessKind = HarnessKind("claude");
 /// The public hook/envelope APIs the runtime needs, re-exported from the
 /// `hook` module (`docs/specs/dashboard/claude.md` R13-R16).
 pub use hook::{
-    deliver, deliver_to, parse_hook_input, serialize_envelope, ClaudeEvent, ClaudeHookRecord,
-    ClaudeIpcEnvelope, DeliveryOutcome, DropReason, EnvelopeSerializeError, ParseOutcome,
-    ReceivedAt, SessionEndReason, SessionStartSource, ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN,
-    MAX_ENVELOPE_BYTES, MAX_FIELD_BYTES, MAX_HOOK_INPUT_BYTES, MAX_LABEL_LEN, MAX_SESSION_ID_LEN,
+    capture_process_identity, deliver, deliver_to, parse_hook_input,
+    parse_hook_input_with_identity, serialize_envelope, ClaudeEvent, ClaudeHookRecord,
+    ClaudeIpcEnvelope, DeliveryOutcome, DropReason, EnvelopeSerializeError, IdentityUnknownReason,
+    ParseOutcome, ProcessIdentity, ReceivedAt, SessionEndReason, SessionStartSource,
+    ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN, MAX_ENVELOPE_BYTES, MAX_FIELD_BYTES,
+    MAX_HOOK_INPUT_BYTES, MAX_LABEL_LEN, MAX_PROCESS_BIRTH_ID_LEN, MAX_SESSION_ID_LEN,
     MAX_TRANSCRIPT_PATH_LEN, TRUNCATION_MARKER,
 };
 
@@ -131,6 +144,270 @@ struct NullSink;
 impl PublicationSink for NullSink {
     fn enqueue(&mut self, _output: PublicationOutput) -> Result<(), SinkClosed> {
         Ok(())
+    }
+}
+/// Process identity checks run alongside the existing heartbeat while the
+/// ten-minute lease remains authoritative (T16, step one). Thirty seconds
+/// matches the retained heartbeat cadence, yielding twenty observations over
+/// the verified ten-minute lease window without adding a second faster timer.
+/// Each route costs one `kill(pid, 0)` plus one birth-time sample per tick;
+/// this is deliberately bounded to the existing heartbeat cadence and is
+/// diagnostic only.
+const PID_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ProcessProbeClass {
+    PidAlive,
+    PidDead,
+    RecycledPid,
+    Incomparable,
+}
+
+impl ProcessProbeClass {
+    fn label(self) -> &'static str {
+        match self {
+            Self::PidAlive => "PID_ALIVE",
+            Self::PidDead => "PID_DEAD",
+            Self::RecycledPid => "RECYCLED_PID",
+            Self::Incomparable => "INCOMPARABLE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum RawLeaseCategory {
+    AttentionBearing,
+    ExpiredOrStale,
+    Idle,
+    Unknown,
+}
+
+impl RawLeaseCategory {
+    fn label(self) -> &'static str {
+        match self {
+            Self::AttentionBearing => "attention_bearing",
+            Self::ExpiredOrStale => "expired_or_stale",
+            Self::Idle => "idle",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProbeObservation {
+    Exists { birth: String },
+    NoProcess,
+    PermissionDenied,
+    OtherError,
+    ExitedBetweenReads,
+}
+
+pub(crate) fn classify_process_probe(
+    captured: &ProcessIdentity,
+    route_identity_changed: bool,
+    observation: &ProbeObservation,
+) -> ProcessProbeClass {
+    if route_identity_changed {
+        return ProcessProbeClass::Incomparable;
+    }
+    let ProcessIdentity::Known {
+        birth: captured_birth,
+        ..
+    } = captured
+    else {
+        return ProcessProbeClass::Incomparable;
+    };
+    match observation {
+        ProbeObservation::Exists { birth } if birth == captured_birth => {
+            ProcessProbeClass::PidAlive
+        }
+        ProbeObservation::Exists { .. } => ProcessProbeClass::RecycledPid,
+        ProbeObservation::NoProcess => ProcessProbeClass::PidDead,
+        ProbeObservation::PermissionDenied
+        | ProbeObservation::OtherError
+        | ProbeObservation::ExitedBetweenReads => ProcessProbeClass::Incomparable,
+    }
+}
+
+trait ProcessProbe {
+    fn probe(&self, identity: &ProcessIdentity) -> ProbeObservation;
+}
+
+#[derive(Debug, Default)]
+struct DarwinProcessProbe;
+
+impl ProcessProbe for DarwinProcessProbe {
+    fn probe(&self, identity: &ProcessIdentity) -> ProbeObservation {
+        let ProcessIdentity::Known { pid, .. } = identity else {
+            return ProbeObservation::OtherError;
+        };
+        let kill_result = kill_zero(*pid);
+        let birth = match kill_result {
+            KillZeroResult::Exists
+            | KillZeroResult::Errno(ESRCH)
+            | KillZeroResult::Errno(EPERM) => sample_current_birth(*pid),
+            KillZeroResult::Errno(_) | KillZeroResult::OtherError => None,
+        };
+        map_kill_result(kill_result, birth)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+enum KillZeroResult {
+    Exists,
+    Errno(i32),
+    OtherError,
+}
+const EPERM: i32 = 1;
+const ESRCH: i32 = 3;
+
+fn map_kill_result(result: KillZeroResult, birth: Option<String>) -> ProbeObservation {
+    match result {
+        KillZeroResult::Exists => birth.map_or(ProbeObservation::ExitedBetweenReads, |birth| {
+            ProbeObservation::Exists { birth }
+        }),
+        KillZeroResult::Errno(ESRCH) => {
+            if birth.is_some() {
+                ProbeObservation::ExitedBetweenReads
+            } else {
+                ProbeObservation::NoProcess
+            }
+        }
+        KillZeroResult::Errno(EPERM) => ProbeObservation::PermissionDenied,
+        KillZeroResult::Errno(_) | KillZeroResult::OtherError => ProbeObservation::OtherError,
+    }
+}
+
+fn kill_zero(pid: u32) -> KillZeroResult {
+    #[cfg(target_os = "macos")]
+    {
+        let result = unsafe { kill(pid as i32, 0) };
+        if result == 0 {
+            return KillZeroResult::Exists;
+        }
+        let errno = unsafe { *__error() };
+        KillZeroResult::Errno(errno)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let output = std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .output();
+        let Ok(output) = output else {
+            return KillZeroResult::OtherError;
+        };
+        if output.status.success() {
+            KillZeroResult::Exists
+        } else {
+            KillZeroResult::OtherError
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+    fn __error() -> *mut i32;
+}
+
+fn sample_current_birth(pid: u32) -> Option<String> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let birth = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (!birth.is_empty() && birth.len() <= MAX_PROCESS_BIRTH_ID_LEN).then_some(birth)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct NativeRoute {
+    session_id: String,
+    agent_id: Option<String>,
+}
+
+impl NativeRoute {
+    fn label(&self) -> String {
+        match &self.agent_id {
+            Some(agent) => format!("{}:{}", self.session_id, agent),
+            None => self.session_id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbeRoute {
+    native: NativeRoute,
+    identity: ProcessIdentity,
+    identity_changed: bool,
+    lease: RawLeaseCategory,
+}
+
+#[derive(Debug, Default)]
+struct CheckerCoverage {
+    cells: BTreeMap<(ProcessProbeClass, RawLeaseCategory), u64>,
+    safety_findings: u64,
+    recycled_safety_findings: u64,
+    alive_expired_or_stale: u64,
+}
+
+impl CheckerCoverage {
+    fn record(&mut self, class: ProcessProbeClass, lease: RawLeaseCategory) {
+        *self.cells.entry((class, lease)).or_default() += 1;
+        if lease == RawLeaseCategory::AttentionBearing {
+            match class {
+                ProcessProbeClass::PidDead => self.safety_findings += 1,
+                ProcessProbeClass::RecycledPid => self.recycled_safety_findings += 1,
+                _ => {}
+            }
+        }
+        if class == ProcessProbeClass::PidAlive && lease == RawLeaseCategory::ExpiredOrStale {
+            self.alive_expired_or_stale += 1;
+        }
+    }
+    fn log_summary_to<W: Write + ?Sized>(&self, sink: &mut W) {
+        let classes = [
+            ProcessProbeClass::PidAlive,
+            ProcessProbeClass::PidDead,
+            ProcessProbeClass::RecycledPid,
+            ProcessProbeClass::Incomparable,
+        ];
+        let leases = [
+            RawLeaseCategory::AttentionBearing,
+            RawLeaseCategory::ExpiredOrStale,
+            RawLeaseCategory::Idle,
+            RawLeaseCategory::Unknown,
+        ];
+        let _ = writeln!(
+            sink,
+            "[dashboard] claude PID-vs-lease summary: \
+             PID_DEAD_WHILE_ATTENTION_BEARING={} \
+             RECYCLED_PID_WHILE_ATTENTION_BEARING={} \
+             PID_ALIVE_WHILE_EXPIRED_OR_STALE={}",
+            self.safety_findings, self.recycled_safety_findings, self.alive_expired_or_stale
+        );
+        for class in classes {
+            for lease in leases {
+                let count = self.cells.get(&(class, lease)).copied().unwrap_or(0);
+                let disposition = if lease == RawLeaseCategory::AttentionBearing
+                    && matches!(
+                        class,
+                        ProcessProbeClass::PidDead | ProcessProbeClass::RecycledPid
+                    ) {
+                    "BLOCKS_T17"
+                } else {
+                    "RECORDED_ONLY"
+                };
+                let _ = writeln!(
+                    sink,
+                    "[dashboard] claude PID-vs-lease cell probe={} lease={} count={} disposition={disposition}",
+                    class.label(),
+                    lease.label(),
+                    count
+                );
+            }
+        }
     }
 }
 
@@ -168,6 +445,13 @@ impl HarnessAdapter for ClaudeAdapter {
             let mut mapper = ClaudeIngressMapper::new();
             let mut project_cache = ProjectIdentityCache::new(GitDirResolver);
             let mut shell = PublicationShell::new(NullSink);
+            let mut route_identities: HashMap<NativeRoute, (ProcessIdentity, bool)> =
+                HashMap::new();
+            let mut checker = tokio::time::interval(PID_CHECK_INTERVAL);
+            checker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            checker.tick().await;
+            let mut coverage = CheckerCoverage::default();
+            let process_probe = DarwinProcessProbe;
             let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
             heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             // The first tick fires immediately; nothing is eligible yet, so
@@ -182,7 +466,6 @@ impl HarnessAdapter for ClaudeAdapter {
                         // data already carried in the delivered envelope —
                         // the original `claude-hook` subprocess's span
                         // cannot cross the Unix-socket process boundary
-                        // (`logging/DESIGN.md`'s Correlation section), so
                         // `state_transition` (fired inside `registry.apply`,
                         // reached synchronously below, same task, no
                         // `.await` in this block) and every `log_category`
@@ -203,7 +486,13 @@ impl HarnessAdapter for ClaudeAdapter {
                             log_category("dropped (unknown protocol version)");
                             return false;
                         }
-                        if !ensure_route(&mut mapper, &mut registry, &mut project_cache, &envelope) {
+                        if !ensure_route(
+                            &mut mapper,
+                            &mut registry,
+                            &mut project_cache,
+                            &mut route_identities,
+                            &envelope,
+                        ) {
                             log_category("dropped (admission failed)");
                             return false;
                         }
@@ -233,6 +522,13 @@ impl HarnessAdapter for ClaudeAdapter {
                         if should_return {
                             return;
                         }
+                    }
+                    _ = checker.tick() => {
+                        let routes = probe_routes(&mapper, &registry, &route_identities);
+                        let mut lines = Vec::new();
+                        run_checker_pass(&routes, &process_probe, &mut coverage, &mut lines);
+                        coverage.log_summary_to(&mut lines);
+                        eprint!("{}", String::from_utf8_lossy(&lines));
                     }
                     _ = heartbeat.tick() => {
                         let mut enqueue =
@@ -276,13 +572,25 @@ fn ensure_route(
     mapper: &mut ClaudeIngressMapper,
     registry: &mut SessionRegistry,
     project_cache: &mut ProjectIdentityCache<GitDirResolver>,
+    route_identities: &mut HashMap<NativeRoute, (ProcessIdentity, bool)>,
     envelope: &ClaudeIpcEnvelope,
 ) -> bool {
     let native_session_id = envelope.record.session_id.as_str();
     let agent_id = envelope.record.event.agent_id();
+    let route = NativeRoute {
+        session_id: native_session_id.to_owned(),
+        agent_id: agent_id.map(str::to_owned),
+    };
     if mapper.key_for_native(native_session_id, agent_id).is_some() {
+        if let Some((captured, changed)) = route_identities.get_mut(&route) {
+            if captured != &envelope.record.process_identity {
+                *changed = true;
+                log_category("IDENTITY_CHANGED");
+            }
+        }
         return true;
     }
+    route_identities.remove(&route);
 
     let created_at =
         Timestamp::from_epoch_millis(envelope.record.received_at.epoch_millis() as i64);
@@ -334,7 +642,84 @@ fn ensure_route(
             }),
         None => resolve_project_id(project_cache, &session_id, envelope.record.cwd.as_str()),
     };
-    mapper.bind_identity(key, session_id, parent_id, project_id)
+    let bound = mapper.bind_identity(key, session_id, parent_id, project_id);
+    if bound {
+        route_identities.insert(route, (envelope.record.process_identity.clone(), false));
+    }
+    bound
+}
+/// Build a read-only checker view of every currently bound route.
+fn probe_routes(
+    mapper: &ClaudeIngressMapper,
+    registry: &SessionRegistry,
+    route_identities: &HashMap<NativeRoute, (ProcessIdentity, bool)>,
+) -> Vec<ProbeRoute> {
+    mapper
+        .tracked_routes()
+        .into_iter()
+        .map(|(session_id, agent_id, key)| {
+            let native = NativeRoute {
+                session_id,
+                agent_id,
+            };
+            let (identity, identity_changed) = route_identities
+                .get(&native)
+                .cloned()
+                .unwrap_or((ProcessIdentity::default(), true));
+            let lease =
+                registry
+                    .cached_projection(key)
+                    .map_or(RawLeaseCategory::Unknown, |projection| {
+                        match &projection.attention {
+                            crate::snapshot::AttentionState::Running { liveness, .. } => {
+                                match liveness.category(Timestamp::now()) {
+                                    crate::snapshot::Category::Running => {
+                                        RawLeaseCategory::AttentionBearing
+                                    }
+                                    crate::snapshot::Category::Stale => {
+                                        RawLeaseCategory::ExpiredOrStale
+                                    }
+                                    crate::snapshot::Category::Idle => RawLeaseCategory::Idle,
+                                    crate::snapshot::Category::Unknown => RawLeaseCategory::Unknown,
+                                }
+                            }
+                            crate::snapshot::AttentionState::NeedsYou { .. } => {
+                                RawLeaseCategory::AttentionBearing
+                            }
+                            crate::snapshot::AttentionState::Stale { .. } => {
+                                RawLeaseCategory::ExpiredOrStale
+                            }
+                            crate::snapshot::AttentionState::Idle { .. } => RawLeaseCategory::Idle,
+                        }
+                    });
+            ProbeRoute {
+                native,
+                identity,
+                identity_changed,
+                lease,
+            }
+        })
+        .collect()
+}
+
+fn run_checker_pass<P: ProcessProbe, W: Write + ?Sized>(
+    routes: &[ProbeRoute],
+    probe: &P,
+    coverage: &mut CheckerCoverage,
+    sink: &mut W,
+) {
+    for route in routes {
+        let observation = probe.probe(&route.identity);
+        let class = classify_process_probe(&route.identity, route.identity_changed, &observation);
+        coverage.record(class, route.lease);
+        let _ = writeln!(
+            sink,
+            "[dashboard] claude pid-check route={} probe={} lease={}",
+            route.native.label(),
+            class.label(),
+            route.lease.label()
+        );
+    }
 }
 
 /// Resolves an envelope `cwd` to its canonical project identity through the

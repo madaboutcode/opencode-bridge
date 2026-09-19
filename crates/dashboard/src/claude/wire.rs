@@ -23,16 +23,14 @@
 //! GUARANTEES:
 //!   - [`decode_envelope`] turns exactly one bounded, newline-delimited
 //!     `hook`-produced envelope into a typed `ClaudeIpcEnvelope` when the wire
-//!     carries protocol version 1 and only the exact allowlisted fields for
-//!     one of the fifteen R13 event kinds (`session_id`, `cwd`, event kind,
-//!     the per-kind R14 fields, `received_at`). Every other key and value is
-//!     never read.
+//!     carries protocol version 1 and the R13/R14 record plus its bounded
+//!     process identity. Older compatible frames without identity map to the
+//!     explicit `MissingFromEnvelope` unknown reason.
+//!   - Malformed or out-of-bounds process identity is rejected as an invalid
+//!     envelope, never normalized into unknown.
 //!   - Malformed JSON, a missing/wrong/unknown protocol version, an unknown
-//!     event kind, and out-of-bounds values (empty/oversized session id or
-//!     cwd, an over-length label, a line over the envelope bound, an embedded
-//!     newline, a `received_at` outside the shared `Timestamp` range) are
-//!     rejected with a category-only [`DecodeError`] that never carries the
-//!     rejected value or raw JSON.
+//!     event kind, and out-of-bounds values are rejected with a category-only
+//!     [`DecodeError`] that never carries the rejected value or raw JSON.
 //!   - `PermissionRequest.tool_use_id` is optional (`claude.md` R14): a
 //!     captured real payload omits it entirely
 //!     (`tasks/spikes/2026-09-08-question-tool-events.md`). Absent means no
@@ -64,8 +62,8 @@
 use serde_json::Value;
 
 use super::hook::{
-    ClaudeEvent, ClaudeIpcEnvelope, ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN, MAX_ENVELOPE_BYTES,
-    MAX_LABEL_LEN, MAX_SESSION_ID_LEN, MAX_TRANSCRIPT_PATH_LEN,
+    valid_process_identity, ClaudeEvent, ClaudeIpcEnvelope, ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN,
+    MAX_ENVELOPE_BYTES, MAX_LABEL_LEN, MAX_SESSION_ID_LEN, MAX_TRANSCRIPT_PATH_LEN,
 };
 
 /// Why a wire line was rejected. Category-only on purpose: the rejected
@@ -180,6 +178,9 @@ fn is_known_kind(kind: &str) -> bool {
 fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, DecodeError> {
     let record = &envelope.record;
     if !valid_session_id(&record.session_id) || !valid_cwd(&record.cwd) {
+        return Err(DecodeError::OutOfBounds);
+    }
+    if !valid_process_identity(&record.process_identity) {
         return Err(DecodeError::OutOfBounds);
     }
     if record.received_at.0 > i64::MAX as u64 {
