@@ -106,6 +106,19 @@ them.
 workflows, risk posture, or non-deferrables require Ajeesh's approval and a
 `decisions.md` entry naming affected tasks and deferrals.
 
+**Approved amendment — unavailable per-session observations (2026-09-19, Ajeesh;
+T13c).** When the dashboard cannot establish a session's current turn state
+because its required observation is unavailable, it displays an explicit
+per-session unknown/degraded state rather than resolving the uncertainty into
+`Running` or ordinary `Idle`. This is the approved interpretation of the
+non-deferrable **No false state** and **No lost attention signal** bars when they
+conflict: uncertainty must be truthful and visibly attention-preserving, not
+guessed or hidden. Supported workflows therefore include a session remaining
+visibly unknown in both the TUI and `--json` until newer harness evidence
+establishes its current state; this marker is distinct from global connection
+health. This amendment affects T13c. No other release context, supported
+workflow, release bar, deferral posture, or rollback trigger changes.
+
 ---
 
 ## Advisor's note on this draft (resolved during scoping)
