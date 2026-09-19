@@ -145,3 +145,15 @@ Why: the alternatives were to ship a contract that cannot implement its own prim
 Limitations: the amendment adds write surface on code whose deletion is already scheduled (T14); the plumbing is deliberately minimal and the sweep's structure is untouched. The advisor has not confirmed this correction in its own voice — it is tabled for the next milestone review and its verdict there supersedes.
 
 Reversal: if the advisor rejects the re-cut at the milestone review, T13c returns to v1 semantics and the direction-A acceptance is re-scoped to the detail and resync paths only.
+
+## 2026-09-19 — T13c pass-1 dispositions: duration withholding, marker clearing set, cross-run JSON spec amendment and schema_version bump
+
+Considered: four pass-1 findings from T13c's independent reviewer — (1) P1: the Unknown card renders a fabricated `0s` elapsed duration because `resolve_state`'s Unavailable branch returns `basis_is_exact = true` with a now-basis; (2) the marker is not cleared by `ToolFinished`/`ToolProgressed` although a live tool event establishes the session is running; (3) the new `unknown` state and `counts.unknown` are not named in the governing `--json` requirements (R22 and the counts requirements, in the closed `agentgrid-json-state-stream` run's task dir) and `SCHEMA_VERSION` remains 1; (4) no negative test that a permission event leaves the marker intact.
+
+Chosen: (1) fix by withholding — return `basis_is_exact = false` so the existing duration-withholding path applies, and strengthen the render test to assert the absence of a duration rather than only the state value; (2) clear the marker on `ToolFinished` and `ToolProgressed` as well, since any successfully mapped tool event establishes that the session is running; (3) amend the governing JSON requirements to name `unknown` (with a dated note recording this run's amendment) and bump `SCHEMA_VERSION` from 1 to 2 under that document's own R15 rule — a documented enumeration gaining a value is a semantic change for an exhaustive consumer — updating every test that pins 1; (4) add the permission-event negative test.
+
+Why: finding (1) is the exact defect class this run exists to remove — an unknowable number presented as known — and would have shipped a fabricated `0s` on every unknown card. Findings (2) and (4) close acceptance criterion 3's positive direction and its negative guard. Finding (3) is a cross-run amendment: the owning run is closed (`status: done`), so this is a living-spec update rather than a collision with an active run, and the bump follows that document's own rule instead of a preference.
+
+Limitations: the schema_version bump changes a public `--json` surface; a consumer pinning version 1 must be updated deliberately (that is the signal's purpose). The amended requirement lives in the closed run's task dir, so this entry is the durable pointer to why it changed.
+
+Reversal: if the JSON-state-stream contract is later revived with a newer version that enumerates the state set differently, this amendment defers to it.

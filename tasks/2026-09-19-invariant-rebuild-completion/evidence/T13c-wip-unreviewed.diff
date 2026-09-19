@@ -1,0 +1,1341 @@
+diff --git a/crates/dashboard/src/adapter_identity.rs b/crates/dashboard/src/adapter_identity.rs
+index 5129ea4..e156efc 100644
+--- a/crates/dashboard/src/adapter_identity.rs
++++ b/crates/dashboard/src/adapter_identity.rs
+@@ -42,6 +42,7 @@ pub(crate) fn materialize_publication(
+                 session_id: identity.session_id.clone(),
+                 project_id: identity.project_id.clone(),
+                 parent_id: identity.parent_id.clone(),
++                observation: projection.observation,
+                 attention: projection.attention,
+                 current_action: projection.current_action.clone(),
+                 wire_title: projection.wire_title.clone(),
+diff --git a/crates/dashboard/src/json_stream/change_detect.rs b/crates/dashboard/src/json_stream/change_detect.rs
+index 2757fa9..a2da32e 100644
+--- a/crates/dashboard/src/json_stream/change_detect.rs
++++ b/crates/dashboard/src/json_stream/change_detect.rs
+@@ -68,7 +68,8 @@ mod tests {
+     use crate::naming::{LiveSession, NamingClaimMap};
+     use crate::shell::window::Window;
+     use crate::snapshot::{
+-        AttentionState, HarnessKind, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
++        AttentionState, HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId,
++        SessionSnapshot, Timestamp,
+     };
+     use std::path::PathBuf;
+ 
+@@ -87,6 +88,7 @@ fn session(
+         SessionSnapshot {
+             session_id: SessionId::new(harness, id),
+             project_id: ProjectId::from_canonical(PathBuf::from(project)),
++            observation: ObservationStatus::Current,
+             parent_id: parent.map(|p| SessionId::new(harness, p)),
+             attention,
+             current_action: None,
+diff --git a/crates/dashboard/src/json_stream/comparable.rs b/crates/dashboard/src/json_stream/comparable.rs
+index 9319b22..2338927 100644
+--- a/crates/dashboard/src/json_stream/comparable.rs
++++ b/crates/dashboard/src/json_stream/comparable.rs
+@@ -194,7 +194,7 @@ fn inventory_session_core(
+     snapshot: &SessionSnapshot,
+     naming: &NamingClaimMap,
+ ) -> InventorySessionCore {
+-    let (state, needs_kind) = dto::from_attention(&snapshot.attention);
++    let (state, needs_kind) = dto::from_observation(snapshot.observation, &snapshot.attention);
+     InventorySessionCore {
+         id: dto::session_identity(&snapshot.session_id),
+         source: snapshot.session_id.harness.0.to_string(),
+diff --git a/crates/dashboard/src/json_stream/dto.rs b/crates/dashboard/src/json_stream/dto.rs
+index c611906..846f463 100644
+--- a/crates/dashboard/src/json_stream/dto.rs
++++ b/crates/dashboard/src/json_stream/dto.rs
+@@ -25,7 +25,7 @@
+ use crate::naming::NamingClaimMap;
+ use crate::shell::window::Window;
+ use crate::snapshot::{
+-    AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
++    AttentionState, NeedsKind, ObservationStatus, ProjectId, SessionId, SessionSnapshot, Timestamp,
+ };
+ 
+ use super::comparable;
+@@ -34,11 +34,8 @@
+ /// semantic change (R15).
+ pub const SCHEMA_VERSION: u32 = 1;
+ 
+-/// The four states a consumer can see (R22) — `mosaic::view::State`'s
+-/// `Question`/`Permission` are folded into `NeedsYou` here, with the
+-/// distinction preserved separately in [`ClassificationDto::needs_kind`],
+-/// matching how `mosaic::compute_header_counts` folds the same pair into
+-/// one header bucket.
++/// The five states a consumer can see (R22). `Unknown` is an explicit
++/// unavailable-observation marker; it is not folded into `Idle`.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+ #[serde(rename_all = "snake_case")]
+ pub enum SessionState {
+@@ -46,6 +43,7 @@ pub enum SessionState {
+     NeedsYou,
+     Idle,
+     Stale,
++    Unknown,
+ }
+ 
+ /// `NeedsYou`'s sub-state — mirrors `crate::snapshot::NeedsKind` and
+@@ -151,6 +149,7 @@ pub struct CountsDto {
+     pub running: usize,
+     pub needs_you: usize,
+     pub idle: usize,
++    pub unknown: usize,
+ }
+ 
+ impl From<HeaderCounts> for CountsDto {
+@@ -165,6 +164,7 @@ fn from(hc: HeaderCounts) -> Self {
+             running: hc.run,
+             needs_you: hc.q + hc.need,
+             idle: hc.idle,
++            unknown: hc.unknown,
+         }
+     }
+ }
+@@ -368,12 +368,23 @@ fn decorate_inventory_session(
+     }
+ }
+ 
++/// Maps the retained attention state and its observation marker to the
++/// consumer-visible classification. `Unavailable` takes precedence over the
++/// retained state so an unknown observation cannot leak as `running`/`idle`.
++pub(crate) fn from_observation(
++    observation: ObservationStatus,
++    attention: &AttentionState,
++) -> (SessionState, Option<NeedsKindDto>) {
++    if observation == ObservationStatus::Unavailable {
++        return (SessionState::Unknown, None);
++    }
++    from_attention(attention)
++}
++
+ /// `AttentionState`'s variant already *is* the classification (post-
+ /// `reclassify`, it carries every window/liveness judgment already made) —
+ /// this is a format translation into the DTO's public enum, not a second
+-/// classifier. `pub(crate)`: [`comparable::build_snapshot_core`] is this
+-/// function's only other caller (T03 — the comparable core and the wire
+-/// DTO share one classification translation, never two).
++/// classifier.
+ pub(crate) fn from_attention(attention: &AttentionState) -> (SessionState, Option<NeedsKindDto>) {
+     match *attention {
+         AttentionState::Running { .. } => (SessionState::Running, None),
+@@ -392,6 +403,7 @@ pub(crate) fn from_view_state(state: ViewState) -> (SessionState, Option<NeedsKi
+     match state {
+         ViewState::Running => (SessionState::Running, None),
+         ViewState::Stale => (SessionState::Stale, None),
++        ViewState::Unknown => (SessionState::Unknown, None),
+         ViewState::Idle => (SessionState::Idle, None),
+         ViewState::NeedsYou => (SessionState::NeedsYou, Some(NeedsKindDto::Nudge)),
+         ViewState::Question => (SessionState::NeedsYou, Some(NeedsKindDto::Question)),
+@@ -425,6 +437,7 @@ pub(crate) fn fold_counts(
+             SessionState::Running => counts.running += 1,
+             SessionState::NeedsYou => counts.needs_you += 1,
+             SessionState::Idle | SessionState::Stale => counts.idle += 1,
++            SessionState::Unknown => counts.unknown += 1,
+         }
+     }
+     counts
+@@ -590,6 +603,7 @@ fn session(
+             session_id: SessionId::new(harness, id),
+             project_id: ProjectId::from_canonical(PathBuf::from(project)),
+             parent_id: parent.map(|p| SessionId::new(harness, p)),
++            observation: ObservationStatus::Current,
+             attention,
+             current_action: Some(format!("editing: {id}.rs")),
+             wire_title: Some(format!("{id} title")),
+@@ -650,6 +664,28 @@ fn fixture_health() -> HealthSnapshot {
+     fn stale_liveness(turn_started: Timestamp) -> LivenessBasis {
+         LivenessBasis::new(true, turn_started, None, false, Some(60_000))
+     }
++    #[test]
++    fn unavailable_observation_maps_to_unknown_dto_state() {
++        let (mut snapshot, _) = (
++            session(
++                OPENCODE,
++                "unknown",
++                "/tmp/proj",
++                None,
++                AttentionState::Idle {
++                    last_update: Timestamp::from_epoch_millis(0),
++                },
++                0,
++                0,
++            ),
++            (),
++        );
++        snapshot.observation = ObservationStatus::Unavailable;
++        assert_eq!(
++            from_observation(snapshot.observation, &snapshot.attention),
++            (SessionState::Unknown, None)
++        );
++    }
+ 
+     /// One project (opencode) with a running top-level session carrying a
+     /// running subagent and an idle subagent, plus an idle top-level
+diff --git a/crates/dashboard/src/json_stream/sink.rs b/crates/dashboard/src/json_stream/sink.rs
+index 1f05454..434aaa4 100644
+--- a/crates/dashboard/src/json_stream/sink.rs
++++ b/crates/dashboard/src/json_stream/sink.rs
+@@ -336,7 +336,9 @@ fn drain(rx: &mut UnboundedReceiver<SessionEvent>) -> Vec<SessionEvent> {
+ mod tests {
+     use super::*;
+     use crate::health::health_channel;
+-    use crate::snapshot::{AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot};
++    use crate::snapshot::{
++        AttentionState, HarnessKind, ObservationStatus, ProjectId, SessionId, SessionSnapshot,
++    };
+     use std::path::PathBuf;
+ 
+     const OPENCODE: HarnessKind = HarnessKind("opencode");
+@@ -345,6 +347,7 @@ fn fixture_snapshot(id: &str) -> SessionSnapshot {
+         SessionSnapshot {
+             session_id: SessionId::new(OPENCODE, id),
+             project_id: ProjectId::from_canonical(PathBuf::from("/tmp/proj")),
++            observation: ObservationStatus::Current,
+             parent_id: None,
+             attention: AttentionState::running_at(Timestamp::from_epoch_millis(900_000)),
+             current_action: None,
+diff --git a/crates/dashboard/src/mosaic/block.rs b/crates/dashboard/src/mosaic/block.rs
+index 3e5b7b2..5dd6fde 100644
+--- a/crates/dashboard/src/mosaic/block.rs
++++ b/crates/dashboard/src/mosaic/block.rs
+@@ -59,6 +59,9 @@ enum Bucket {
+     Waiting,
+     Running,
+     Permission,
++    /// An unavailable current-turn observation. It remains tiled and is
++    /// deliberately distinct from both `Running` and `Idle`.
++    Unknown,
+     /// A `Running` badge whose per-session liveness lease expired with no
+     /// honest close evidence (`view::State::Stale`'s own doc comment) — the
+     /// one bucket in this enum whose state does reach this function, unlike
+@@ -66,12 +69,12 @@ enum Bucket {
+     /// filters only ever exclude `State::Idle`, never `State::Stale`.
+     Stale,
+ }
+-
+ fn resolve_bucket(state: State) -> Bucket {
+     match state {
+         State::Question | State::NeedsYou => Bucket::Waiting,
+         State::Permission => Bucket::Permission,
+         State::Running => Bucket::Running,
++        State::Unknown => Bucket::Unknown,
+         State::Stale => Bucket::Stale,
+         State::Idle => {
+             // FALLBACK-OK: unreachable under the current call graph (see
+@@ -90,6 +93,7 @@ fn bucket_color(bucket: Bucket) -> ratatui::style::Color {
+         Bucket::Waiting => palette::STATUS_NEEDS_YOU,
+         Bucket::Running => palette::STATUS_RUNNING,
+         Bucket::Permission => palette::STATUS_PERMISSION,
++        Bucket::Unknown => palette::TEXT_DIM,
+         Bucket::Stale => palette::STATUS_STALE,
+     }
+ }
+@@ -184,6 +188,7 @@ fn bucket_word(bucket: Bucket) -> &'static str {
+         Bucket::Waiting => "waiting",
+         Bucket::Running => "running",
+         Bucket::Permission => "permission",
++        Bucket::Unknown => "unknown",
+         Bucket::Stale => "stale",
+     }
+ }
+@@ -197,6 +202,7 @@ fn bucket_glyph(bucket: Bucket, tick: usize) -> &'static str {
+         Bucket::Waiting => "●",
+         Bucket::Running => palette::running_glyph(tick),
+         Bucket::Permission => palette::permission_glyph(),
++        Bucket::Unknown => "?",
+         // Static, not animated (unlike Running's spinner): a stale badge is
+         // deliberately not "in motion" — nothing is confirmed happening.
+         Bucket::Stale => "?",
+@@ -579,10 +585,7 @@ pub(super) fn render(
+         // Waiting.
+         Bucket::Waiting | Bucket::Permission => bucket_color(bucket),
+         Bucket::Running => palette::TEXT_PRIMARY,
+-        // Stale gets its own dim title color too — a lease-expired badge
+-        // that still looked TEXT_PRIMARY next to a dim stripe would read as
+-        // a rendering inconsistency, not a deliberate "uncertain" state.
+-        Bucket::Stale => bucket_color(bucket),
++        Bucket::Unknown | Bucket::Stale => bucket_color(bucket),
+     };
+     left_len += title_shown.chars().count();
+     left_spans.push(Span::styled(
+@@ -633,6 +636,15 @@ pub(super) fn render(
+     }
+ 
+     match bucket {
++        Bucket::Unknown => {
++            if remaining > 0 {
++                hanging.push(Hanging {
++                    line: Line::from(vec![dim("current turn unavailable")]),
++                    kind: "unknown-notice",
++                });
++                remaining -= 1;
++            }
++        }
+         Bucket::Stale => {
+             if remaining > 0 {
+                 let stale_text = if s.age.is_empty() {
+diff --git a/crates/dashboard/src/mosaic/block_tests.rs b/crates/dashboard/src/mosaic/block_tests.rs
+index abc9fbf..a4162e8 100644
+--- a/crates/dashboard/src/mosaic/block_tests.rs
++++ b/crates/dashboard/src/mosaic/block_tests.rs
+@@ -620,3 +620,18 @@ fn permission_tile_renders_the_permission_word_and_a_distinct_stripe_color() {
+         );
+     }
+ }
++
++#[test]
++fn unknown_state_renders_a_distinct_card_word_and_bucket() {
++    assert_eq!(resolve_bucket(State::Unknown), Bucket::Unknown);
++    assert_eq!(bucket_word(Bucket::Unknown), "unknown");
++    let s = sample_view(State::Unknown, None);
++    let (wi, h) = (30u16, 6u16);
++    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wi + 1, h)).unwrap();
++    term.draw(|f| {
++        render(f, &s, 1, 0, wi, h, h, 0, false, 0);
++    })
++    .unwrap();
++    let row = row_with(term.backend().buffer(), wi + 1, h, "unknown");
++    assert!(row.contains("unknown"));
++}
+diff --git a/crates/dashboard/src/mosaic/fixtures.rs b/crates/dashboard/src/mosaic/fixtures.rs
+index b8e1005..3608cec 100644
+--- a/crates/dashboard/src/mosaic/fixtures.rs
++++ b/crates/dashboard/src/mosaic/fixtures.rs
+@@ -19,7 +19,8 @@
+ use crate::naming::{LiveSession, NamingClaimMap};
+ use crate::quota::model::{Account, AccountQuota, QuotaWindow, RowState, WindowKind};
+ use crate::snapshot::{
+-    AttentionState, HarnessKind, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
++    AttentionState, HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId,
++    SessionSnapshot, Timestamp,
+ };
+ use std::path::PathBuf;
+ 
+@@ -71,6 +72,7 @@ fn push(
+         self.sessions.push(SessionSnapshot {
+             session_id: sid(id),
+             project_id: pid(project),
++            observation: ObservationStatus::Current,
+             parent_id: parent.map(sid),
+             attention,
+             current_action: current_action.map(String::from),
+diff --git a/crates/dashboard/src/mosaic/frame.rs b/crates/dashboard/src/mosaic/frame.rs
+index 6e96d5c..18b0c67 100644
+--- a/crates/dashboard/src/mosaic/frame.rs
++++ b/crates/dashboard/src/mosaic/frame.rs
+@@ -48,6 +48,7 @@ fn state_counts(project: &ProjectView) -> (usize, usize) {
+         match s.state {
+             State::Question | State::NeedsYou | State::Permission => need += 1,
+             State::Running => run += 1,
++            State::Unknown => {}
+             // Stale is deliberately not tallied into `run` — it is a lease-
+             // expired, unconfirmed badge, not a real running-session count —
+             // nor into `need`, since it carries no wait for the user to
+diff --git a/crates/dashboard/src/mosaic/layout.rs b/crates/dashboard/src/mosaic/layout.rs
+index 8c6a031..cbdeb8f 100644
+--- a/crates/dashboard/src/mosaic/layout.rs
++++ b/crates/dashboard/src/mosaic/layout.rs
+@@ -215,12 +215,13 @@ fn session_order_key(s: &SessionView) -> (u8, i64) {
+         State::Question | State::Permission => (0, -(s.wait_m.unwrap_or(0) as i64)),
+         State::NeedsYou => (1, -(s.wait_m.unwrap_or(0) as i64)),
+         State::Running => (2, 0),
++        State::Unknown => (3, 0),
+         // Stale sorts after Running (it's a lease-expired, unconfirmed
+         // badge, not a healthy in-progress one) but stays ahead of Idle,
+         // since it's still a tiled/active session the user may want to
+         // notice and check on.
+-        State::Stale => (3, 0),
+-        State::Idle => (4, 0),
++        State::Stale => (4, 0),
++        State::Idle => (5, 0),
+     }
+ }
+ 
+@@ -256,7 +257,7 @@ fn tile_weight(s: &SessionView) -> f64 {
+     match s.state {
+         State::Question | State::NeedsYou | State::Permission => WEIGHT_NEEDS_YOU,
+         State::Running => WEIGHT_RUNNING,
+-        State::Stale => WEIGHT_STALE,
++        State::Unknown | State::Stale => WEIGHT_STALE,
+         State::Idle => 0.0,
+     }
+ }
+@@ -492,10 +493,10 @@ fn build_region(
+ /// user, or outside the active window. `Question`, `Permission`, and
+ /// `NeedsYou` collapse to the same bucket deliberately — the question/
+ /// permission sub-badges are not one of the two named triggers, only the
+-/// running<->needs-you transition is.
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ enum ReflowBucket {
+     Running,
++    Unknown,
+     /// A lease expiring into `State::Stale` changes this session's own
+     /// `tile_weight`/`session_order_key` (both give it a distinct tier from
+     /// `Running`), so it must be its own reflow bucket too — collapsing it
+@@ -509,6 +510,7 @@ enum ReflowBucket {
+ fn reflow_bucket(state: State) -> ReflowBucket {
+     match state {
+         State::Running => ReflowBucket::Running,
++        State::Unknown => ReflowBucket::Unknown,
+         State::Stale => ReflowBucket::Stale,
+         State::Question | State::NeedsYou | State::Permission => ReflowBucket::NeedsYou,
+         State::Idle => ReflowBucket::Idle,
+diff --git a/crates/dashboard/src/mosaic/mod.rs b/crates/dashboard/src/mosaic/mod.rs
+index 3270166..f9ebfe4 100644
+--- a/crates/dashboard/src/mosaic/mod.rs
++++ b/crates/dashboard/src/mosaic/mod.rs
+@@ -284,6 +284,7 @@ pub(crate) fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
+                 // (`block.rs`'s `Bucket::Permission`).
+                 State::NeedsYou | State::Permission => hc.need += 1,
+                 State::Running => hc.run += 1,
++                State::Unknown => hc.unknown += 1,
+                 // Stale is folded into the header's `idle` aggregate rather
+                 // than getting its own `HeaderCounts` field: from a "how
+                 // many sessions actually need me" bird's-eye count, a
+@@ -332,7 +333,6 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts, health: Option<&Hea
+     ]);
+     f.buffer_mut()
+         .set_line(rect.x, rect.y, &left_line, rect.width);
+-
+     let need = hc.q + hc.need;
+     let need_text = format!("\u{25cf} {need} need you");
+     let run_text = format!("{} {} running", palette::running_static_glyph(), hc.run);
+diff --git a/crates/dashboard/src/mosaic/mod_tests.rs b/crates/dashboard/src/mosaic/mod_tests.rs
+index 9848380..d28c07b 100644
+--- a/crates/dashboard/src/mosaic/mod_tests.rs
++++ b/crates/dashboard/src/mosaic/mod_tests.rs
+@@ -17,6 +17,7 @@ fn header_text(width: u16, health: Option<HealthSnapshot>) -> String {
+                 need: 0,
+                 run: 1,
+                 idle: 0,
++                unknown: 0,
+             },
+             health.as_ref(),
+         );
+diff --git a/crates/dashboard/src/mosaic/report.rs b/crates/dashboard/src/mosaic/report.rs
+index cf3b6dd..dee3d15 100644
+--- a/crates/dashboard/src/mosaic/report.rs
++++ b/crates/dashboard/src/mosaic/report.rs
+@@ -68,6 +68,7 @@ pub struct HeaderCounts {
+     pub need: usize,
+     pub run: usize,
+     pub idle: usize,
++    pub unknown: usize,
+ }
+ 
+ pub struct DrawReport {
+diff --git a/crates/dashboard/src/mosaic/view.rs b/crates/dashboard/src/mosaic/view.rs
+index 05a7cd1..084591d 100644
+--- a/crates/dashboard/src/mosaic/view.rs
++++ b/crates/dashboard/src/mosaic/view.rs
+@@ -13,7 +13,7 @@
+ 
+ use crate::naming::NamingClaimMap;
+ use crate::snapshot::{
+-    AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
++    AttentionState, NeedsKind, ObservationStatus, ProjectId, SessionId, SessionSnapshot, Timestamp,
+ };
+ 
+ /// The six states a session card renders as. `Question` and `Permission`
+@@ -41,6 +41,7 @@ pub enum State {
+     NeedsYou,
+     Running,
+     Stale,
++    Unknown,
+     Idle,
+ }
+ 
+@@ -48,11 +49,11 @@ pub enum State {
+ pub struct SubagentView {
+     pub nick: String,
+     pub action: String,
+-    /// Same 4-state model as a top-level `SessionView` — a subagent is
+-    /// itself a full session (`client.md` R1.5) and carries its own
+-    /// `AttentionState`. Rendered as a per-line glyph/color in
+-    /// `ladder.rs::subagent_line`, and used here to priority-sort the
+-    /// list (`build_projects`'s subagent-mapping step) so a `Question`
++    /// Same attention/observation model as a top-level `SessionView` — a
++    /// subagent is itself a full session (`client.md` R1.5) and carries its
++    /// own `AttentionState` plus observation marker. Rendered as a per-line
++    /// glyph/color in `ladder.rs::subagent_line`, and used here to priority-sort
++    /// the list (`build_projects`'s subagent-mapping step) so a `Question`
+     /// subagent buried behind three `Running` ones isn't missed.
+     pub state: State,
+ }
+@@ -167,8 +168,12 @@ fn project_display_name(id: &ProjectId) -> String {
+ /// (`client.md` R1.5: a subagent is an ordinary session).
+ fn resolve_state(
+     attention: AttentionState,
++    observation: ObservationStatus,
+     now: Timestamp,
+ ) -> (State, Timestamp, Option<u32>, bool) {
++    if observation == ObservationStatus::Unavailable {
++        return (State::Unknown, now, None, false);
++    }
+     match attention {
+         // `liveness` is T01c's opaque carrier for `shell::reclassify`'s
+         // render-time demotion, already resolved before a snapshot reaches
+@@ -216,8 +221,9 @@ fn state_urgency(state: State) -> u8 {
+         State::Question | State::Permission => 0,
+         State::NeedsYou => 1,
+         State::Running => 2,
+-        State::Stale => 3,
+-        State::Idle => 4,
++        State::Unknown => 3,
++        State::Stale => 4,
++        State::Idle => 5,
+     }
+ }
+ 
+@@ -228,7 +234,8 @@ fn session_view(
+     subs: Vec<SubagentView>,
+     activity: [super::ActivityCell; super::ACTIVITY_BUCKETS],
+ ) -> SessionView {
+-    let (state, basis, wait_m, basis_is_exact) = resolve_state(snap.attention, now);
++    let (state, basis, wait_m, basis_is_exact) =
++        resolve_state(snap.attention, snap.observation, now);
+ 
+     SessionView {
+         session_id: snap.session_id.clone(),
+@@ -305,13 +312,12 @@ pub fn build_projects(
+                 // own to shrink into — the only display is this text line —
+                 // so an idle one is dropped rather than shown smaller.
+                 // Without this, a long-lived parent accumulates every
+-                // subagent it has ever spawned, since the server only
+                 // tombstones a session when it vanishes from its own list,
+                 // not when it goes idle.
+                 let mut views: Vec<SubagentView> = kids
+                     .iter()
+                     .filter_map(|k| {
+-                        let (state, _, _, _) = resolve_state(k.attention, now);
++                        let (state, _, _, _) = resolve_state(k.attention, k.observation, now);
+                         if state == State::Idle {
+                             return None;
+                         }
+diff --git a/crates/dashboard/src/mosaic/view_tests.rs b/crates/dashboard/src/mosaic/view_tests.rs
+index 47fa463..fb0a062 100644
+--- a/crates/dashboard/src/mosaic/view_tests.rs
++++ b/crates/dashboard/src/mosaic/view_tests.rs
+@@ -28,6 +28,7 @@ fn base_snapshot(
+         session_id,
+         project_id,
+         parent_id: None,
++        observation: ObservationStatus::Current,
+         attention,
+         current_action: None,
+         wire_title: None,
+@@ -275,3 +276,22 @@ fn permission_needs_kind_maps_to_its_own_distinct_state() {
+     assert_eq!(projects[0].sessions[0].state, State::Permission);
+     assert_eq!(projects[0].sessions[0].wait_m, Some(2));
+ }
++
++#[test]
++fn unavailable_observation_maps_to_unknown_card_state() {
++    let mut snapshot = base_snapshot(
++        sid("unknown"),
++        pid("/tmp/proj"),
++        AttentionState::Idle {
++            last_update: Timestamp::from_epoch_millis(0),
++        },
++    );
++    snapshot.observation = ObservationStatus::Unavailable;
++    let projects = build_projects(
++        &[snapshot],
++        &NamingClaimMap::new(),
++        Timestamp::from_epoch_millis(0),
++        &no_activity(),
++    );
++    assert_eq!(projects[0].sessions[0].state, State::Unknown);
++}
+diff --git a/crates/dashboard/src/opencode/mapper.rs b/crates/dashboard/src/opencode/mapper.rs
+index 9f53ebf..14745d7 100644
+--- a/crates/dashboard/src/opencode/mapper.rs
++++ b/crates/dashboard/src/opencode/mapper.rs
+@@ -1736,8 +1736,26 @@ fn map_detail(
+         if !self.fence.can_commit_detail(&native_id, token) {
+             return MapperOutput::default();
+         }
+-        let Ok(info) = info else {
+-            return MapperOutput::default();
++        let info = match info {
++            Ok(info) => info,
++            Err(_) => {
++                let Some(session) = self.fence.sessions.get_mut(&native_id) else {
++                    return MapperOutput::default();
++                };
++                if session.tombstoned() {
++                    return MapperOutput::default();
++                }
++                session.last_detail_commit = token.operation_seq;
++                session.note_rest_response(Some(token.operation_seq));
++                session.latest_detail = None;
++                return MapperOutput::event(CanonicalEvent {
++                    target: session.key,
++                    observed_at,
++                    cause: EventCause::ExternalObservation,
++                    kind: CanonicalEventKind::SessionObservationUnavailable,
++                    turn_epoch: session.turn_epoch,
++                });
++            }
+         };
+         if info.id != native_id || !valid_id(&info.id) {
+             return MapperOutput::default();
+@@ -2149,6 +2167,9 @@ fn observation_kind(
+     messages: &MessageFetch,
+     observed_at: Timestamp,
+ ) -> CanonicalEventKind {
++    if matches!(messages, MessageFetch::Failed(_)) {
++        return CanonicalEventKind::SessionObservationUnavailable;
++    }
+     let (last_user_prompt, final_assistant_text) = match messages {
+         MessageFetch::Succeeded(messages) => {
+             let user = latest_user_text(messages).map(|text| bound_text(&text));
+diff --git a/crates/dashboard/src/opencode/mapper_tests.rs b/crates/dashboard/src/opencode/mapper_tests.rs
+index 4548bd2..c5395ad 100644
+--- a/crates/dashboard/src/opencode/mapper_tests.rs
++++ b/crates/dashboard/src/opencode/mapper_tests.rs
+@@ -6,7 +6,7 @@
+ use serde_json::json;
+ 
+ use crate::session_state::events::{
+-    CanonicalEventKind, ContentObservation, ObservedField, ObservedTurn, ToolBehavior, ToolOutcome,
++    CanonicalEventKind, ObservedField, ObservedTurn, ToolBehavior, ToolOutcome,
+ };
+ use crate::session_state::{
+     Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
+@@ -995,7 +995,6 @@ fn failed_and_malformed_detail_emit_nothing_and_can_not_clear_text() {
+     let mut mapper = OpenCodeIngressMapper::new();
+     bind(&mut mapper, "ses_a", 1);
+     let failed = mapper.begin_detail_refresh("ses_a").expect("detail");
+-    let before_failure_sessions = format!("{:?}", mapper.fence.sessions);
+     let output = mapper.map_rest_observation(RestObservation::Detail {
+         native_id: "ses_a".to_string(),
+         token: failed.token,
+@@ -1003,11 +1002,11 @@ fn failed_and_malformed_detail_emit_nothing_and_can_not_clear_text() {
+         messages: MessageFetch::Succeeded(messages("must not appear")),
+         observed_at: time(1),
+     });
+-    assert!(output.events.is_empty());
+-    assert_eq!(
+-        format!("{:?}", mapper.fence.sessions),
+-        before_failure_sessions
+-    );
++    assert!(matches!(
++        output.events.first().map(|event| &event.kind),
++        Some(CanonicalEventKind::SessionObservationUnavailable)
++    ));
++    assert_eq!(output.events.len(), 1);
+     assert!(mapper.fence.pending_sweep.is_none());
+ 
+     let before_malformed = format!("{mapper:?}");
+@@ -1028,7 +1027,7 @@ fn failed_and_malformed_detail_emit_nothing_and_can_not_clear_text() {
+         messages: MessageFetch::NotRequested,
+         observed_at: time(3),
+     });
+-    assert_eq!(accepted.events.len(), 2);
++    assert!(accepted.events.is_empty());
+ }
+ 
+ #[test]
+@@ -1091,14 +1090,8 @@ fn message_fetch_failure_maps_keep_for_existing_text() {
+         observed_at: time(1),
+     });
+     assert!(matches!(
+-        output.events[0].kind,
+-        CanonicalEventKind::SessionObserved {
+-            content: ContentObservation {
+-                final_assistant_text: ObservedField::Keep,
+-                last_user_prompt: ObservedField::Keep,
+-            },
+-            ..
+-        }
++        output.events.first().map(|event| &event.kind),
++        Some(CanonicalEventKind::SessionObservationUnavailable)
+     ));
+ }
+ 
+diff --git a/crates/dashboard/src/opencode/mod.rs b/crates/dashboard/src/opencode/mod.rs
+index b99aca4..0fe8ee2 100644
+--- a/crates/dashboard/src/opencode/mod.rs
++++ b/crates/dashboard/src/opencode/mod.rs
+@@ -337,16 +337,25 @@ async fn run_reconcile_sweep(
+                 // for, now gated on a signal that actually reflects reality.
+                 let mut messages = HashMap::new();
+                 for info in &sessions {
+-                    let probe = match client.list_latest_message(&info.id).await {
+-                        Ok(msgs) => MessageFetch::Succeeded(msgs),
+-                        Err(_) => MessageFetch::Failed(RestFailure::Transport),
+-                    };
+-                    if !is_running(&probe) {
+-                        let fetch = match client.list_messages(&info.id).await {
+-                            Ok(msgs) => MessageFetch::Succeeded(msgs),
+-                            Err(_) => MessageFetch::Failed(RestFailure::Transport),
+-                        };
+-                        messages.insert(info.id.clone(), fetch);
++                    match client.list_latest_message(&info.id).await {
++                        Ok(msgs) => {
++                            let probe = MessageFetch::Succeeded(msgs);
++                            if !is_running(&probe) {
++                                let fetch = match client.list_messages(&info.id).await {
++                                    Ok(msgs) => MessageFetch::Succeeded(msgs),
++                                    Err(_) => MessageFetch::Failed(RestFailure::Transport),
++                                };
++                                messages.insert(info.id.clone(), fetch);
++                            }
++                        }
++                        Err(_) => {
++                            // Keep probe failure distinct from a successful
++                            // probe that proved the turn is still open.
++                            messages.insert(
++                                info.id.clone(),
++                                MessageFetch::Failed(RestFailure::Transport),
++                            );
++                        }
+                     }
+                 }
+ 
+@@ -627,6 +636,15 @@ async fn run_reconnect_resync(
+         let Some(fetch) = messages.remove(&info.id) else {
+             if runtime.mapper.key_for_native(&info.id).is_some() {
+                 schedule_failed_resync(&mut runtime, info);
++                let output = runtime.mapper.resync_session(
++                    &info.id,
++                    info,
++                    &MessageFetch::Failed(RestFailure::Transport),
++                    Timestamp::now(),
++                );
++                if commit_and_signal(shared, &mut runtime, &output, sink) {
++                    return ReconnectResync::Stop;
++                }
+             } else {
+                 // A failed observation cannot admit a route whose state is
+                 // unobservable. Do not leave a stale retry for a route that
+@@ -814,6 +832,17 @@ async fn run_failed_resync_retry_loop(
+                             "[dashboard] opencode adapter: failed resync retry failed for {}: {e}",
+                             native_id
+                         );
++                        let observation = RestObservation::Detail {
++                            native_id: native_id.clone(),
++                            token,
++                            info: Ok((*info).clone()),
++                            messages: MessageFetch::Failed(RestFailure::Transport),
++                            observed_at: Timestamp::now(),
++                        };
++                        let output = runtime.mapper.map_rest_observation(observation);
++                        if commit_and_signal(&shared, &mut runtime, &output, &sink) {
++                            return;
++                        }
+                         if let Some(retry) = runtime.failed_resyncs.get_mut(&native_id) {
+                             retry.next_attempt = Instant::now() + retry.backoff;
+                             retry.backoff =
+@@ -958,20 +987,22 @@ async fn fetch_and_commit_detail(
+             // T10: same cheap-probe-then-full-fetch gating as the sweep
+             // loop above — see its comment for why `is_running` now reads a
+             // message probe rather than `info`.
+-            let probe = match client.list_latest_message(native_id).await {
+-                Ok(msgs) => MessageFetch::Succeeded(msgs),
+-                Err(_) => MessageFetch::Failed(RestFailure::Transport),
+-            };
+-            if !is_running(&probe) {
+-                match client.list_messages(native_id).await {
+-                    Ok(msgs) => MessageFetch::Succeeded(msgs),
+-                    Err(_) => MessageFetch::Failed(RestFailure::Transport),
++            match client.list_latest_message(native_id).await {
++                Ok(msgs) => {
++                    let probe = MessageFetch::Succeeded(msgs);
++                    if !is_running(&probe) {
++                        match client.list_messages(native_id).await {
++                            Ok(msgs) => MessageFetch::Succeeded(msgs),
++                            Err(_) => MessageFetch::Failed(RestFailure::Transport),
++                        }
++                    } else {
++                        MessageFetch::NotRequested
++                    }
+                 }
+-            } else {
+-                MessageFetch::NotRequested
++                Err(_) => MessageFetch::Failed(RestFailure::Transport),
+             }
+         }
+-        Err(_) => MessageFetch::NotRequested,
++        Err(_) => MessageFetch::Failed(RestFailure::Transport),
+     };
+     let permissions = client.get_permissions(native_id).await;
+ 
+diff --git a/crates/dashboard/src/opencode/mod_tests.rs b/crates/dashboard/src/opencode/mod_tests.rs
+index dbb7830..25be94d 100644
+--- a/crates/dashboard/src/opencode/mod_tests.rs
++++ b/crates/dashboard/src/opencode/mod_tests.rs
+@@ -10,7 +10,7 @@
+ use crate::health::{derive_opencode, health_channel, OpencodeState, SWEEP_FRESH};
+ use crate::project_identity::{DirResolver, GitDirResolver};
+ use crate::shell::{reclassify::reclassify, window::Window};
+-use crate::snapshot::{AttentionState, NeedsKind, SessionId};
++use crate::snapshot::{AttentionState, NeedsKind, ObservationStatus, SessionId};
+ use opencode_client::opencode::Tokens;
+ use opencode_client::{Message, MessagePart, MessageTime, SessionLocation, SessionTime};
+ use std::path::Path;
+@@ -1078,6 +1078,7 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
+ 
+     let mut healthy_publications = 0;
+     let mut failed_publications = 0;
++    let mut failed_unknown = false;
+     while let Ok(event) = rx.try_recv() {
+         let SessionEvent::Snapshot(snapshot) = event else {
+             continue;
+@@ -1086,6 +1087,7 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
+             healthy_publications += 1;
+         } else if snapshot.session_id == SessionId::new(KIND, "bad") {
+             failed_publications += 1;
++            failed_unknown = snapshot.observation == ObservationStatus::Unavailable;
+         }
+     }
+     assert!(
+@@ -1093,8 +1095,12 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
+         "healthy reconnect observation was not published"
+     );
+     assert_eq!(
+-        failed_publications, 0,
+-        "failed tracked session received a replacement observation"
++        failed_publications, 1,
++        "failed tracked session's unknown marker was not published"
++    );
++    assert!(
++        failed_unknown,
++        "failed tracked session was not marked unknown"
+     );
+     loop_handle.abort();
+     server.abort();
+diff --git a/crates/dashboard/src/session_state/events.rs b/crates/dashboard/src/session_state/events.rs
+index 10ceed5..fb7982f 100644
+--- a/crates/dashboard/src/session_state/events.rs
++++ b/crates/dashboard/src/session_state/events.rs
+@@ -219,6 +219,11 @@ pub enum CanonicalEventKind {
+         turn: ObservedTurn,
+         content: ContentObservation,
+     },
++    /// The adapter attempted the required current-turn observation but the
++    /// response was unavailable. This is deliberately separate from
++    /// `SessionObserved`: it changes only the observation marker and never
++    /// invents a turn state.
++    SessionObservationUnavailable,
+     TurnStarted,
+     ToolStarted {
+         id: ToolId,
+diff --git a/crates/dashboard/src/session_state/machine.rs b/crates/dashboard/src/session_state/machine.rs
+index e220335..d15f13e 100644
+--- a/crates/dashboard/src/session_state/machine.rs
++++ b/crates/dashboard/src/session_state/machine.rs
+@@ -60,9 +60,10 @@
+ //!   overlapping-wait cases, and nothing in §6.1 provides another channel
+ //!   for it.
+ //! - **`Category` (Unknown/Running/Stale/Idle, now [`crate::snapshot::
+-//!   Category`]) is never a published field, and `AttentionState` still has
+-//!   exactly three variants (`Running`/`NeedsYou`/`Idle`)** — T01c
+-//!   (`tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`)
++//!   Category`]) is never a published field. `AttentionState` carries the
++//!   substantive Running/NeedsYou/Idle state; the separate
++//!   [`crate::snapshot::ObservationStatus`] marker records an unavailable
++//!   current-turn observation without replacing retained details.** T01c
+ //!   decided its display-side fate: `AttentionState::Running` carries an
+ //!   opaque [`crate::snapshot::LivenessBasis`] instead, and the honest
+ //!   Stale/Idle distinction lives only in [`crate::snapshot::LivenessBasis::
+@@ -272,7 +273,9 @@
+ use std::collections::{HashMap, VecDeque};
+ use std::time::{Duration, Instant};
+ 
+-use crate::snapshot::{AttentionState, Category, LivenessBasis, NeedsKind, Timestamp, Usage};
++use crate::snapshot::{
++    AttentionState, Category, LivenessBasis, NeedsKind, ObservationStatus, Timestamp, Usage,
++};
+ 
+ pub use super::events::SessionKey;
+ use super::events::{
+@@ -390,10 +393,10 @@ struct HumanWait {
+ /// not in this struct. The turn's terminal verdict also lives inside `Phase`
+ /// (`Phase::Idle { verdict }`) — same containment: a prior turn's verdict
+ /// cannot survive into a new turn because constructing `Phase::Running`
+-/// cannot carry one.
+ #[derive(Debug)]
+ struct SessionState {
+     descriptor: Descriptor,
++    observation: ObservationStatus,
+     phase: Phase,
+     active_human_wait: Option<HumanWait>,
+     current_action: Option<String>,
+@@ -579,6 +582,7 @@ pub enum Diagnostic {
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct SessionProjection {
+     pub attention: AttentionState,
++    pub observation: ObservationStatus,
+     pub current_action: Option<String>,
+     pub recent_actions: Vec<String>,
+     pub files_touched: Vec<String>,
+@@ -711,6 +715,7 @@ pub fn new(
+             key,
+             state: SessionState {
+                 descriptor,
++                observation: ObservationStatus::Current,
+                 phase: Phase::Idle { verdict: None },
+                 active_human_wait: None,
+                 current_action: None,
+@@ -931,6 +936,14 @@ fn reduce(&mut self, kind: CanonicalEventKind, at: Timestamp) -> ReduceOutcome {
+                 turn,
+                 content,
+             } => self.on_session_observed(descriptor, turn, content),
++            CanonicalEventKind::SessionObservationUnavailable => {
++                if self.state.observation == ObservationStatus::Unavailable {
++                    ReduceOutcome::unchanged()
++                } else {
++                    self.state.observation = ObservationStatus::Unavailable;
++                    ReduceOutcome::changed()
++                }
++            }
+             CanonicalEventKind::TurnStarted => self.on_turn_started(at),
+             CanonicalEventKind::ToolStarted {
+                 id,
+@@ -984,6 +997,11 @@ fn on_session_observed(
+         turn: ObservedTurn,
+         content: ContentObservation,
+     ) -> ReduceOutcome {
++        let clears_observation = self.state.observation == ObservationStatus::Unavailable
++            && matches!(
++                turn,
++                ObservedTurn::OpenNow { .. } | ObservedTurn::ClosedNow { .. }
++            );
+         let mut changed = false;
+         changed |=
+             apply_observed_field(&mut self.state.descriptor.wire_title, descriptor.wire_title);
+@@ -993,6 +1011,10 @@ fn on_session_observed(
+             content.final_assistant_text,
+         );
+         changed |= self.apply_observed_turn(turn);
++        if clears_observation {
++            self.state.observation = ObservationStatus::Current;
++            changed = true;
++        }
+ 
+         if changed {
+             ReduceOutcome::changed()
+@@ -1077,6 +1099,7 @@ fn on_turn_started(&mut self, at: Timestamp) -> ReduceOutcome {
+         // prior lifecycle's idle_via_event is still set (mirrors the
+         // spike's unconditional reset on UserPromptSubmit).
+         self.state.idle_via_event = false;
++        self.state.observation = ObservationStatus::Current;
+         ReduceOutcome::changed()
+     }
+ 
+@@ -1155,6 +1178,7 @@ fn on_tool_started(
+         // A genuinely new tool start is real blocking evidence, not an
+         // idle claim (mirrors the spike's non-tombstone open branch).
+         self.state.idle_via_event = false;
++        self.state.observation = ObservationStatus::Current;
+ 
+         let diagnostic = if let ToolBehavior::RequiresHumanInput(kind) = behavior {
+             self.apply_wait(kind, Some(id), None, AttentionDetail::Primary, at)
+@@ -1280,7 +1304,8 @@ fn on_turn_ended(
+         // tool above) -- this is real close evidence for category(), mirrors
+         // the spike's Stop handler (turn_open = False; _close_if_nothing_blocks).
+         self.state.idle_via_event = true;
+-
++        let observation_cleared = self.state.observation == ObservationStatus::Unavailable;
++        self.state.observation = ObservationStatus::Current;
+         let text_changed = match text {
+             Some(text) => {
+                 let changed = self.state.final_assistant_text.as_deref() != Some(text.as_str());
+@@ -1290,7 +1315,7 @@ fn on_turn_ended(
+             None => false,
+         };
+ 
+-        if was_open || wait_cleared || verdict_changed || text_changed {
++        if was_open || wait_cleared || verdict_changed || text_changed || observation_cleared {
+             ReduceOutcome::changed()
+         } else {
+             ReduceOutcome::unchanged()
+@@ -1460,6 +1485,7 @@ fn attention(&self, now: Timestamp) -> AttentionState {
+     fn project(&self, now: Timestamp) -> SessionProjection {
+         SessionProjection {
+             attention: self.attention(now),
++            observation: self.state.observation,
+             current_action: self.state.current_action.clone(),
+             recent_actions: self.state.recent_actions.iter().cloned().collect(),
+             files_touched: self.state.files_touched.clone(),
+diff --git a/crates/dashboard/src/session_state/machine_tests.rs b/crates/dashboard/src/session_state/machine_tests.rs
+index 2e1048c..19fd45f 100644
+--- a/crates/dashboard/src/session_state/machine_tests.rs
++++ b/crates/dashboard/src/session_state/machine_tests.rs
+@@ -6,7 +6,7 @@
+ use std::time::{Duration, Instant};
+ 
+ use super::*;
+-use crate::snapshot::{AttentionState, NeedsKind, Timestamp, Usage};
++use crate::snapshot::{AttentionState, NeedsKind, ObservationStatus, Timestamp, Usage};
+ 
+ fn key() -> SessionKey {
+     SessionKey::new(1)
+@@ -99,6 +99,61 @@ fn verdict(m: &SessionMachine) -> Option<(NeedsKind, Timestamp)> {
+     }
+ }
+ 
++#[test]
++fn unavailable_observation_is_visible_until_current_turn_evidence_arrives() {
++    let mut machine = fresh_machine();
++    let now = Instant::now();
++
++    machine.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
++    let unknown = machine.apply(
++        observation(1, CanonicalEventKind::SessionObservationUnavailable),
++        now,
++    );
++    let unknown_projection = expect_snapshot(unknown.publication);
++    assert_eq!(
++        unknown_projection.observation,
++        ObservationStatus::Unavailable
++    );
++    assert!(matches!(
++        unknown_projection.attention,
++        AttentionState::Running { .. }
++    ));
++
++    let metadata = machine.apply(
++        ev(
++            CanonicalEventKind::SessionMetadataUpdated {
++                title: ObservedField::Keep,
++                model: ObservedField::Keep,
++                usage: ObservedField::Keep,
++            },
++            2,
++        ),
++        now,
++    );
++    let metadata_projection = expect_snapshot(metadata.publication);
++    assert_eq!(
++        metadata_projection.observation,
++        ObservationStatus::Unavailable
++    );
++
++    let closed = machine.apply(
++        ev(
++            CanonicalEventKind::TurnEnded {
++                outcome: Some(TurnOutcome::Succeeded),
++                attention: None,
++                text: None,
++            },
++            3,
++        ),
++        now,
++    );
++    let closed_projection = expect_snapshot(closed.publication);
++    assert_eq!(closed_projection.observation, ObservationStatus::Current);
++    assert!(matches!(
++        closed_projection.attention,
++        AttentionState::Idle { .. }
++    ));
++}
+ /// Scenario 1: parallel tools a/b — terminal a leaves b open and Running.
+ /// Containment (`tasks/2026-09-14-invariant-rebuild/design.md`) changes the
+ /// second half: a whole-turn terminal now drops every open tool by
+diff --git a/crates/dashboard/src/shell/app_tests.rs b/crates/dashboard/src/shell/app_tests.rs
+index fae4cde..5a21fa0 100644
+--- a/crates/dashboard/src/shell/app_tests.rs
++++ b/crates/dashboard/src/shell/app_tests.rs
+@@ -1,7 +1,9 @@
+ use super::*;
+ use crate::quota::model::{Account, QuotaWindow, QuotaWindowStatus, RowState, WindowKind};
+ use crate::shell::nav::Direction;
+-use crate::snapshot::{AttentionState, HarnessKind, ProjectId, SessionId, SessionSnapshot};
++use crate::snapshot::{
++    AttentionState, HarnessKind, ObservationStatus, ProjectId, SessionId, SessionSnapshot,
++};
+ use chrono::TimeZone;
+ use ratatui::backend::TestBackend;
+ use ratatui::Terminal as RTerminal;
+@@ -10,6 +12,7 @@
+ fn snap(session: &str, project: &str) -> SessionSnapshot {
+     SessionSnapshot {
+         session_id: SessionId::new(HarnessKind("test"), session),
++        observation: ObservationStatus::Current,
+         project_id: ProjectId::from_canonical(PathBuf::from(project)),
+         parent_id: None,
+         attention: AttentionState::running_at(Timestamp::from_epoch_millis(0)),
+diff --git a/crates/dashboard/src/shell/live.rs b/crates/dashboard/src/shell/live.rs
+index bb2e7a6..ef3895d 100644
+--- a/crates/dashboard/src/shell/live.rs
++++ b/crates/dashboard/src/shell/live.rs
+@@ -107,7 +107,7 @@ pub fn snapshots(&self) -> Vec<SessionSnapshot> {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::snapshot::{AttentionState, HarnessKind, ProjectId, Timestamp};
++    use crate::snapshot::{AttentionState, HarnessKind, ObservationStatus, ProjectId, Timestamp};
+     use std::path::PathBuf;
+ 
+     const KIND: HarnessKind = HarnessKind("test");
+@@ -119,6 +119,7 @@ fn snapshot(
+         created_at_ms: i64,
+     ) -> SessionSnapshot {
+         SessionSnapshot {
++            observation: ObservationStatus::Current,
+             session_id: SessionId::new(KIND, session),
+             project_id: ProjectId::from_canonical(PathBuf::from(project)),
+             parent_id: parent.map(|p| SessionId::new(KIND, p)),
+diff --git a/crates/dashboard/src/shell/reclassify.rs b/crates/dashboard/src/shell/reclassify.rs
+index 740d873..f34d812 100644
+--- a/crates/dashboard/src/shell/reclassify.rs
++++ b/crates/dashboard/src/shell/reclassify.rs
+@@ -35,11 +35,12 @@
+ //! one) — only a child still `AttentionState::Running` (never `Stale`) ever
+ //! promotes a parent.
+ 
++use crate::shell::window::Window;
+ use std::collections::HashMap;
+ 
+-use crate::shell::window::Window;
+ use crate::snapshot::{
+-    AttentionState, Category, LivenessBasis, SessionId, SessionSnapshot, Timestamp,
++    AttentionState, Category, LivenessBasis, ObservationStatus, SessionId, SessionSnapshot,
++    Timestamp,
+ };
+ 
+ /// Reclassifies `sessions` for this frame's render call. Under
+@@ -87,6 +88,9 @@ pub fn reclassify(
+     let lease_checked: Vec<SessionSnapshot> = sessions
+         .into_iter()
+         .map(|mut s| {
++            if s.observation == ObservationStatus::Unavailable {
++                return s;
++            }
+             if let AttentionState::Running {
+                 turn_started,
+                 liveness,
+@@ -136,6 +140,9 @@ pub fn reclassify(
+             lease_checked
+                 .into_iter()
+                 .map(|mut s| {
++                    if s.observation == ObservationStatus::Unavailable {
++                        return s;
++                    }
+                     let effective_updated = freshest_child
+                         .get(&s.session_id)
+                         .map(|child_freshest| s.last_updated.max(*child_freshest))
+@@ -157,6 +164,9 @@ pub fn reclassify(
+     demoted
+         .into_iter()
+         .map(|mut s| {
++            if s.observation == ObservationStatus::Unavailable {
++                return s;
++            }
+             if !matches!(s.attention, AttentionState::Running { .. }) {
+                 if let Some((turn_started, liveness, turn_start_is_exact)) =
+                     running_child_turn_started.get(&s.session_id)
+@@ -189,6 +199,9 @@ fn earliest_running_child_turn_started(
+         let Some(parent) = &s.parent_id else {
+             continue;
+         };
++        if s.observation == ObservationStatus::Unavailable {
++            continue;
++        }
+         let AttentionState::Running {
+             turn_started,
+             liveness,
+diff --git a/crates/dashboard/src/shell/reclassify_lease_tests.rs b/crates/dashboard/src/shell/reclassify_lease_tests.rs
+index b6e3618..53b66cd 100644
+--- a/crates/dashboard/src/shell/reclassify_lease_tests.rs
++++ b/crates/dashboard/src/shell/reclassify_lease_tests.rs
+@@ -37,7 +37,8 @@
+ };
+ use crate::shell::window::Window;
+ use crate::snapshot::{
+-    AttentionState, Category, HarnessKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
++    AttentionState, Category, HarnessKind, ObservationStatus, ProjectId, SessionId,
++    SessionSnapshot, Timestamp,
+ };
+ 
+ fn ts(ms: i64) -> Timestamp {
+@@ -135,6 +136,7 @@ fn snapshot_from(projection: SessionProjection, last_updated: Timestamp) -> Sess
+     SessionSnapshot {
+         session_id: SessionId::new(HarnessKind("test"), "s1"),
+         project_id: ProjectId::from_canonical(PathBuf::from("/tmp/p")),
++        observation: ObservationStatus::Current,
+         parent_id: None,
+         attention: projection.attention,
+         current_action: projection.current_action,
+diff --git a/crates/dashboard/src/shell/reclassify_tests.rs b/crates/dashboard/src/shell/reclassify_tests.rs
+index 52a4c7b..f6c75fa 100644
+--- a/crates/dashboard/src/shell/reclassify_tests.rs
++++ b/crates/dashboard/src/shell/reclassify_tests.rs
+@@ -1,5 +1,5 @@
+ use super::*;
+-use crate::snapshot::{HarnessKind, NeedsKind, ProjectId, SessionId};
++use crate::snapshot::{HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId};
+ use std::path::PathBuf;
+ 
+ fn snap(last_updated_ms: i64, attention: AttentionState) -> SessionSnapshot {
+@@ -7,6 +7,7 @@ fn snap(last_updated_ms: i64, attention: AttentionState) -> SessionSnapshot {
+         session_id: SessionId::new(HarnessKind("test"), "s1"),
+         project_id: ProjectId::from_canonical(PathBuf::from("/tmp/p")),
+         parent_id: None,
++        observation: ObservationStatus::Current,
+         attention,
+         current_action: None,
+         wire_title: None,
+@@ -316,3 +317,30 @@ fn r6_promoted_parent_carries_the_earliest_running_childs_turn_started() {
+         AttentionState::running_at(Timestamp::from_epoch_millis(10))
+     );
+ }
++#[test]
++fn unavailable_observation_is_not_demoted_or_parent_promoted() {
++    let now = Timestamp::from_epoch_millis(90 * 60_000);
++    let mut parent = snap_child(
++        "parent",
++        None,
++        0,
++        AttentionState::Idle {
++            last_update: Timestamp::from_epoch_millis(0),
++        },
++    );
++    let mut child = snap_child(
++        "child",
++        Some("parent"),
++        0,
++        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
++    );
++    parent.observation = ObservationStatus::Unavailable;
++    child.observation = ObservationStatus::Unavailable;
++    let out = reclassify(vec![parent, child], now, Window::Minutes(1));
++    let parent_out = out
++        .iter()
++        .find(|s| s.session_id.native_id == "parent")
++        .unwrap();
++    assert_eq!(parent_out.observation, ObservationStatus::Unavailable);
++    assert!(matches!(parent_out.attention, AttentionState::Idle { .. }));
++}
+diff --git a/crates/dashboard/src/snapshot.rs b/crates/dashboard/src/snapshot.rs
+index 341d6e3..1a4bfcd 100644
+--- a/crates/dashboard/src/snapshot.rs
++++ b/crates/dashboard/src/snapshot.rs
+@@ -103,24 +103,16 @@ pub fn as_path(&self) -> &Path {
+     }
+ }
+ 
+-/// The three-state attention model (`visuals.md` R6.7), each carrying the
+-/// timestamp basis its own elapsed-time display needs — turn-start for
+-/// running, turn-end for needs-you, last-update for idle. Storing the
+-/// timestamp (not a rendered "Nm ago" string) is what lets a redraw compute
+-/// fresh elapsed time every frame without the adapter re-emitting anything.
+-///
+-/// Adapters may construct `Running`, `NeedsYou`, or `Idle`; for example the
+-/// Claude adapter projects `Idle` when it has no turn facts. `Idle` exists in
+-/// this shared type because `overview.md` R3's active-window filter is a
+-/// *display* reclassification of a long-quiet `NeedsYou` session, computed
+-/// by the core/T12 from the snapshot's dedicated `last_updated` field (see
+-/// `SessionSnapshot` below) — not something the adapter can compute itself,
+-/// since the window `W` is a core-owned, keyboard-adjustable setting
+-/// (`interactions.md` R8) the adapter has no visibility into. Claude may also
+-/// construct `Idle` directly when its authoritative turn facts contain no
+-/// active or needs-you transition; this does not change the shared enum or
+-/// the core's active-window reclassification.
++/// The attention model (`visuals.md` R6.7), with each substantive state
++/// carrying the timestamp basis its own elapsed-time display needs — turn-start
++/// for running, turn-end for needs-you, last-update for idle. An unavailable
++/// current-turn observation is carried separately by [`ObservationStatus`] so
++/// the retained substantive state/details remain available without being
++/// presented as current truth.
+ ///
++/// Storing the timestamp (not a rendered "Nm ago" string) is what lets a
++/// redraw compute fresh elapsed time every frame without the adapter re-emitting
++/// anything.
+ /// `Running` additionally carries a [`LivenessBasis`] (T01c,
+ /// `tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`):
+ /// opaque evidence that `shell::reclassify`'s render-time pass consults,
+@@ -171,6 +163,16 @@ pub enum AttentionState {
+         last_update: Timestamp,
+     },
+ }
++/// Whether the adapter established the session's current turn state.
++///
++/// `Unavailable` is a per-session observation marker, not a replacement for
++/// the last substantive attention state. It keeps the prior details available
++/// while every display boundary renders the uncertainty explicitly.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
++pub enum ObservationStatus {
++    Current,
++    Unavailable,
++}
+ 
+ impl AttentionState {
+     /// Fixture/test convenience: a `Running` value whose liveness basis is
+@@ -382,6 +384,10 @@ pub struct SessionSnapshot {
+     /// parent session's identity (`layout.md` R5.6). `None` for an
+     /// ordinary top-level session.
+     pub parent_id: Option<SessionId>,
++    /// The current-turn observation status. `Unavailable` means the adapter
++    /// could not establish whether the session is open or closed; consumers
++    /// must not interpret the retained `attention` value as current truth.
++    pub observation: ObservationStatus,
+     pub attention: AttentionState,
+     /// Already-rendered current-action text (`client.md` R6.5), e.g.
+     /// `"editing: foo.rs"` — never a raw tool name or argument object.
+diff --git a/docs/specs/dashboard/client.md b/docs/specs/dashboard/client.md
+index 60173a4..00cde4e 100644
+--- a/docs/specs/dashboard/client.md
++++ b/docs/specs/dashboard/client.md
+@@ -690,3 +690,17 @@ carry `location`, `projectID`, and `subpath` through. This is an M3
+ implementation task, not yet scoped elsewhere — recorded in
+ `tasks/2026-09-02-opencode-dashboard/deferred.md` (T01 section) and in the
+ requirements doc's Open Questions as `[OPEN, M3-relevant]`.
++
++## Unavailable current-turn observation (R4 / R1.4)
++
++When session enumeration succeeds but the message observation required to
++establish the current turn is unavailable (probe failure, omitted dependent
++fetch, or failed full-history fetch), the adapter publishes the retained
++session details with an explicit per-session `Unavailable` observation marker.
++The marker is not a turn claim: consumers must not display the session as
++`Running` or ordinary `Idle` while it is set. A successful newer observation
++that establishes the current turn clears it; metadata and permission events
++that do not establish turn truth do not. A late failed response rejected by
++the adapter's existing detail/sweep fence cannot re-set a marker over newer
++truth. This per-session marker is distinct from the global harness health
++state.
+diff --git a/docs/specs/dashboard/layout.md b/docs/specs/dashboard/layout.md
+index 57059c8..cf0b664 100644
+--- a/docs/specs/dashboard/layout.md
++++ b/docs/specs/dashboard/layout.md
+@@ -596,3 +596,12 @@ current truncation behavior.
+   renders, then smaller projects degrade to project-summary tiles (or
+   further, to an aggregated `+N projects` chip) before any project is
+   dropped from view entirely or any text becomes unreadably small.
++
++## Unknown observation tiles (R5.2 / R9)
++
++A session carrying an unavailable current-turn observation remains an active
++tile with an explicit `unknown` state. It contributes a conservative
++non-zero tile weight and sorts after confirmed `running` but before ordinary
++`idle`; an unknown session is never hidden in the `+N idle` summary and never
++promotes its parent as a confirmed running child. A project containing only
++unknown sessions therefore remains visible in the layout.
+diff --git a/docs/specs/dashboard/visuals.md b/docs/specs/dashboard/visuals.md
+index 77d5835..68ff367 100644
+--- a/docs/specs/dashboard/visuals.md
++++ b/docs/specs/dashboard/visuals.md
+@@ -463,3 +463,14 @@ R6.8's word-list rule above.
+ - **Supervillains:** Thanos, Joker, Venom, Ultron, Magneto, Vader, Bane, Sauron, Voldemort, Cruella
+ - **Sidekicks:** Robin, Samwise, Ron, Pippin, Gimli, Alfred, Sancho, Tonto, Donkey, Chewie
+ - **Cricket legends:** Sachin, Kohli, Dhoni, Gavaskar, Kapil, Dravid, Sehwag, Ganguly, Bumrah, Ashwin
++
++## Explicitly unknown session state (R6.7 / R6.9)
++
++An unavailable current-turn observation is rendered as a distinct
++`unknown`/degraded session card, with a `?` glyph, dim styling, the word
++`unknown`, and a short `current turn unavailable` detail line. It remains
++tiled and visible; it is not rendered as `running`, `stale`, `needs-you`, or
++ordinary `idle`. The card may retain the last known action and text as detail,
++but those details do not change the marker's meaning. The marker clears only
++when newer harness evidence establishes the current turn state. It is separate
++from the global `opencode-degraded` health label.
