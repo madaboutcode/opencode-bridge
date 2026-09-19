@@ -281,7 +281,7 @@ for this run):
 
 ## Next action
 
-Milestone 4a: T06 (session/active admission subsumption) and T07 (permission-reconcile subsumption) dispatched to coder, gate bare, running in parallel. M4a's real contract(s) wait on both findings plus Ajeesh's scope decision.
+Milestone 4a: T06/T07 both confirm the sweep has two independent roles (admission, permission-reconcile) the reconnect handshake doesn't cover, beyond the staleness role it does replace. Awaiting Ajeesh's scope decision before drafting M4a's real contract(s).
 
 ## Run log
 
@@ -298,3 +298,4 @@ Milestone 4a: T06 (session/active admission subsumption) and T07 (permission-rec
 | 2026-09-19 | Ajeesh approved starting Milestone 2. T05-monotonic-epoch.md sealed (advisor Review Frame attached), gate refine-loop. Dispatched to coder implementer. | decomposition | 2 | this session |
 | 2026-09-19 | Milestone 2 (Monotonic Epoch) signed off by advisor — T05 gate PASS (f6fa8d6), integration seam verified, no deferrals, one calibration finding recorded. | milestone | 2 | this session |
 | 2026-09-19 | M4a scoping gap found: run_reconcile_sweep has 3 roles (staleness, admission, permission-reconcile), plan only accounts for role 1. T06/T07 dispatched to determine if roles 2/3 are subsumed by the reconnect handshake before drafting M4a's real contract. | decomposition | 4a | this session |
+| 2026-09-19 | T06 and T07 both gated PASS: neither new-route admission nor permission-lane reconciliation is subsumed by the M4a reconnect handshake as designed. Both are genuine independent roles of the current sweep. Scope decision going to Ajeesh. | decomposition | 4a | this session |
