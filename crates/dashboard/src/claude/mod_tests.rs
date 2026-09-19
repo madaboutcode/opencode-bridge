@@ -49,11 +49,19 @@ fn envelope(session: &str, event: ClaudeEvent, received_at: u64) -> ClaudeIpcEnv
 }
 
 fn start_envelope(session: &str, received_at: u64) -> ClaudeIpcEnvelope {
+    start_envelope_with_transcript(session, None, received_at)
+}
+
+fn start_envelope_with_transcript(
+    session: &str,
+    transcript_path: Option<&str>,
+    received_at: u64,
+) -> ClaudeIpcEnvelope {
     envelope(
         session,
         ClaudeEvent::SessionStart {
             source: Some(SessionStartSource::Startup),
-            model: None,
+            transcript_path: transcript_path.map(str::to_owned),
         },
         received_at,
     )
@@ -145,15 +153,27 @@ fn stop_envelope(
 fn subagent_start_envelope(
     session: &str,
     agent_id: &str,
-    prompt: &str,
+    agent_type: Option<&str>,
+    received_at: u64,
+) -> ClaudeIpcEnvelope {
+    subagent_start_envelope_with_transcript(session, agent_id, agent_type, None, received_at)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn subagent_start_envelope_with_transcript(
+    session: &str,
+    agent_id: &str,
+    agent_type: Option<&str>,
+    transcript_path: Option<&str>,
     received_at: u64,
 ) -> ClaudeIpcEnvelope {
     envelope(
         session,
         ClaudeEvent::SubagentStart {
             agent_id: agent_id.to_string(),
-            agent_type: None,
-            agent_prompt: prompt.to_string(),
+            agent_type: agent_type.map(str::to_owned),
+            agent_prompt: None,
+            transcript_path: transcript_path.map(str::to_owned),
         },
         received_at,
     )
@@ -181,6 +201,21 @@ fn snapshot_of(event: &SessionEvent) -> &crate::snapshot::SessionSnapshot {
     match event {
         SessionEvent::Snapshot(snapshot) => snapshot,
         SessionEvent::Gone(id) => panic!("expected a snapshot, got Gone({id:?})"),
+    }
+}
+
+/// Asserts `attention` is `Running` with exactly `expected_turn_started` —
+/// deliberately ignoring T01c's opaque `liveness` field, which these tests
+/// never exercised (it always renews with real machine-internal activity,
+/// e.g. `last_activity_at`/an open tool's `started_at`, so it legitimately
+/// differs from a synthetic `AttentionState::running_at` fixture value even
+/// when `turn_started` — the property under test here — correctly does not).
+fn assert_running_at(attention: AttentionState, expected_turn_started: Timestamp, msg: &str) {
+    match attention {
+        AttentionState::Running { turn_started, .. } => {
+            assert_eq!(turn_started, expected_turn_started, "{msg}");
+        }
+        other => panic!("{msg}: expected Running, got {other:?}"),
     }
 }
 
@@ -260,20 +295,17 @@ async fn top_level_lifecycle_reaches_the_shared_machine() {
     assert_eq!(started.created_at, Timestamp::from_epoch_millis(R1 as i64));
 
     let prompted = snapshot_of(&event_rx.recv().await.unwrap()).clone();
-    assert_eq!(
+    assert_running_at(
         prompted.attention,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(R2 as i64)
-        }
+        Timestamp::from_epoch_millis(R2 as i64),
+        "the turn's display basis must be its own start time",
     );
 
     let tool_started = snapshot_of(&event_rx.recv().await.unwrap()).clone();
-    assert_eq!(
+    assert_running_at(
         tool_started.attention,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(R2 as i64)
-        },
-        "an ordinary open tool does not change the turn's own display basis"
+        Timestamp::from_epoch_millis(R2 as i64),
+        "an ordinary open tool does not change the turn's own display basis",
     );
     assert_eq!(
         tool_started.current_action.as_deref(),
@@ -281,11 +313,10 @@ async fn top_level_lifecycle_reaches_the_shared_machine() {
     );
 
     let tool_finished = snapshot_of(&event_rx.recv().await.unwrap()).clone();
-    assert_eq!(
+    assert_running_at(
         tool_finished.attention,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(R2 as i64)
-        }
+        Timestamp::from_epoch_millis(R2 as i64),
+        "a finished tool does not change the turn's own display basis",
     );
 
     let stopped = snapshot_of(&event_rx.recv().await.unwrap()).clone();
@@ -322,7 +353,7 @@ async fn subagent_route_binds_child_identity_and_shares_project() {
     tx.send(subagent_start_envelope(
         "sess-1",
         "agent-a",
-        "investigate",
+        Some("worker"),
         R2,
     ))
     .unwrap();
@@ -337,6 +368,11 @@ async fn subagent_route_binds_child_identity_and_shares_project() {
     assert_eq!(child.session_id, SessionId::new(KIND, "sess-1:agent-a"));
     assert_eq!(child.parent_id, Some(SessionId::new(KIND, "sess-1")));
     assert_eq!(child.project_id, top.project_id);
+    assert_eq!(
+        child.wire_title.as_deref(),
+        Some("worker"),
+        "agent_type from SubagentStart becomes wire_title"
+    );
 
     let gone = event_rx.recv().await.unwrap();
     assert_eq!(
@@ -395,12 +431,10 @@ async fn ask_user_question_start_then_answer_round_trips_through_needs_you() {
     );
 
     let answered = snapshot_of(&event_rx.recv().await.unwrap()).clone();
-    assert_eq!(
+    assert_running_at(
         answered.attention,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(R2 as i64)
-        },
-        "the matching PostToolUse closes the tool and clears the correlated wait"
+        Timestamp::from_epoch_millis(R2 as i64),
+        "the matching PostToolUse closes the tool and clears the correlated wait",
     );
 
     assert_eq!(event_rx.recv().await, None);
@@ -470,7 +504,7 @@ async fn open_turn_heartbeats_through_the_adapter() {
         .unwrap();
 
     let _started = event_rx.recv().await.unwrap();
-    let _prompted = event_rx.recv().await.unwrap();
+    let prompted = snapshot_of(&event_rx.recv().await.unwrap()).clone();
 
     // Up to two polling periods (see the doc comment above) plus a margin
     // for wall-clock jitter from the hundreds of other tests this shares a
@@ -481,11 +515,9 @@ async fn open_turn_heartbeats_through_the_adapter() {
         .expect("sink still open");
     let heartbeat = snapshot_of(&heartbeat).clone();
     assert_eq!(
-        heartbeat.attention,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(R2 as i64)
-        },
-        "a heartbeat republishes the complete current projection, unchanged"
+        heartbeat.attention, prompted.attention,
+        "a heartbeat republishes the complete current projection, unchanged \
+         (including T01c's opaque liveness basis, not just turn_started)"
     );
 
     drop(tx);

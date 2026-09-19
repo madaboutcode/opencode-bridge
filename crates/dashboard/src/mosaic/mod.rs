@@ -264,7 +264,13 @@ pub fn draw(
     }
 }
 
-fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
+/// `pub(crate)` (not module-private) so `json_stream::dto::build_snapshot`
+/// can reuse this exact TUI aggregate-counting rule for `layout.counts`
+/// (`tasks/2026-09-18-agentgrid-json-state-stream.requirements.md` R29 —
+/// "same aggregate semantics as the TUI") rather than re-deriving it. Pure
+/// visibility change; the function's own logic and this module's other
+/// behavior are unchanged.
+pub(crate) fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
     let mut hc = HeaderCounts::default();
     for project in projects {
         hc.projects += 1;
@@ -278,7 +284,14 @@ fn compute_header_counts(projects: &[ProjectView]) -> HeaderCounts {
                 // (`block.rs`'s `Bucket::Permission`).
                 State::NeedsYou | State::Permission => hc.need += 1,
                 State::Running => hc.run += 1,
-                State::Idle => hc.idle += 1,
+                // Stale is folded into the header's `idle` aggregate rather
+                // than getting its own `HeaderCounts` field: from a "how
+                // many sessions actually need me" bird's-eye count, a
+                // lease-expired/unconfirmed session costs the same
+                // attention as a genuinely idle one. It still renders its
+                // own distinct tile (`block.rs`'s `Bucket::Stale`) — only
+                // this aggregate header count leaves the two indistinguishable.
+                State::Stale | State::Idle => hc.idle += 1,
             }
         }
     }

@@ -45,6 +45,8 @@ pub(crate) fn materialize_publication(
                 attention: projection.attention,
                 current_action: projection.current_action.clone(),
                 wire_title: projection.wire_title.clone(),
+                model: projection.model.clone(),
+                usage: projection.usage,
                 final_assistant_text: projection.final_assistant_text.clone(),
                 last_user_prompt: projection.last_user_prompt.clone(),
                 files_touched: projection.files_touched.clone(),

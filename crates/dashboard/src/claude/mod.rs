@@ -58,8 +58,17 @@
 //!
 //! DOES NOT:
 //!   - Own the listener, configuration, persistence, session control, or
-//!     authenticated completeness claims, and never reads transcripts or
-//!     touches Claude configuration.
+//!     authenticated completeness claims, and never touches Claude
+//!     configuration.
+//!   - Open a transcript file itself. `transcript_path` is a field this
+//!     module's typed envelope carries like any other (`hook::ClaudeEvent::
+//!     SessionStart`/`SubagentStart`, `tasks/2026-09-16-session-metadata/
+//!     design.md` P2); opening it and folding its facts into a companion
+//!     `SessionMetadataUpdated` event is entirely the sealed
+//!     [`mapper::ClaudeIngressMapper`]'s private business (see its own
+//!     CONTRACT and `claude::transcript_tail`/`transcript_decode`/
+//!     `transcript_state`) — this loop still just routes envelopes through
+//!     `map_and_publish`.
 //!   - Widen or bypass the sealed T05 mapper/T04 registry/publication APIs —
 //!     this module calls only their public handoffs.
 
@@ -68,6 +77,9 @@ pub mod command;
 pub mod hook;
 pub mod listener;
 mod mapper;
+mod transcript_decode;
+mod transcript_state;
+mod transcript_tail;
 pub mod wire;
 
 use std::path::Path;
@@ -80,7 +92,7 @@ use crate::adapter::{HarnessAdapter, SessionEvent};
 use crate::project_identity::{DirResolver, GitDirResolver, ProjectIdentityCache};
 use crate::session_state::{
     Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
-    HEARTBEAT_INTERVAL,
+    HEARTBEAT_INTERVAL, MAX_LIFETIME_MILLIS,
 };
 use crate::snapshot::{HarnessKind, ProjectId, SessionId, Timestamp};
 
@@ -97,7 +109,7 @@ pub use hook::{
     ClaudeIpcEnvelope, DeliveryOutcome, DropReason, EnvelopeSerializeError, ParseOutcome,
     ReceivedAt, SessionEndReason, SessionStartSource, ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN,
     MAX_ENVELOPE_BYTES, MAX_FIELD_BYTES, MAX_HOOK_INPUT_BYTES, MAX_LABEL_LEN, MAX_SESSION_ID_LEN,
-    TRUNCATION_MARKER,
+    MAX_TRANSCRIPT_PATH_LEN, TRUNCATION_MARKER,
 };
 
 /// The public T03 wire decoder T04 calls after reading one socket line.
@@ -275,8 +287,21 @@ fn ensure_route(
     let created_at =
         Timestamp::from_epoch_millis(envelope.record.received_at.epoch_millis() as i64);
     let key = registry.allocate_key();
+    // When the first event for a subagent is SubagentStart, carry the
+    // harness-provided agent_type as the session's wire_title so the
+    // dashboard renders it instead of a generated nickname.
+    let descriptor = match &envelope.record.event {
+        ClaudeEvent::SubagentStart { agent_type, .. } => Descriptor {
+            wire_title: agent_type.clone(),
+        },
+        _ => Descriptor::default(),
+    };
+    // Claude's hooks are push-only: a lost hook is otherwise unobservable,
+    // so this route keeps the per-session liveness lease that expires an
+    // unconfirmed Running badge to Stale (`session_state::registry::
+    // SessionRegistry::admit_with_key`'s own doc comment).
     if registry
-        .admit_with_key(key, Descriptor::default(), created_at)
+        .admit_with_key(key, descriptor, created_at, Some(MAX_LIFETIME_MILLIS))
         .is_err()
     {
         return false;

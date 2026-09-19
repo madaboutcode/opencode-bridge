@@ -9,17 +9,19 @@
 //! as a known cost, not yet measured against this render path's real
 //! frame budget.
 //!
-//! Session blocks only ever render `State::Running`, a "waiting" bucket
-//! (`State::Question`/`State::NeedsYou` collapsed together), or `State::
-//! Permission`'s own bucket (distinct color/glyph/word, `visuals.md`
-//! R6.7's permission sub-state — see `Bucket` below): `State::Idle` never
-//! reaches here, because `layout::build_region` already excludes idle
-//! sessions from tiling (they fold into the frame border's `+N` instead),
-//! and `view::build_projects` already drops idle *subagents* from a
-//! parent's `subs` list. `resolve_bucket` below still matches on the full
-//! `State` enum rather than special-casing that away, so a future
-//! four-state or five-state model change fails loudly here (a new arm to
-//! add) instead of silently mis-coloring a state nobody anticipated.
+//! Session blocks only ever render `State::Running`, `State::Stale` (a
+//! `Running` badge whose lease expired unconfirmed — `tasks/2026-09-10-
+//! liveness-lease/PLAN.md` follow-up — still tiled, unlike `Idle`), a
+//! "waiting" bucket (`State::Question`/`State::NeedsYou` collapsed
+//! together), or `State::Permission`'s own bucket (distinct color/glyph/
+//! word, `visuals.md` R6.7's permission sub-state — see `Bucket` below):
+//! `State::Idle` never reaches here, because `layout::build_region` already
+//! excludes idle sessions from tiling (they fold into the frame border's
+//! `+N` instead), and `view::build_projects` already drops idle *subagents*
+//! from a parent's `subs` list. `resolve_bucket` below still matches on the
+//! full `State` enum rather than special-casing that away, so a future
+//! state-model change fails loudly here (a new arm to add) instead of
+//! silently mis-coloring a state nobody anticipated.
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -57,6 +59,12 @@ enum Bucket {
     Waiting,
     Running,
     Permission,
+    /// A `Running` badge whose per-session liveness lease expired with no
+    /// honest close evidence (`view::State::Stale`'s own doc comment) — the
+    /// one bucket in this enum whose state does reach this function, unlike
+    /// `State::Idle` (see the module doc): `layout::build_region`'s tiling
+    /// filters only ever exclude `State::Idle`, never `State::Stale`.
+    Stale,
 }
 
 fn resolve_bucket(state: State) -> Bucket {
@@ -64,6 +72,7 @@ fn resolve_bucket(state: State) -> Bucket {
         State::Question | State::NeedsYou => Bucket::Waiting,
         State::Permission => Bucket::Permission,
         State::Running => Bucket::Running,
+        State::Stale => Bucket::Stale,
         State::Idle => {
             // FALLBACK-OK: unreachable under the current call graph (see
             // module doc) — `layout::build_region` never tiles an idle
@@ -81,6 +90,7 @@ fn bucket_color(bucket: Bucket) -> ratatui::style::Color {
         Bucket::Waiting => palette::STATUS_NEEDS_YOU,
         Bucket::Running => palette::STATUS_RUNNING,
         Bucket::Permission => palette::STATUS_PERMISSION,
+        Bucket::Stale => palette::STATUS_STALE,
     }
 }
 
@@ -162,6 +172,7 @@ fn bucket_word(bucket: Bucket) -> &'static str {
         Bucket::Waiting => "waiting",
         Bucket::Running => "running",
         Bucket::Permission => "permission",
+        Bucket::Stale => "stale",
     }
 }
 
@@ -174,6 +185,9 @@ fn bucket_glyph(bucket: Bucket, tick: usize) -> &'static str {
         Bucket::Waiting => "●",
         Bucket::Running => palette::running_glyph(tick),
         Bucket::Permission => palette::permission_glyph(),
+        // Static, not animated (unlike Running's spinner): a stale badge is
+        // deliberately not "in motion" — nothing is confirmed happening.
+        Bucket::Stale => "?",
     }
 }
 
@@ -551,6 +565,10 @@ pub(super) fn render(
         // Waiting.
         Bucket::Waiting | Bucket::Permission => bucket_color(bucket),
         Bucket::Running => palette::TEXT_PRIMARY,
+        // Stale gets its own dim title color too — a lease-expired badge
+        // that still looked TEXT_PRIMARY next to a dim stripe would read as
+        // a rendering inconsistency, not a deliberate "uncertain" state.
+        Bucket::Stale => bucket_color(bucket),
     };
     left_len += title_shown.chars().count();
     left_spans.push(Span::styled(
@@ -601,6 +619,16 @@ pub(super) fn render(
     }
 
     match bucket {
+        Bucket::Stale => {
+            if remaining > 0 {
+                let line = Line::from(vec![dim(format!("stale for {}", s.age))]);
+                hanging.push(Hanging {
+                    line,
+                    kind: "stale-notice",
+                });
+                remaining -= 1;
+            }
+        }
         Bucket::Running => {
             if remaining > 0 {
                 if let Some(action) = &s.action {

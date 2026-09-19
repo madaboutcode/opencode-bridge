@@ -10,6 +10,8 @@ fn snap(last_updated_ms: i64, attention: AttentionState) -> SessionSnapshot {
         attention,
         current_action: None,
         wire_title: None,
+        model: None,
+        usage: None,
         final_assistant_text: None,
         last_user_prompt: None,
         files_touched: vec![],
@@ -42,17 +44,13 @@ fn a_stale_parent_with_a_fresh_child_stays_active() {
         "parent",
         None,
         2 * 60_000, // 88 minutes ago
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     let child = snap_child(
         "child",
         Some("parent"),
         87 * 60_000, // 3 minutes ago
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(87 * 60_000),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(87 * 60_000)),
     );
     let out = reclassify(vec![parent, child], now, Window::Minutes(15));
     let parent_out = out
@@ -82,17 +80,13 @@ fn a_parent_with_only_stale_children_still_goes_idle() {
         "parent",
         None,
         2 * 60_000, // 88 minutes ago
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     let child = snap_child(
         "child",
         Some("parent"),
         2 * 60_000, // also 88 minutes ago — no fresh child to rescue it
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     let out = reclassify(vec![parent, child], now, Window::Minutes(15));
     let parent_out = out
@@ -112,17 +106,13 @@ fn a_childs_own_classification_ignores_its_parents_freshness() {
         "parent",
         None,
         87 * 60_000, // fresh: 3 minutes ago
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(87 * 60_000),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(87 * 60_000)),
     );
     let child = snap_child(
         "child",
         Some("parent"),
         2 * 60_000, // stale: 88 minutes ago
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     let out = reclassify(vec![parent, child], now, Window::Minutes(15));
     let child_out = out
@@ -151,9 +141,7 @@ fn session_inside_window_is_left_alone() {
     let now = Timestamp::from_epoch_millis(5 * 60_000);
     let s = snap(
         0,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     let out = reclassify(vec![s], now, Window::Minutes(10));
     assert!(matches!(out[0].attention, AttentionState::Running { .. }));
@@ -166,9 +154,7 @@ fn exactly_at_the_boundary_is_still_active_not_idle() {
     let now = Timestamp::from_epoch_millis(10 * 60_000);
     let s = snap(
         0,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
     );
     let out = reclassify(vec![s], now, Window::Minutes(10));
     assert!(matches!(out[0].attention, AttentionState::Running { .. }));
@@ -206,9 +192,7 @@ fn r6_needs_you_parent_with_a_running_child_is_displayed_running() {
         "child",
         Some("parent"),
         0,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(5),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(5)),
     );
     let out = reclassify(vec![parent, child], now, Window::All);
     let parent_out = out
@@ -286,9 +270,7 @@ fn r6_overrides_window_demotion_to_idle() {
         "child",
         Some("parent"),
         87 * 60_000, // 3 minutes ago — inside the window
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(87 * 60_000),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(87 * 60_000)),
     );
     let out = reclassify(vec![parent, child], now, Window::Minutes(15));
     let parent_out = out
@@ -316,17 +298,13 @@ fn r6_promoted_parent_carries_the_earliest_running_childs_turn_started() {
         "child_a",
         Some("parent"),
         0,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(50),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(50)),
     );
     let child_b = snap_child(
         "child_b",
         Some("parent"),
         0,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(10),
-        },
+        AttentionState::running_at(Timestamp::from_epoch_millis(10)),
     );
     let out = reclassify(vec![parent, child_a, child_b], now, Window::All);
     let parent_out = out
@@ -335,8 +313,6 @@ fn r6_promoted_parent_carries_the_earliest_running_childs_turn_started() {
         .unwrap();
     assert_eq!(
         parent_out.attention,
-        AttentionState::Running {
-            turn_started: Timestamp::from_epoch_millis(10)
-        }
+        AttentionState::running_at(Timestamp::from_epoch_millis(10))
     );
 }

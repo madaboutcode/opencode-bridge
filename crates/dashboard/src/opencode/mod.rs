@@ -192,12 +192,8 @@ impl HarnessAdapter for OpencodeAdapter {
                 sink.clone(),
                 health.clone(),
             ));
-            let sse_handle = tokio::spawn(run_sse_loop(
-                client,
-                shared.clone(),
-                sink.clone(),
-                health,
-            ));
+            let sse_handle =
+                tokio::spawn(run_sse_loop(client, shared.clone(), sink.clone(), health));
             let heartbeat_handle = tokio::spawn(run_heartbeat_loop(shared, sink));
 
             let _ = tokio::join!(sweep_handle, sse_handle, heartbeat_handle);
@@ -697,13 +693,7 @@ fn commit_and_signal(
         ..
     } = &mut *runtime;
     let mut enqueue = |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
-    match mapper.publish_output(
-        registry,
-        shell,
-        normalized,
-        Instant::now(),
-        &mut enqueue,
-    ) {
+    match mapper.publish_output(registry, shell, normalized, Instant::now(), &mut enqueue) {
         Ok(_) => false,
         Err(HandoffError::Sink(SinkClosed)) => {
             log_category("stopped (sink closed)");
@@ -735,9 +725,13 @@ fn admit_route(runtime: &mut Runtime, native_id: &str, info: &SessionInfo, re_ad
     let descriptor = Descriptor {
         wire_title: info.title.clone(),
     };
+    // OpenCode's persistent SSE stream is trusted to report every tool/turn
+    // completion, so this route carries no lease timeout: a healthy stream
+    // never leaves a Running badge unconfirmed (`session_state::registry::
+    // SessionRegistry::admit_with_key`'s own doc comment).
     if runtime
         .registry
-        .admit_with_key(key, descriptor, created_at)
+        .admit_with_key(key, descriptor, created_at, None)
         .is_err()
     {
         return false;

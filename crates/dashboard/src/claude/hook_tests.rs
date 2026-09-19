@@ -16,8 +16,12 @@ fn accepted(outcome: ParseOutcome) -> ClaudeHookRecord {
 }
 
 /// Builds a minimal valid payload for `event_name` plus `fields`, always
-/// including `session_id`/`cwd` and a `transcript_path` sentinel that
-/// must never survive parsing.
+/// including `session_id`/`cwd`. Neither `transcript_path` nor
+/// `agent_transcript_path` is injected by default (unlike before
+/// 2026-09-16): the first now legitimately survives on two of the fifteen
+/// event kinds, so a blanket sentinel used by every other test in this file
+/// would assert a fact those tests don't care about. Tests that care about
+/// either field pass it explicitly via `fields`.
 fn payload(event_name: &str, fields: &[(&str, Value)]) -> String {
     let mut map = Map::new();
     map.insert("hook_event_name".into(), Value::from(event_name));
@@ -26,14 +30,6 @@ fn payload(event_name: &str, fields: &[(&str, Value)]) -> String {
         Value::from("00000000-0000-0000-0000-000000000000"),
     );
     map.insert("cwd".into(), Value::from("/work/project"));
-    map.insert(
-        "transcript_path".into(),
-        Value::from("/work/project/.claude/transcript.jsonl"),
-    );
-    map.insert(
-        "agent_transcript_path".into(),
-        Value::from("/work/project/.claude/agent-transcript.jsonl"),
-    );
     for (key, value) in fields {
         map.insert((*key).into(), value.clone());
     }
@@ -50,15 +46,9 @@ fn drop_reason(input: &str) -> DropReason {
 // -- Round trips: each of the 12 events keeps its own R14 fields ---------
 
 #[test]
-fn session_start_round_trips_source_and_model() {
+fn session_start_round_trips_source() {
     let record = accepted(parse_hook_input(
-        &payload(
-            "SessionStart",
-            &[
-                ("source", Value::from("startup")),
-                ("model", Value::from("claude-sonnet")),
-            ],
-        ),
+        &payload("SessionStart", &[("source", Value::from("startup"))]),
         RECEIVED,
     ));
     assert_eq!(record.session_id, "00000000-0000-0000-0000-000000000000");
@@ -67,12 +57,12 @@ fn session_start_round_trips_source_and_model() {
         record.event,
         ClaudeEvent::SessionStart {
             source: Some(SessionStartSource::Startup),
-            model: Some("claude-sonnet".to_string()),
+            transcript_path: None,
         }
     );
 
     let wire = serialize_envelope(&record).unwrap();
-    assert!(wire.contains("claude-sonnet"));
+    assert!(wire.contains("startup"));
     assert!(!wire.contains("transcript"));
 }
 
@@ -83,14 +73,14 @@ fn session_start_optional_fields_may_be_absent_or_null() {
         absent.event,
         ClaudeEvent::SessionStart {
             source: None,
-            model: None
+            transcript_path: None,
         }
     );
 
     let null = accepted(parse_hook_input(
         &payload(
             "SessionStart",
-            &[("source", Value::Null), ("model", Value::Null)],
+            &[("source", Value::Null), ("transcript_path", Value::Null)],
         ),
         RECEIVED,
     ));
@@ -98,7 +88,97 @@ fn session_start_optional_fields_may_be_absent_or_null() {
         null.event,
         ClaudeEvent::SessionStart {
             source: None,
-            model: None
+            transcript_path: None,
+        }
+    );
+}
+
+#[test]
+fn session_start_round_trips_transcript_path() {
+    let record = accepted(parse_hook_input(
+        &payload(
+            "SessionStart",
+            &[(
+                "transcript_path",
+                Value::from("/home/u/.claude/projects/-w/sess.jsonl"),
+            )],
+        ),
+        RECEIVED,
+    ));
+    assert_eq!(
+        record.event,
+        ClaudeEvent::SessionStart {
+            source: None,
+            transcript_path: Some("/home/u/.claude/projects/-w/sess.jsonl".to_string()),
+        }
+    );
+}
+
+/// `claude.md` R14/R15's "(path)" field-drop rule: unlike every other
+/// oversized or empty field in this module, an out-of-bounds
+/// `transcript_path` drops only itself — the event, and its other fields,
+/// still cross intact. Never truncated (see the "may not be truncated"
+/// contract note): `bounded_text` is never applied to this field.
+#[test]
+fn oversized_or_empty_transcript_path_drops_only_the_field() {
+    let oversized = "/".repeat(MAX_TRANSCRIPT_PATH_LEN + 1);
+    for value in [Value::from(oversized.as_str()), Value::from("")] {
+        let record = accepted(parse_hook_input(
+            &payload(
+                "SessionStart",
+                &[
+                    ("source", Value::from("startup")),
+                    ("transcript_path", value),
+                ],
+            ),
+            RECEIVED,
+        ));
+        assert_eq!(
+            record.event,
+            ClaudeEvent::SessionStart {
+                source: Some(SessionStartSource::Startup),
+                transcript_path: None,
+            },
+            "an out-of-bounds transcript_path must drop only itself"
+        );
+    }
+
+    // Exactly at the bound still survives.
+    let bounded = "/".repeat(MAX_TRANSCRIPT_PATH_LEN);
+    let record = accepted(parse_hook_input(
+        &payload("SessionStart", &[("transcript_path", Value::from(bounded))]),
+        RECEIVED,
+    ));
+    assert!(matches!(
+        record.event,
+        ClaudeEvent::SessionStart {
+            transcript_path: Some(_),
+            ..
+        }
+    ));
+}
+
+/// R14/R15's "(path)" field-drop rule: unlike every other typed field in
+/// this module, a wrong JSON type is not a reason to drop the whole event —
+/// it drops only this one field, the same as an out-of-bounds or empty
+/// value.
+#[test]
+fn transcript_path_of_the_wrong_json_type_drops_only_the_field() {
+    let record = accepted(parse_hook_input(
+        &payload(
+            "SessionStart",
+            &[
+                ("source", Value::from("startup")),
+                ("transcript_path", Value::from(5)),
+            ],
+        ),
+        RECEIVED,
+    ));
+    assert_eq!(
+        record.event,
+        ClaudeEvent::SessionStart {
+            source: Some(SessionStartSource::Startup),
+            transcript_path: None,
         }
     );
 }
@@ -785,14 +865,15 @@ fn subagent_start_round_trips_identity_and_prompt() {
         ClaudeEvent::SubagentStart {
             agent_id: "agent-42".to_string(),
             agent_type: Some("general-purpose".to_string()),
-            agent_prompt: "investigate the flaky test".to_string(),
+            agent_prompt: Some("investigate the flaky test".to_string()),
+            transcript_path: None,
         }
     );
     assert_eq!(record.event.agent_id(), Some("agent-42"));
 }
 
 #[test]
-fn subagent_start_requires_agent_id_and_prompt() {
+fn subagent_start_requires_agent_id() {
     assert_eq!(
         drop_reason(&payload(
             "SubagentStart",
@@ -800,9 +881,48 @@ fn subagent_start_requires_agent_id_and_prompt() {
         )),
         DropReason::MalformedInput
     );
+}
+
+#[test]
+fn subagent_start_accepts_without_agent_prompt() {
+    let record = accepted(parse_hook_input(
+        &payload("SubagentStart", &[("agent_id", Value::from("a"))]),
+        RECEIVED,
+    ));
     assert_eq!(
-        drop_reason(&payload("SubagentStart", &[("agent_id", Value::from("a"))])),
-        DropReason::MalformedInput
+        record.event,
+        ClaudeEvent::SubagentStart {
+            agent_id: "a".to_string(),
+            agent_type: None,
+            agent_prompt: None,
+            transcript_path: None,
+        }
+    );
+}
+
+#[test]
+fn subagent_start_round_trips_the_parents_transcript_path() {
+    let record = accepted(parse_hook_input(
+        &payload(
+            "SubagentStart",
+            &[
+                ("agent_id", Value::from("agent-42")),
+                (
+                    "transcript_path",
+                    Value::from("/home/u/.claude/projects/-w/sess.jsonl"),
+                ),
+            ],
+        ),
+        RECEIVED,
+    ));
+    assert_eq!(
+        record.event,
+        ClaudeEvent::SubagentStart {
+            agent_id: "agent-42".to_string(),
+            agent_type: None,
+            agent_prompt: None,
+            transcript_path: Some("/home/u/.claude/projects/-w/sess.jsonl".to_string()),
+        }
     );
 }
 
@@ -1325,76 +1445,116 @@ fn envelope_omits_rejected_and_absent_fields_for_every_event_kind() {
     );
 }
 
+/// All fifteen R13 event names, in the same order the pre-2026-09-16
+/// version of this suite's single leak-guard test used.
+const ALL_FIFTEEN_EVENT_NAMES: [&str; 15] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "PermissionDenied",
+    "Elicitation",
+    "ElicitationResult",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop",
+    "SessionEnd",
+];
+
+/// The minimal required fields for `name`, shared by both leak-guard tests
+/// below so each only has to add the one field it's actually checking.
+fn required_fields_for(name: &str) -> Vec<(&'static str, Value)> {
+    match name {
+        "PreToolUse" | "PermissionRequest" => vec![
+            ("tool_name", Value::from("Edit")),
+            ("tool_use_id", Value::from("c")),
+            ("tool_input", serde_json::json!({})),
+        ],
+        "PostToolUse" => vec![
+            ("tool_name", Value::from("Edit")),
+            ("tool_use_id", Value::from("c")),
+            ("tool_input", serde_json::json!({})),
+            ("tool_response", Value::from("ok")),
+        ],
+        "PostToolUseFailure" => vec![
+            ("tool_name", Value::from("Edit")),
+            ("tool_use_id", Value::from("c")),
+            ("tool_input", serde_json::json!({})),
+            ("error", Value::from("boom")),
+        ],
+        "PermissionDenied" => vec![
+            ("tool_name", Value::from("Edit")),
+            ("tool_use_id", Value::from("c")),
+            ("denial_reason", Value::from("no")),
+        ],
+        "Elicitation" => vec![
+            ("tool_use_id", Value::from("c")),
+            ("server_name", Value::from("mcp")),
+            ("elicitation_request", Value::from("confirm?")),
+        ],
+        "ElicitationResult" => vec![
+            ("tool_use_id", Value::from("c")),
+            ("server_name", Value::from("mcp")),
+            ("user_response", Value::from("yes")),
+        ],
+        "UserPromptSubmit" => vec![("prompt", Value::from("hi"))],
+        "Notification" => vec![("message", Value::from("hi"))],
+        "Stop" => vec![("last_assistant_message", Value::from("done"))],
+        "SubagentStart" => vec![("agent_id", Value::from("a"))],
+        "SubagentStop" => vec![
+            ("agent_id", Value::from("a")),
+            ("last_assistant_message", Value::from("done")),
+        ],
+        _ => vec![],
+    }
+}
+
+/// `agent_transcript_path` is unaffected by the 2026-09-16 spec amendment:
+/// it still never crosses on any event, including `SubagentStop`, the one
+/// event whose real hook payload actually carries it. This is the half of
+/// the old `transcript_paths_never_survive_any_event_kind` test that is
+/// still true for every one of the fifteen event kinds.
 #[test]
-fn transcript_paths_never_survive_any_event_kind() {
-    for name in [
-        "SessionStart",
-        "UserPromptSubmit",
-        "PreToolUse",
-        "PostToolUse",
-        "PostToolUseFailure",
-        "PermissionRequest",
-        "PermissionDenied",
-        "Elicitation",
-        "ElicitationResult",
-        "Notification",
-        "Stop",
-        "StopFailure",
-        "SubagentStart",
-        "SubagentStop",
-        "SessionEnd",
-    ] {
-        let fields: &[(&str, Value)] = match name {
-            "PreToolUse" | "PermissionRequest" => &[
-                ("tool_name", Value::from("Edit")),
-                ("tool_use_id", Value::from("c")),
-                ("tool_input", serde_json::json!({})),
-            ],
-            "PostToolUse" => &[
-                ("tool_name", Value::from("Edit")),
-                ("tool_use_id", Value::from("c")),
-                ("tool_input", serde_json::json!({})),
-                ("tool_response", Value::from("ok")),
-            ],
-            "PostToolUseFailure" => &[
-                ("tool_name", Value::from("Edit")),
-                ("tool_use_id", Value::from("c")),
-                ("tool_input", serde_json::json!({})),
-                ("error", Value::from("boom")),
-            ],
-            "PermissionDenied" => &[
-                ("tool_name", Value::from("Edit")),
-                ("tool_use_id", Value::from("c")),
-                ("denial_reason", Value::from("no")),
-            ],
-            "Elicitation" => &[
-                ("tool_use_id", Value::from("c")),
-                ("server_name", Value::from("mcp")),
-                ("elicitation_request", Value::from("confirm?")),
-            ],
-            "ElicitationResult" => &[
-                ("tool_use_id", Value::from("c")),
-                ("server_name", Value::from("mcp")),
-                ("user_response", Value::from("yes")),
-            ],
-            "UserPromptSubmit" => &[("prompt", Value::from("hi"))],
-            "Notification" => &[("message", Value::from("hi"))],
-            "Stop" => &[("last_assistant_message", Value::from("done"))],
-            "SubagentStart" => &[
-                ("agent_id", Value::from("a")),
-                ("agent_prompt", Value::from("go")),
-            ],
-            "SubagentStop" => &[
-                ("agent_id", Value::from("a")),
-                ("last_assistant_message", Value::from("done")),
-            ],
-            _ => &[],
-        };
-        let record = accepted(parse_hook_input(&payload(name, fields), RECEIVED));
+fn agent_transcript_path_never_survives_any_event_kind() {
+    const SENTINEL_AGENT_TRANSCRIPT_PATH: &str = "/work/project/.claude/agent-transcript.jsonl";
+    for name in ALL_FIFTEEN_EVENT_NAMES {
+        let mut fields = required_fields_for(name);
+        fields.push((
+            "agent_transcript_path",
+            Value::from(SENTINEL_AGENT_TRANSCRIPT_PATH),
+        ));
+        let record = accepted(parse_hook_input(&payload(name, &fields), RECEIVED));
         let wire = serialize_envelope(&record).expect("ordinary envelope must fit");
         assert!(
-            !wire.contains("transcript"),
-            "{name}: transcript path leaked into {wire}"
+            !wire.contains(SENTINEL_AGENT_TRANSCRIPT_PATH),
+            "{name}: agent_transcript_path leaked into {wire}"
+        );
+    }
+}
+
+/// `transcript_path` crosses on exactly `SessionStart` and `SubagentStart`
+/// (`claude.md` R14, amended 2026-09-16) and is still dropped, exactly as
+/// before the amendment, on every other event kind. This is the half of the
+/// old `transcript_paths_never_survive_any_event_kind` test that the
+/// amendment made false for two of the fifteen kinds.
+#[test]
+fn transcript_path_survives_only_on_session_start_and_subagent_start() {
+    const SENTINEL_TRANSCRIPT_PATH: &str = "/work/project/.claude/transcript.jsonl";
+    for name in ALL_FIFTEEN_EVENT_NAMES {
+        let mut fields = required_fields_for(name);
+        fields.push(("transcript_path", Value::from(SENTINEL_TRANSCRIPT_PATH)));
+        let record = accepted(parse_hook_input(&payload(name, &fields), RECEIVED));
+        let wire = serialize_envelope(&record).expect("ordinary envelope must fit");
+        let should_survive = matches!(name, "SessionStart" | "SubagentStart");
+        assert_eq!(
+            wire.contains(SENTINEL_TRANSCRIPT_PATH),
+            should_survive,
+            "{name}: transcript_path survival was {}, expected {should_survive}",
+            wire.contains(SENTINEL_TRANSCRIPT_PATH)
         );
     }
 }

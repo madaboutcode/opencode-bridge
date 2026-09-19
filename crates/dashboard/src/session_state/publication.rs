@@ -66,6 +66,20 @@
 //!     heartbeat eligibility (inherited from `machine.rs`/`registry.rs`);
 //!     a real turn-start event or open tool still heartbeats the projection,
 //!     including that wait.
+//!   - T01b: on every due tick, `heartbeat_tick_inner` re-derives each due
+//!     session's *real* current eligibility against `heartbeat_at`
+//!     (`SessionRegistry::heartbeat_eligible_now`) instead of trusting the
+//!     transition-cached boolean. A session whose lease has genuinely
+//!     expired (real elapsed time past `MAX_LIFETIME_MILLIS`) receives at
+//!     most one corrective `PublicationOutput::Snapshot` — the previous
+//!     cached projection unmodified, with only the outer `freshness_at`
+//!     replaced by `SessionRegistry::displayed_last_updated`'s rule-5
+//!     fallback — then `HeartbeatScheduler::forget` removes it from
+//!     scheduling so it is never revisited without a new real event through
+//!     `registry.apply()`. This re-derivation is a pure read throughout:
+//!     `heartbeat_tick`/`heartbeat_tick_inner` still take `&SessionRegistry`
+//!     only, never acquiring `&mut SessionMachine` access or writing
+//!     `last_activity_at`.
 //!
 //! EXPECTS:
 //!   - Serial calls (one `publish_event`/`heartbeat_tick` at a time) against
@@ -92,10 +106,29 @@
 //!     any harness wire type.
 //!
 //! KNOWN LIMITATIONS:
-//!   - An eligible session's lease stays fresh (state-derived, not proof of
-//!     continued execution) until a terminal removes eligibility; the
-//!     synthetic-publication bound is `<= 2N` per minute for `N` eligible
-//!     sessions (`<= 2048` at the configured `MAX_SESSION_MACHINES`).
+//!   - A genuinely eligible session's synthetic-publication bound is still
+//!     `<= 2N` per minute for `N` eligible sessions (`<= 2048` at the
+//!     configured `MAX_SESSION_MACHINES`).
+//!   - T01b: a session's lease no longer stays fresh indefinitely once
+//!     nothing renews it. `heartbeat_tick_inner` re-derives real
+//!     eligibility on every due session
+//!     (`SessionRegistry::heartbeat_eligible_now`) instead of trusting the
+//!     transition-cached boolean, so a fully silent session's tile leaves
+//!     the active display within `max(MAX_LIFETIME_MILLIS,
+//!     HEARTBEAT_INTERVAL)` of crossing the bound — not "until a terminal
+//!     removes eligibility," this module's pre-T01b limitation. On the tick
+//!     where expiry is first detected, this module enqueues exactly one
+//!     corrective `PublicationOutput::Snapshot` — the unmodified cached
+//!     projection, with only the outer `freshness_at` replaced by
+//!     `SessionRegistry::displayed_last_updated`'s rule-5 fallback — then
+//!     calls `HeartbeatScheduler::forget` so the session is never revisited
+//!     without a new real event through `registry.apply()`. That corrective
+//!     publication's only delta from its predecessor is
+//!     `last_updated`/`freshness_at`, by construction: the projection is
+//!     cloned unmodified and only the outer `PublicationOutput::Snapshot::
+//!     freshness_at` changes — this is what keeps `shell/app.rs`'s
+//!     `differs_ignoring_last_updated` from un-dismissing a dismissed tile
+//!     (`interactions.md` R7.2).
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -118,7 +151,18 @@ pub struct SinkClosed;
 /// no `last_updated`, no wire/layout field — resolving `target` to core
 /// identity and carrying active-window freshness at the core boundary is the
 /// adapter-private publication shell's job, not this module's.
+///
+/// `SessionProjection` grew past clippy's default size budget once the
+/// liveness lease redesign (`tasks/2026-09-10-liveness-lease/contracts/
+/// T01c-attention-honesty.md`) widened `AttentionState::Running` with an
+/// opaque `LivenessBasis`, so clippy flags the size gap against `Gone`. Not
+/// boxed, matching this crate's existing convention for the same lint
+/// (`claude/hook.rs`'s `ParseOutcome`, `opencode/mapper.rs`'s
+/// `RestObservation`): one `PublicationOutput` per publication, no
+/// collection of these and no hot loop, so the allocation clippy is
+/// steering toward would cost more than the size gap it avoids.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum PublicationOutput {
     Snapshot {
         target: SessionKey,
@@ -386,11 +430,19 @@ impl<S: PublicationSink> PublicationShell<S> {
         publish_gone_inner(&mut self.heartbeats, registry, target, enqueue)
     }
 
-    /// One scheduler pass (design §6.2): emits at most one synthetic
-    /// complete snapshot per currently-due, still-eligible session, reusing
-    /// each session's cached projection from `registry` (see `registry.rs`'s
-    /// judgment-call note — never re-derived here). Returns the keys that
-    /// actually published this pass.
+    /// One scheduler pass (design §6.2): for each currently-due session,
+    /// re-derives its real current eligibility against `heartbeat_at`
+    /// (`SessionRegistry::heartbeat_eligible_now`, T01b) rather than
+    /// trusting the transition-cached boolean. Still eligible: emits one
+    /// synthetic complete snapshot reusing the cached projection from
+    /// `registry` (never re-derived otherwise — see `registry.rs`'s
+    /// judgment-call note) at `freshness_at: heartbeat_at`. Genuinely
+    /// expired: emits exactly one corrective snapshot instead — the same
+    /// cached projection unmodified, with `freshness_at` replaced by
+    /// `SessionRegistry::displayed_last_updated`'s rule-5 fallback — then
+    /// forgets the session so it is never scheduled again without a new
+    /// real event. Returns the keys that actually published (republished or
+    /// corrected) this pass.
     pub fn heartbeat_tick(
         &mut self,
         registry: &SessionRegistry,
@@ -557,10 +609,6 @@ where
 {
     let mut fired = Vec::new();
     for key in heartbeats.due_sessions(now) {
-        if !registry.heartbeat_eligible(key) {
-            heartbeats.forget(key);
-            continue;
-        }
         let projection = registry
             .cached_projection(key)
             .expect(
@@ -569,16 +617,42 @@ where
                  judgment-call note)",
             )
             .clone();
-        enqueue(PublicationOutput::Snapshot {
-            target: key,
-            projection,
-            freshness_at: heartbeat_at,
-        })?;
-        crate::logging::log_heartbeat_republish(
-            &key,
-            heartbeats.since_last_real_publication(key, now),
-        );
-        heartbeats.record_publication(key, now, true);
+
+        if registry.heartbeat_eligible_now(key, heartbeat_at) {
+            enqueue(PublicationOutput::Snapshot {
+                target: key,
+                projection,
+                freshness_at: heartbeat_at,
+            })?;
+            crate::logging::log_heartbeat_republish(
+                &key,
+                heartbeats.since_last_real_publication(key, now),
+            );
+            heartbeats.record_publication(key, now, true);
+        } else {
+            // T01b: the scheduler still had this key due (`next_heartbeat_
+            // due` only moves on an apply()-observed transition, never on
+            // elapsed wall-clock time alone -- see the module doc's "why
+            // next_due lives here" note), but re-deriving against real
+            // elapsed time says the lease has genuinely expired. Publish
+            // one final corrective snapshot -- the same cached projection,
+            // unmodified, with only the outer `freshness_at` replaced by
+            // the rule-5 `last_updated` fallback (constraint: this is the
+            // *only* delta from the predecessor) -- then forget this
+            // session so the scheduler never revisits it without a new real
+            // event reaching `registry.apply()`.
+            let corrected_last_updated = registry.displayed_last_updated(key, heartbeat_at).expect(
+                "a due session that was eligible as of its last real \
+                     publication always has an admitted machine to \
+                     re-derive against",
+            );
+            enqueue(PublicationOutput::Snapshot {
+                target: key,
+                projection,
+                freshness_at: corrected_last_updated,
+            })?;
+            heartbeats.forget(key);
+        }
         fired.push(key);
     }
     Ok(fired)

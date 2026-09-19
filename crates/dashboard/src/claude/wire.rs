@@ -41,6 +41,11 @@
 //!     still validated against `MAX_LABEL_LEN` like every other label.
 //!   - The transient `serde_json::Value` never escapes this module and never
 //!     appears in state or logs.
+//!   - `transcript_path` (`claude.md` R14, added 2026-09-16) is re-validated
+//!     against its own path-sized bound on `SessionStart`/`SubagentStart`,
+//!     the same defense-in-depth `hook`'s own labels already get here —
+//!     `hook` never emits a value outside the bound, but this decoder does
+//!     not trust that blindly.
 //!
 //! EXPECTS:
 //!   - The listener to hand [`decode_envelope`] exactly one line (optionally
@@ -60,7 +65,7 @@ use serde_json::Value;
 
 use super::hook::{
     ClaudeEvent, ClaudeIpcEnvelope, ENVELOPE_PROTOCOL_VERSION, MAX_CWD_LEN, MAX_ENVELOPE_BYTES,
-    MAX_LABEL_LEN, MAX_SESSION_ID_LEN,
+    MAX_LABEL_LEN, MAX_SESSION_ID_LEN, MAX_TRANSCRIPT_PATH_LEN,
 };
 
 /// Why a wire line was rejected. Category-only on purpose: the rejected
@@ -181,10 +186,18 @@ fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, De
         return Err(DecodeError::OutOfBounds);
     }
     let valid_label = |value: &str| value.len() <= MAX_LABEL_LEN;
+    // `transcript_path` is sized like `cwd`, not a label (`claude.md` R14's
+    // "(path)" bound) — re-validated here for the same defense-in-depth
+    // reason the labels below are: `hook` never emits a value outside this
+    // bound, but the decoder does not trust that blindly.
+    let valid_transcript_path =
+        |value: &str| !value.trim().is_empty() && value.len() <= MAX_TRANSCRIPT_PATH_LEN;
     let labels_valid = match &record.event {
-        ClaudeEvent::SessionStart { model, .. } => {
-            model.as_ref().map_or(true, |value| valid_label(value))
-        }
+        ClaudeEvent::SessionStart {
+            transcript_path, ..
+        } => transcript_path
+            .as_ref()
+            .map_or(true, |value| valid_transcript_path(value)),
         ClaudeEvent::UserPromptSubmit { .. } => true,
         ClaudeEvent::PreToolUse {
             tool_name,
@@ -273,8 +286,15 @@ fn validate_bounds(envelope: &ClaudeIpcEnvelope) -> Result<ClaudeIpcEnvelope, De
         ClaudeEvent::SubagentStart {
             agent_id,
             agent_type,
+            transcript_path,
             ..
-        } => valid_label(agent_id) && agent_type.as_ref().map_or(true, |value| valid_label(value)),
+        } => {
+            valid_label(agent_id)
+                && agent_type.as_ref().map_or(true, |value| valid_label(value))
+                && transcript_path
+                    .as_ref()
+                    .map_or(true, |value| valid_transcript_path(value))
+        }
         ClaudeEvent::SubagentStop {
             agent_id,
             agent_type,

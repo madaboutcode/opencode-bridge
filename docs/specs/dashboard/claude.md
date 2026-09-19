@@ -8,10 +8,14 @@ cannot poll: the integration seam is a command hook the user adds to their
 own Claude settings, which forwards a strict, bounded lifecycle-and-activity
 envelope over a local Unix socket — the tool being called, its arguments and
 result, the prompt and final assistant text, and subagent identity, each
-individually size-bounded, never the raw transcript. This file specifies
-what a user observes when they configure, use, and remove that capability,
-what agentgrid will and will not claim about Claude sessions, and the
-exact boundary on what may cross from a hook into agentgrid. It is
+individually size-bounded; the raw transcript itself never crosses that
+socket. A narrow, separate exception lets the adapter open a session's own
+transcript file directly, off a path the socket does carry, but only for
+session title/model/token facts, never its content (R14, R17). This file
+specifies what a user observes when they configure, use, and remove that
+capability, what agentgrid will and will not claim about Claude sessions,
+and the exact boundary on what may cross from a hook into agentgrid, and
+on what the adapter may do with it once it has. It is
 the sixth agentgrid spec file; the other five (`overview.md`, `client.md`,
 `layout.md`, `visuals.md`, `interactions.md`) describe the shared
 agentgrid those sessions render into (`docs/specs/CLAUDE.md`'s File
@@ -26,6 +30,12 @@ revised on 2026-09-05 against the published Claude Code hooks reference
 from this repository's own Claude session, which resolves the R13 `[REVIEW]`
 question the T01c baseline could not: every field this spec now allowlists
 is a documented field on the named event's hook payload, not an inference.
+R14/R17 were amended again on 2026-09-16, source
+`tasks/2026-09-16-session-metadata/design.md`, to admit `transcript_path`
+on `SessionStart`/`SubagentStart` for session title, model, and token
+facts — R13's exclusion list was considered and left unchanged (dropping
+`PostModelSwitch` as a model source turned out to make the design simpler,
+not the allowlist wider).
 
 ## Contents
 
@@ -220,7 +230,7 @@ operation of agentgrid's own listener process; and anything about the
 
   | Event | Fields carried |
   |---|---|
-  | `SessionStart` | `source` (closed set), `model` (label) |
+  | `SessionStart` | `source` (closed set), `transcript_path` (path) |
   | `UserPromptSubmit` | `prompt` (bounded) |
   | `PreToolUse` | `tool_name` (label), `tool_use_id` (label), `tool_input` (bounded, serialized), optional `prompt_id` (label), `agent_id` (label), `agent_type` (label) |
   | `PostToolUse` | `tool_name`, `tool_use_id`, `tool_input` (bounded), `tool_response` (bounded JSON value: object or string), optional `prompt_id`, `agent_id`, `agent_type` |
@@ -230,7 +240,7 @@ operation of agentgrid's own listener process; and anything about the
   | `Notification` | `notification_type` (label), `message` (bounded), `prompt_id` (label when present) |
   | `Stop` | `last_assistant_message` (bounded), `agent_id` (label), `agent_type` (label) |
   | `StopFailure` | `error_type` (label) |
-  | `SubagentStart` | `agent_id` (label), `agent_type` (label), `agent_prompt` (bounded) |
+  | `SubagentStart` | `agent_id` (label), `agent_type` (label), `agent_prompt` (bounded), `transcript_path` (path) |
   | `SubagentStop` | `agent_id` (label), `agent_type` (label), `last_assistant_message` (bounded), `stop_reason` (label) |
   | `Elicitation` | `tool_use_id` (label), `server_name` (label), `elicitation_request` (bounded) |
   | `ElicitationResult` | `tool_use_id` (label), `server_name` (label), `user_response` (bounded) |
@@ -265,7 +275,17 @@ operation of agentgrid's own listener process; and anything about the
   the first or create a second UI item. A new ID-correlated wait does replace a
   prior uncorrelated wait because it is the more precise current blocker. A new
   user turn or an explicit turn end retires an uncorrelated wait, but neither
-  closes any tool. Unrelated tool progress does not clear it.
+  closes any tool. Unrelated tool progress does not clear it. A generic
+  notification not joined to a tool never downgrades or restarts a completed
+  turn's terminal verdict of equal or stronger kind: an `idle_prompt` arriving
+  after a turn that ended on a question leaves the question badge and its
+  clock unchanged. A detailed request (`PermissionRequest`, `Elicitation`,
+  `AskUserQuestion`) still replaces it.
+
+  Scenario: Given a turn ended with a question badge, when an `idle_prompt`
+  `Notification` arrives 60 seconds later, then the question badge and its
+  "waiting for" clock remain unchanged — the weaker nudge does not
+  downgrade or restart the stronger question verdict.
 
   Scenario: Given an uncorrelated permission notification remains active, when
   the user begins a new turn, then the old wait clears before the new turn is
@@ -291,13 +311,55 @@ operation of agentgrid's own listener process; and anything about the
 
   Every event also carries `session_id`, `cwd`, the event name
   (`hook_event_name`), `prompt_id` when present, and `received_at` — the local time agentgrid
-  received the event, never a Claude timestamp. `transcript_path` and
-  `agent_transcript_path` are never read by name and never cross this
-  boundary under any event — agentgrid does not follow them to the
-  transcript (see R17). Any field not named in the table above, and any
-  unrecognized field on a named event, is discarded before anything leaves
-  the hook helper and never appears in the delivered envelope, in any log
-  line, in retained state, or anywhere Claude's output could surface it.
+  received the event, never a Claude timestamp. `agent_transcript_path` is
+  never read by name and never crosses this boundary under any event,
+  including `SubagentStop`, the one event that carries it. `transcript_path`
+  crosses on exactly two events, `SessionStart` and `SubagentStart` — the two
+  moments a session or subagent begins — and on every other event it is
+  still discarded exactly as before. On `SubagentStart` the value crossing
+  under that name is the parent session's own transcript path, the only one
+  Claude's hook payload gives at that moment; it is not the subagent's own
+  transcript. What the adapter is permitted to do with either path, and
+  what it may not, is stated below and in R17. Any field not
+  named in the table above, and any unrecognized field on a named event, is
+  discarded before anything leaves the hook helper and never appears in the
+  delivered envelope, in any log line, in retained state, or anywhere
+  Claude's output could surface it.
+
+  A crossed `transcript_path` names a file, not a stream of content
+  (added 2026-09-16): the adapter may open it and read forward, but only to
+  learn three session facts — the session's own title, the model identifier
+  attached to its turns, and its token counts. No message text, no tool
+  input, no tool output, and no assistant or user content is read out of
+  the transcript or retained from it; those three facts are the only thing
+  a transcript is a source for. For a subagent, whose own transcript path
+  never crosses on any event, this permission reaches the subagent's own
+  transcript too: the crossed `SessionStart`/`SubagentStart` path is what
+  locates it, so a subagent's title/model/usage facts may be read from its
+  own transcript on the strength of the parent's crossed path, not only the
+  parent's facts from the parent's own file. The transcript's own per-turn
+  record of the model (`message.model`) is the only source for that fact:
+  no hook event carries a model label of its own to disagree with it, so a
+  session that switches models over its lifetime is reflected by the
+  transcript's own record as it happens, not by a value fixed at session
+  start (removed 2026-09-16, T4 of the same design: `SessionStart`'s own
+  `model` field had no reader left once the transcript became the model
+  source, so it was dropped from R14's table above). This does not widen
+  what any hook event itself may carry — the table above is still the
+  complete list — it states what the adapter may do once a permitted
+  `transcript_path` is opened, and R17 states what this does not license.
+
+  Scenario: Given the Claude adapter has opened a session's transcript file
+  from its crossed `transcript_path`, when it reads forward, then it
+  extracts only that session's title, model identifier, and token counts —
+  no assistant or user message text, tool input, or tool output is read out
+  of the file or retained from it.
+
+  Scenario: Given a `SubagentStop` payload contains `agent_transcript_path`,
+  when the hook helper parses and forwards the event, then the delivered
+  envelope carries only `agent_id`/`agent_type`/`last_assistant_message`/
+  `stop_reason` — `agent_transcript_path` never appears, on this event or
+  any other.
 
   A field marked "(bounded)" is UTF-8 byte-capped per R15 rather than
   dropped whole: content past the cap is cut at a valid UTF-8 boundary and
@@ -319,7 +381,7 @@ operation of agentgrid's own listener process; and anything about the
 
   A field marked "(label)" (`tool_name`, `tool_use_id`, `prompt_id`, `agent_id`,
   `agent_type`, `notification_type`, `error_type`, `stop_reason`,
-  `server_name`, `model`) is an opaque, open-ended value validated only
+  `server_name`) is an opaque, open-ended value validated only
   against the R15 length bound, never against a fixed value set, because
   tool and agent names come from an open, user-extensible set (an MCP tool
   name, for example) and a documented "e.g." example list is not a closed
@@ -332,6 +394,37 @@ operation of agentgrid's own listener process; and anything about the
   drops the whole event, the same as an invalid `session_id` or `cwd`
   (R15); a bounded free-text field over its length is truncated, never
   dropped (above).
+
+  A field marked "(path)" (`transcript_path`, added 2026-09-16) is a
+  filesystem path, not a short opaque code, and is sized like `cwd` rather
+  than a label: 4096 UTF-8 bytes, not 256. Claude Code builds this path by
+  flattening the project's working directory into a single component of
+  the file name, so its length tracks project nesting depth, not tool or
+  agent name length — the 256-byte label bound is tight enough that an
+  ordinarily nested project can exceed it, and a subagent's path (derived
+  by the adapter from the parent's, see above) runs longer still.
+  Exceeding the bound does not behave like any other oversized field in
+  this file: it drops only `transcript_path` itself, never the event, so
+  `SubagentStart`'s other fields — `agent_id`, `agent_type`, `agent_prompt`
+  — still cross exactly as before. That matters beyond the metadata this
+  amendment adds: a subagent's wire title is set from `agent_type` only on
+  the event that first shows agentgrid that session, and if a whole-event
+  drop cost that `SubagentStart`, the subagent would carry only its generic
+  fallback title for the rest of its life, not the real one — a
+  regression, not a missing enrichment. A `transcript_path` field-drop
+  costs only the title/model/usage facts a transcript read would have
+  added; the session still appears, and a delivered `SubagentStart` still
+  sets the subagent's real wire title exactly as before this amendment. A
+  `transcript_path` under its bound is never truncated, unlike a
+  "(bounded)" field: a truncated path names a different file, or no file
+  at all, and the adapter must never open a value it cannot be sure is the
+  real path — `transcript_path` is used whole or not at all.
+
+  Scenario: Given a `SessionStart` payload whose `transcript_path` is 4100
+  UTF-8 bytes, when the hook helper parses it, then the delivered envelope
+  carries `source` and the common fields with no `transcript_path`,
+  and the event is still forwarded, not dropped — the oversized path is
+  never truncated and never opened.
 
   Allowlisted content — every field in the table above, once it has
   crossed the boundary — is treated as sensitive for as long as agentgrid
@@ -360,10 +453,12 @@ operation of agentgrid's own listener process; and anything about the
   is excluded from it) rather than take on the strength of this sentence
   alone. This replaces the previous "metadata-only" guarantee, which is no
   longer this file's privacy position — content now crosses by design —
-  but the fields that still never cross under any event are unchanged:
-  `transcript_path` and `agent_transcript_path` are never read by name and
-  never appear anywhere in agentgrid (see below), and any field not
-  named in the table above is discarded the same way it always was.
+  and the amendment above narrows rather than removes the rest of that
+  boundary: `agent_transcript_path` still never crosses under any event,
+  `transcript_path` crosses only on `SessionStart` and `SubagentStart` and
+  only to be opened for the title/model/usage facts already stated above,
+  and any field not named in the table above is discarded the same way it
+  always was.
 
   Scenario: Given a `PostToolUse` payload whose `tool_response` is 40 KiB of
   file content, when the hook helper parses and forwards the event, then
@@ -385,9 +480,9 @@ operation of agentgrid's own listener process; and anything about the
 
   Scenario: Given a `SessionStart` payload contains a `transcript_path` and
   an unknown field, when the hook helper parses and forwards the event,
-  then the delivered envelope contains `source`/`model` plus the common
-  fields, and neither the transcript path nor the unknown field appears in
-  the envelope, in logs, or in anything agentgrid retains.
+  then the delivered envelope contains `source`/`transcript_path`
+  plus the common fields, and the unknown field does not appear in the
+  envelope, in logs, or in anything agentgrid retains.
 
 ## Bounded versioned local socket ingress
 
@@ -396,8 +491,8 @@ operation of agentgrid's own listener process; and anything about the
   release) plus the allowlisted record, and the socket it is sent to is a
   Unix socket scoped to the same user — an explicit per-user path, or a
   per-user location such as the user's runtime directory or home — never a
-  shared, system-wide fallback. Two different kinds of limit apply, and
-  they never both reject the same oversized content:
+  shared, system-wide fallback. Three different kinds of limit apply, and
+  they never overlap on the same oversized content:
 
   - **Whole-event drops** (nothing sent): a hook payload larger than 2 MiB
     (raised from 64 KiB, then 256 KiB — a bounded field's *raw*, untruncated
@@ -418,6 +513,10 @@ operation of agentgrid's own listener process; and anything about the
     `PostToolUse`, carries two bounded fields plus labels) exist to make
     room for. A payload's raw content field being oversized is never by
     itself a reason the event is dropped whole.
+  - **Field-drop, not a whole-event drop** (event still sent): `transcript_path`
+    is the one field this file bounds this way — see R14's "(path)"
+    paragraph for its bound and why it is the exception to the two rules
+    above rather than a third form of either one.
 
   Nothing partial is ever sent for a whole-event drop.
 
@@ -508,12 +607,26 @@ operation of agentgrid's own listener process; and anything about the
   was running. A session that started before agentgrid, or while agentgrid
   was down, is absent until a later observed event for it
   arrives — and if none ever arrives, it never appears. Agentgrid never
-  scans transcripts, history, or session lists to fill that gap, and never
-  opens `transcript_path`/`agent_transcript_path` even though every event
-  carries it (R14) — activity comes from the hook payload only, never from
-  reading the session's own recorded output. Wiring the listener into
-  agentgrid startup changes none of this: the capability remains
-  discovery-less and replay-less.
+  scans transcripts, history, or session lists to fill that gap.
+  `agent_transcript_path` is unaffected by this amendment and still
+  never crosses under any event (R14). Since 2026-09-16, `transcript_path`
+  crosses on `SessionStart` and `SubagentStart` and the adapter opens it
+  (R14) — but only for a session those two events already delivered, and
+  only for the title/model/usage facts R14 names. Opening a transcript
+  never establishes that a session exists: it augments facts about a
+  session hooks already told agentgrid about, the same discovery-less
+  session set as before, never a wider one. Everything else about activity
+  still comes from the hook payload only, never from reading the session's
+  own recorded output: tool calls, prompts, and turn outcomes are not
+  things a transcript read may supply. Wiring the listener into agentgrid
+  startup changes none of this: the capability remains discovery-less and
+  replay-less.
+
+  Scenario: Given `SessionStart` for a running session has already
+  delivered its `transcript_path`, when the adapter opens that file, then
+  it extracts title, model, and token counts and nothing else — this does
+  not establish that any other session exists, and no other file or path is
+  ever searched to find one.
 
   Open turns and tools still receive the shared 30-second state-derived
   heartbeat (`overview.md` R3.4), without any new Claude I/O. Because delivery

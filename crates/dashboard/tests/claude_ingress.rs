@@ -530,13 +530,15 @@ async fn sensitive_fields_never_cross_the_ipc_boundary() {
     let listener = bind_listener(&socket);
 
     // SessionStart carrying every class of rejected field, each with a
-    // unique sentinel.
+    // unique sentinel. `agent_transcript_path` belongs here on every event,
+    // including this one — unlike `transcript_path` (below), it never
+    // crosses at all (`claude.md` R14, unaffected by the 2026-09-16
+    // amendment).
     let start_payload = session_start_payload(
         "sess-priv",
         "/work/priv",
         Some("startup"),
         &[
-            ("transcript_path", "SENTINEL_TRANSCRIPT"),
             ("agent_transcript_path", "SENTINEL_AGENT_TRANSCRIPT"),
             ("last_assistant_message", "SENTINEL_ASSISTANT"),
             ("prompt", "SENTINEL_PROMPT"),
@@ -547,7 +549,6 @@ async fn sensitive_fields_never_cross_the_ipc_boundary() {
     let start_record = parsed(&start_payload);
     let start_wire = claude_hook::serialize_envelope(&start_record).expect("start envelope fits");
     for sentinel in [
-        "SENTINEL_TRANSCRIPT",
         "SENTINEL_AGENT_TRANSCRIPT",
         "SENTINEL_ASSISTANT",
         "SENTINEL_PROMPT",
@@ -576,6 +577,24 @@ async fn sensitive_fields_never_cross_the_ipc_boundary() {
         .collect();
     event_keys.sort();
     assert_eq!(event_keys, ["kind", "source"]);
+
+    // `transcript_path` (`claude.md` R14, amended 2026-09-16) is the one
+    // field in this test that legitimately does cross on `SessionStart` —
+    // checked positively, on its own payload, rather than folded into the
+    // never-leaks bundle above.
+    let start_with_transcript = session_start_payload(
+        "sess-priv-2",
+        "/work/priv",
+        Some("startup"),
+        &[("transcript_path", "/home/u/.claude/projects/-w/sess.jsonl")],
+    );
+    let transcript_record = parsed(&start_with_transcript);
+    let transcript_wire =
+        claude_hook::serialize_envelope(&transcript_record).expect("start envelope fits");
+    assert!(
+        transcript_wire.contains("/home/u/.claude/projects/-w/sess.jsonl"),
+        "transcript_path must survive on SessionStart: {transcript_wire}"
+    );
 
     // StopFailure carrying error details and assistant text.
     let fail_record = parsed(&stop_failure_payload("sess-fail", "/work/fail"));
@@ -718,7 +737,11 @@ async fn sentinels_never_appear_in_logs_or_wire_frames() {
         );
 
         // An accepted record whose rejected extras carry every class; the
-        // record itself keeps none of them.
+        // record itself keeps none of them. `transcript_path` is deliberately
+        // not one of these extras (unlike the rest): since `claude.md` R14's
+        // 2026-09-16 amendment it legitimately does cross on `SessionStart`
+        // — `sensitive_fields_never_cross_the_ipc_boundary`, above, checks
+        // that positively on its own payload instead.
         let record = parsed(&session_start_payload(
             "sess-sentinel",
             "/work/sentinel",
@@ -726,7 +749,6 @@ async fn sentinels_never_appear_in_logs_or_wire_frames() {
             &[
                 ("prompt", "SENTINEL_PROMPT"),
                 ("last_assistant_message", "SENTINEL_ASSISTANT"),
-                ("transcript_path", "SENTINEL_TRANSCRIPT"),
                 ("tool_input", "SENTINEL_TOOL_INPUT"),
                 ("tool_response", "SENTINEL_TOOL_OUTPUT"),
                 ("error", "SENTINEL_ERROR"),

@@ -5,6 +5,11 @@
 //! opencode adapter (T09), and hands its event channel to the interactive
 //! shell (T12, `dashboard::shell::run`), which owns the terminal from that
 //! point on.
+//!
+//! T02 (`tasks/2026-09-18-agentgrid-json-state-stream/contracts/
+//! T02-json-cli-wiring-and-first-snapshot.md`): `--json` routes to
+//! `dashboard::json_stream::run` instead, through the exact same pairing/
+//! adapter setup below — no separate discovery mechanism (R50).
 
 use std::process::ExitCode;
 
@@ -66,6 +71,12 @@ fn main() -> ExitCode {
     let client = match rt.block_on(connect()) {
         Ok(client) => client,
         Err(e) => {
+            // T06 (R8): `--json` writes one `ErrorRecord` to stdout instead
+            // of this stderr-only message — the TUI path below (no
+            // `--json`) is completely unchanged (R50).
+            if is_json_command() {
+                return write_startup_error_and_exit(&e);
+            }
             eprintln!("agentgrid: {e}");
             return ExitCode::FAILURE;
         }
@@ -88,12 +99,6 @@ fn main() -> ExitCode {
         );
     }
 
-    // Native quota integration performs one startup discovery pass and then
-    // starts the provider-neutral scheduler before the shell owns the thread.
-    // `quota_refresh_tx` is the shell's handle for the manual `r` refresh
-    // key (`docs/specs/dashboard/interactions.md` R8.2).
-    let (quota_rx, quota_refresh_tx) = rt.block_on(dashboard::quota::spawn_native_poller());
-
     // T1's shared reporter constructor hands the same health channel to the
     // adapter; the adapter owns the receiving side of its observations.
     let adapter = Box::new(OpencodeAdapter::with_health_reporter(
@@ -110,11 +115,35 @@ fn main() -> ExitCode {
         adapter.run(tx)
     };
 
-    // Blocking, not async: the shell owns this thread with a classic
-    // poll/tick terminal loop while the adapter's own tasks keep running on
-    // the runtime's other worker threads (`shell::app`'s own doc comment
-    // explains why).
-    let result = dashboard::shell::run(rx, quota_rx, quota_refresh_tx, health_rx);
+    // `--json` (T02) routes to the json_stream sink instead of the TUI,
+    // through the identical setup above — pairing, Claude listener,
+    // opencode adapter — so this is the same real-adapter proof the TUI
+    // path gets, not a second discovery mechanism (R50).
+    let result = if is_json_command() {
+        rt.block_on(dashboard::json_stream::run(
+            rx,
+            health_rx,
+            env!("CARGO_PKG_VERSION"),
+        ))
+    } else {
+        // Native quota integration performs one startup discovery pass and
+        // then starts the provider-neutral scheduler; `quota_refresh_tx` is
+        // the shell's handle for the manual `r` refresh key
+        // (`docs/specs/dashboard/interactions.md` R8.2). Only reached on
+        // the TUI path (T02): quota is a physically separate feature
+        // `json_stream`'s DTOs never surface (R31 excludes token/quota
+        // details), not part of the pairing/adapter setup R50 requires
+        // reuse of — and its Claude provider's macOS Keychain read blocks
+        // indefinitely without a tty to answer an access prompt on, a
+        // real, pre-existing condition (see this task's gate report)
+        // `--json`'s non-interactive contract must never hit.
+        let (quota_rx, quota_refresh_tx) = rt.block_on(dashboard::quota::spawn_native_poller());
+        // Blocking, not async: the shell owns this thread with a classic
+        // poll/tick terminal loop while the adapter's own tasks keep
+        // running on the runtime's other worker threads (`shell::app`'s
+        // own doc comment explains why).
+        dashboard::shell::run(rx, quota_rx, quota_refresh_tx, health_rx)
+    };
 
     // T04: stop the Claude listener and adapter tasks before the runtime
     // drops so their socket cleanup and shutdown are deterministic
@@ -142,6 +171,14 @@ fn is_claude_hook_command() -> bool {
     std::env::args().nth(1).as_deref() == Some(dashboard::claude::command::HOOK_COMMAND)
 }
 
+/// T02: `--json` anywhere in argv selects `json_stream::run` over the TUI,
+/// same style as `--icons=plain`/`--no-nerd-font` above (`resolve_icon_mode`)
+/// rather than `is_claude_hook_command`'s exact-first-arg match — `--json`
+/// is a mode flag alongside icon flags, not a distinct subcommand.
+fn is_json_command() -> bool {
+    std::env::args().any(|a| a == "--json")
+}
+
 /// T04: bind the Claude user-scoped listener and start both Claude tasks
 /// (adapter + listener) before the OpenCode adapter, then return the bind
 /// category on failure — the OpenCode dashboard continues either way.
@@ -167,6 +204,34 @@ fn start_claude_listener(
     handles.push(Box::new(claude_adapter).run(sink));
     handles.push(listener.run_with_health(claude_tx, reporter));
     Ok(())
+}
+
+/// T06 (R8, R13, R45, R49): writes one `error` record to stdout, flushed,
+/// then returns `ExitCode::FAILURE` — reached only from the `--json`
+/// startup/pairing-failure branch above; the TUI path's stderr-only
+/// `eprintln!` in that same `match` arm is untouched (R50). `sequence` is
+/// always `1` here: this fires before `json_stream::run` is ever called, so
+/// no snapshot has been emitted yet on this process's stdout.
+fn write_startup_error_and_exit(error: &dyn std::fmt::Display) -> ExitCode {
+    let record = dashboard::json_stream::dto::build_error(
+        1,
+        env!("CARGO_PKG_VERSION"),
+        error.to_string(),
+        dashboard::snapshot::Timestamp::now(),
+    );
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    let write_result = serde_json::to_writer(&mut handle, &record)
+        .map_err(std::io::Error::other)
+        .and_then(|()| {
+            use std::io::Write;
+            handle.write_all(b"\n")?;
+            handle.flush()
+        });
+    if let Err(write_err) = write_result {
+        eprintln!("agentgrid: failed to write startup error record: {write_err}");
+    }
+    ExitCode::FAILURE
 }
 
 async fn connect() -> Result<opencode_client::Client, Box<dyn std::error::Error + Send + Sync>> {

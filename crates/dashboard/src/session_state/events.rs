@@ -55,7 +55,7 @@
 //!     supported signal (`ToolOutcome::Failed`); no-ID and otherwise missing
 //!     attention-resolution facts remain absent by construction.
 
-use crate::snapshot::{NeedsKind, Timestamp};
+use crate::snapshot::{NeedsKind, Timestamp, Usage};
 
 /// An independently allocated opaque routing/equality/hash token for one
 /// session (design §4.2). Carries no `Deref` and no `Serialize` on purpose —
@@ -236,6 +236,19 @@ pub enum CanonicalEventKind {
     },
     HumanAttentionResolved {
         related_tool: ToolId,
+    },
+    /// A session's title, model, or token usage changed (`tasks/2026-09-16-
+    /// session-metadata/design.md`). Harness-neutral on purpose: nothing
+    /// outside an adapter knows whether the facts came from a transcript
+    /// file, a hook payload, or a REST response. One event carries all
+    /// three because a single observation almost always learns several at
+    /// once. The reducer arm for this kind writes only these metadata
+    /// fields — never `Phase`/attention (design rule 1): hooks/SSE remain
+    /// the sole authority for lifecycle and attention.
+    SessionMetadataUpdated {
+        title: ObservedField<String>,
+        model: ObservedField<String>,
+        usage: ObservedField<Usage>,
     },
     TurnEnded {
         outcome: Option<TurnOutcome>,

@@ -34,10 +34,14 @@
 //!   comment calls this "last-update for idle" — the most recent moment this
 //!   session's projection last meaningfully changed is the natural reading.
 //! - **`TurnEnded`/`ClosedNow`'s `attention: Option<NeedsKind>` field fully
-//!   replaces `terminal_attention`, including to `None`.** Each terminal is
-//!   this turn's complete verdict, not an additive fact; a `TurnEnded` with
-//!   no attention (an ordinary successful stop) must not let a stale
-//!   `NeedsYou` badge from an earlier turn survive.
+//!   replaces the turn verdict (`Phase::Idle { verdict }`), including to
+//!   `None`.** Each terminal is this turn's complete verdict, not an additive
+//!   fact; a `TurnEnded` with no attention (an ordinary successful stop) must
+//!   not let a stale `NeedsYou` badge from an earlier turn survive. The
+//!   verdict lives inside `Phase::Idle` by construction — same containment
+//!   as `open_tools` inside `Phase::Running` — so a new turn can never
+//!   inherit the prior turn's verdict: constructing `Phase::Running` cannot
+//!   carry one.
 //! - **`ToolOutcome::Failed` does NOT clear a matching human wait — only
 //!   `Succeeded` does**, per §5.3's literal "a successful terminal also
 //!   clears the active human wait." This differs from the pre-existing
@@ -55,6 +59,50 @@
 //!   silently swallowed) for the 65th-tool-start, conflicting-duplicate, and
 //!   overlapping-wait cases, and nothing in §6.1 provides another channel
 //!   for it.
+//! - **`Category` (Unknown/Running/Stale/Idle, now [`crate::snapshot::
+//!   Category`]) is never a published field, and `AttentionState` still has
+//!   exactly three variants (`Running`/`NeedsYou`/`Idle`)** — T01c
+//!   (`tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`)
+//!   decided its display-side fate: `AttentionState::Running` carries an
+//!   opaque [`crate::snapshot::LivenessBasis`] instead, and the honest
+//!   Stale/Idle distinction lives only in [`crate::snapshot::LivenessBasis::
+//!   category`]'s return value and the tests that exercise it (both here and
+//!   in `shell::reclassify`'s render-time demotion) — never a second
+//!   `mosaic::State`/published field, per the user's Stale-renders-as-Idle
+//!   decision. `category()` (this module, thin delegate to `liveness_basis().
+//!   category(now)`) and `attention()` (below) both decide through that one
+//!   shared function now — `attention()` no longer has its own separate
+//!   "turn or tool structurally open" check. `displayed_last_updated()` is
+//!   different: it is a pure, `now`-parameterized query on `SessionState`,
+//!   unrelated to `Category`, and T01b (this task's sibling,
+//!   scoped in `registry.rs`/`publication.rs`) added
+//!   [`SessionMachine::heartbeat_eligible_now`]/[`SessionMachine::
+//!   displayed_last_updated`] — thin `pub(crate)` read-only wrappers with no
+//!   `AttentionState` involvement — so `registry.rs`/`publication.rs` can
+//!   re-derive real elapsed-time eligibility and the rule-5 `last_updated`
+//!   fallback for the heartbeat republish path, without widening this
+//!   module's write surface or touching `attention()`. Also omits the
+//!   spike's `Category::Ended`: a real `SessionMachine` is removed from the
+//!   registry entirely on `SessionEnded` (see `DOES NOT`), so there is no
+//!   reachable state for a query to observe as "ended" — unlike the Python
+//!   spike, which keeps simulating past that point in one long-lived
+//!   struct.
+//! - **`last_activity_at` is renewed by every `ExternalEvent`, and by an
+//!   `ExternalObservation` only when applying it changes semantic state**
+//!   (`tasks/2026-09-16-session-metadata/design.md` rule 2, narrowed from
+//!   this module's original unconditional-renewal design). An
+//!   `ExternalEvent` (every event either harness's hooks/SSE stream ever
+//!   emits) still renews on a no-op duplicate exactly as before (CLAUDE-T9)
+//!   — the narrowing only ever removes renewal from an `ExternalObservation`
+//!   that changed nothing. This exists because `SessionMetadataUpdated`
+//!   (opencode's `SessionInfo` re-fetch, Claude's transcript re-read) is an
+//!   `ExternalObservation` that can fire on an unchanged re-read of a
+//!   session nobody is running anymore; renewing the lease off that would
+//!   hand a *dead* session a full `MAX_LIFETIME` extension from stale bytes,
+//!   in the exact branch that exists to stop tiles showing `Running` for
+//!   hours. An opencode `SessionObserved` that *does* change state is
+//!   unaffected — it is still real evidence the pipeline is alive, so it
+//!   still renews the turn lease.
 //!
 //! CONTRACT: session_state::machine (design §8.5)
 //!
@@ -68,6 +116,14 @@
 //!     start without evicting an existing tool.
 //!   - Attention precedence (§5.2) never inspects a tool name; `NeedsKind`
 //!     always comes from the event.
+//!   - `SessionMetadataUpdated` (`tasks/2026-09-16-session-metadata/
+//!     design.md` rule 1, "enforce structurally") writes only
+//!     `descriptor.wire_title`/`model`/`usage`: its reducer arm
+//!     (`apply_session_metadata_update`) is a free function taking `&mut`
+//!     only those three fields, never `&mut self` — it has no expression
+//!     that could name `Phase`/`active_human_wait`, so it cannot alter
+//!     attention or lifecycle even by mistake, not merely refrain from it.
+//!     Hooks/SSE remain the sole authority for both.
 //!   - `activity_revision`, `last_semantic_change_at`, and publication
 //!     freshness stay distinct: every accepted `ExternalEvent` advances
 //!     `activity_revision` exactly once even when semantically refused or a
@@ -75,6 +131,57 @@
 //!     changes state; only a real semantic/lifecycle change updates
 //!     `last_semantic_change_at`. A newer authoritative source timestamp can
 //!     publish freshness without advancing either marker.
+//!   - Liveness lease (`tasks/2026-09-10-liveness-lease-implementation.plan.md`,
+//!     narrowed by `tasks/2026-09-16-session-metadata/design.md` rule 2):
+//!     `last_activity_at` is renewed by every accepted `ExternalEvent`,
+//!     including an idempotent duplicate that returns
+//!     `ReduceOutcome::unchanged()` (CLAUDE-T9), and by an
+//!     `ExternalObservation` only when applying it changes semantic state —
+//!     never by an `ExternalObservation` alone (e.g. a `SessionMetadataUpdated`
+//!     re-observation that changes nothing). It has exactly one write site in
+//!     the whole codebase for this harness-agnostic core: inside `apply()`,
+//!     the same call site `last_semantic_change_at` is conditionally updated.
+//!     `heartbeat_tick`-originated calls never reach this site.
+//!     [`MAX_LIFETIME_MILLIS`] bounds two independent lease bases: a tool's
+//!     own `started_at` (never renewed by anything else, CLAUDE-INV1/T2), and
+//!     an open turn's `last_activity_at` (renewed by any accepted event that
+//!     advances activity, never a fixed turn-open time — CLAUDE-INV4).
+//!     Past the bound, `heartbeat_eligible(now)` and `category(now)` stop
+//!     vouching for `Running` without removing or mutating the tracked
+//!     `open_tools`/turn entry and without asserting a tool/turn finished
+//!     (CLAUDE-INV2, honest-unknown). `displayed_last_updated(now)` falls
+//!     back from `last_activity_at` to `last_semantic_change_at` once
+//!     nothing blocks, and this can step backward across the expiry
+//!     boundary (CLAUDE-T7) — confirmed safe, nothing downstream assumes
+//!     `last_updated` is monotonic. `on_turn_started`/`on_turn_ended` may
+//!     garbage-collect already-expired `open_tools` entries as hygiene
+//!     only — no correctness property depends on this GC ever running
+//!     (CLAUDE-SCN1/SCN2: an orphaned entry that never sees another
+//!     turn-boundary event still self-corrects via time-based expiry
+//!     alone).
+//!   - T01c: `attention()` publishes `Running` only when `liveness_basis().
+//!     category(now) == Category::Running` — never merely because a turn or
+//!     tool is structurally open. At machine time this gate is a consistency
+//!     measure, not the expiry protection: `apply()` queries `category` (and
+//!     therefore `attention()`) at `event.observed_at` for every event that
+//!     renews the lease (rule 2's `activity_advanced`), so `category` always
+//!     reads `Running` while `Phase::Running` and the event renews — any
+//!     such event, related or not, re-publishes `Running` with a renewed
+//!     lease (CLAUDE-T9, by design). An `ExternalObservation` that does
+//!     *not* renew the lease (rule 2) is instead queried at the lease's own
+//!     last real renewal time (`last_activity_at` itself, gap zero) rather
+//!     than the observation's own later `observed_at` — reproducing exactly
+//!     what the last real event already judged, never a fresh judgment of
+//!     its own. This is what keeps a non-renewing observation from ever
+//!     manufacturing a machine-time demotion to the generic `Idle` fallback
+//!     off its own lateness — the module's release bar ("no expiry path can
+//!     publish `Idle`") would otherwise break the moment rule 2 let an event
+//!     reach `attention()` without renewing first. Expiry is detected only
+//!     by `shell::reclassify`'s render-time demotion and `publication.rs`'s
+//!     heartbeat corrective, both of which re-decide through the identical
+//!     `LivenessBasis::category` at a real, later wall-clock `now`, using the
+//!     basis this module captured at publish time, and never publish
+//!     anything themselves.
 //!
 //! EXPECTS:
 //!   - Serialized canonical events (one `apply` call per event, in receipt
@@ -103,6 +210,10 @@
 //! DOES NOT:
 //!   - Know wire formats, source-specific names, transport/order metadata, or
 //!     infer missing terminals, cancellations, answers, or correlations.
+//!   - Remove a `SessionMachine` in place on expiry or on `SessionEnded`;
+//!     `SessionEnded` returns `ReduceOutcome::gone()` and the caller
+//!     (registry) drops the machine entirely — there is no in-place
+//!     "ended" state for a lease query to observe.
 //!
 //! KNOWN LIMITATIONS:
 //!   - One active wait only; an open record may remain lease-fresh until
@@ -112,11 +223,45 @@
 //!     `publication` territory (T04) — this module only computes and
 //!     exposes `next_heartbeat_due` (set when eligibility begins, cancelled
 //!     when it ends) via [`SessionMachine::next_heartbeat_due`].
+//!   - `category()` is a pure, time-parameterized query, evaluated
+//!     synchronously inside `apply()` (via `attention()`, at the triggering
+//!     event's own `observed_at`, per CLAUDE-T3's event-time basis), by this
+//!     module's own tests directly, and — through the identical
+//!     `LivenessBasis::category` function, never a second implementation —
+//!     by `shell::reclassify`'s render-time demotion at a later `now` (T01c).
+//!     `displayed_last_updated()` no longer carries this limitation: T01b
+//!     added [`SessionMachine::displayed_last_updated`]/[`SessionMachine::
+//!     heartbeat_eligible_now`] (`pub(crate)`, pure reads, no mutation), so
+//!     `registry.rs`/`publication.rs` can re-derive both against a real,
+//!     externally supplied wall-clock `now` on every heartbeat tick. A
+//!     session that stops receiving events entirely now self-corrects
+//!     within one heartbeat interval of crossing [`MAX_LIFETIME_MILLIS`],
+//!     not only on its next real event — see `publication.rs`'s
+//!     `heartbeat_tick_inner` for where the corrective publication actually
+//!     fires.
+//!   - `idle_via_event` (the signal `category()` uses to distinguish
+//!     honest `Idle` from `Unknown`/`Stale`) is only updated by the four
+//!     event kinds with a direct Claude-spike analog (`TurnStarted`,
+//!     `ToolStarted`'s genuine-new-open branch, `ToolFinished`,
+//!     `TurnEnded`). A REST-observed turn transition
+//!     (`apply_observed_turn`'s `ObservedTurn::OpenNow` branch) does not
+//!     update it — so a turn already `idle_via_event`-true that a later
+//!     observation reopens (`Turn::NoTurn` → `FirstObservedOpen`, without
+//!     going through `on_turn_started`'s reset) carries that stale `true`
+//!     forward into the freshly published `Running`'s basis. Currently
+//!     unreachable in practice: `SessionObserved` is emitted only by the
+//!     opencode mapper, whose sessions are admitted with
+//!     `max_lifetime_millis: None`, so `LivenessBasis::category` never
+//!     reaches the `idle_via_event` branch for them; the Claude mapper
+//!     never emits `SessionObserved`, and both of Claude's open paths
+//!     reset the flag. It becomes display-reachable only if a timed
+//!     session ever receives `ObservedTurn::OpenNow`. Left as-is because
+//!     the current behavior is honest (never a false `Running`).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::snapshot::{AttentionState, NeedsKind, Timestamp};
+use crate::snapshot::{AttentionState, Category, LivenessBasis, NeedsKind, Timestamp, Usage};
 
 pub use super::events::SessionKey;
 use super::events::{
@@ -138,6 +283,28 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// ring now serves both harnesses through one shared reducer.
 const RECENT_ACTIONS_CAP: usize = 16;
 
+/// Liveness lease (`tasks/2026-09-10-liveness-lease-implementation.plan.md`
+/// "Core rules" #3): bounds both lease bases below, in milliseconds
+/// (`Timestamp` is epoch-ms). **A labeled estimate, not derived from
+/// telemetry** — see the plan's "Evidence trail" for why real tool/turn
+/// durations were not recoverable when this was set. The Claude spike this
+/// module's tests port properties from (`spikes/spike_claude_invariants.py`)
+/// runs its own trials at `MAX_LIFETIME = 900.0` (15 min, sized for fast
+/// Hypothesis trials) — every property below is stated and ported
+/// generically in terms of this constant, not the spike's literal seconds,
+/// so the properties transfer across constant changes without re-deriving
+/// new tests.
+///
+/// Lowered from 45 to 10 minutes under containment
+/// (`tasks/2026-09-14-invariant-rebuild/design.md`): `Phase::Running`'s
+/// `open_tools` can no longer outlive a turn (dropped structurally on any
+/// Idle transition), so this constant no longer needs to bound how long a
+/// single tool call may legitimately run — it only bounds how long this
+/// module waits for a missing `TurnEnded`/`ClosedNow` before treating a
+/// `Running` session as `Stale`. Ten minutes is ample for that; it is not a
+/// claim about how long a tool call may take.
+pub(crate) const MAX_LIFETIME_MILLIS: i64 = 10 * 60 * 1000;
+
 /// A turn's display-basis timestamp (design §4.1): either this machine's own
 /// event-observed start, or the first time an external observation reported
 /// the turn already open.
@@ -155,12 +322,6 @@ impl TurnBasis {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Turn {
-    NoTurn,
-    OpenTurn { basis: TurnBasis },
-}
-
 /// One parallel open tool call (design §5.1). `id` duplicates the owning
 /// `HashMap<ToolId, OpenTool>`'s own key — kept as a field anyway to mirror
 /// the design's literal `OpenTool { id, behavior, started_at, action }`
@@ -171,6 +332,33 @@ struct OpenTool {
     behavior: ToolBehavior,
     started_at: Timestamp,
     action: Option<String>,
+}
+
+/// The two phases a session can be in (`tasks/2026-09-14-invariant-rebuild/
+/// design.md`, Candidate A: type-enforced containment). `open_tools` exists
+/// only inside `Running` — the compiler enforces that tools cannot outlive a
+/// turn: any transition to `Idle` drops them by construction, replacing the
+/// old design's best-effort `gc_expired_tools` hygiene. `verdict` exists only
+/// inside `Idle` — same containment: a prior turn's terminal verdict cannot
+/// survive into a new turn because constructing `Running` cannot carry one.
+#[derive(Debug)]
+enum Phase {
+    Idle {
+        /// The completed turn's terminal attention verdict, if it ended with
+        /// a question/nudge/permission that needs a reply. `None` after an
+        /// ordinary successful stop or before any turn has completed.
+        verdict: Option<(NeedsKind, Timestamp)>,
+    },
+    Running {
+        turn_basis: TurnBasis,
+        open_tools: HashMap<ToolId, OpenTool>,
+        /// Renewed while Running by any event that advances activity (rule
+        /// 2's `activity_advanced`: every `ExternalEvent`, or an
+        /// `ExternalObservation` that changed semantic state) — the lease
+        /// basis for `MAX_LIFETIME_MILLIS`. Meaningful only while Running
+        /// (an Idle session has no lease to check).
+        last_activity_at: Timestamp,
+    },
 }
 
 /// The one active human wait (design §5.1). `related_tool: None` means an
@@ -185,19 +373,30 @@ struct HumanWait {
     detail: AttentionDetail,
 }
 
-/// One session's complete semantic state (design §5.1).
+/// One session's complete semantic state (design §5.1). `phase` replaces the
+/// old flat `turn`/`open_tools` fields (`tasks/2026-09-14-invariant-rebuild/
+/// design.md`) — the containment invariant lives in the `Phase` enum itself,
+/// not in this struct. The turn's terminal verdict also lives inside `Phase`
+/// (`Phase::Idle { verdict }`) — same containment: a prior turn's verdict
+/// cannot survive into a new turn because constructing `Phase::Running`
+/// cannot carry one.
 #[derive(Debug)]
 struct SessionState {
     descriptor: Descriptor,
-    turn: Turn,
-    open_tools: HashMap<ToolId, OpenTool>,
+    phase: Phase,
     active_human_wait: Option<HumanWait>,
-    terminal_attention: Option<(NeedsKind, Timestamp)>,
     current_action: Option<String>,
     recent_actions: VecDeque<String>,
     files_touched: Vec<String>,
     last_user_prompt: Option<String>,
     final_assistant_text: Option<String>,
+    /// `SessionMetadataUpdated`'s model/usage facts (`tasks/2026-09-16-
+    /// session-metadata/design.md`). Title shares `descriptor.wire_title`
+    /// rather than a separate slot — one owner for "this session's title",
+    /// mergeable from either `SessionObserved` (opencode's existing path) or
+    /// `SessionMetadataUpdated` (both harnesses, going forward).
+    model: Option<String>,
+    usage: Option<Usage>,
     activity_revision: u64,
     last_semantic_change_at: Timestamp,
     freshness_at: Timestamp,
@@ -206,19 +405,131 @@ struct SessionState {
     last_emitted_update_at: Timestamp,
     next_heartbeat_due: Option<Instant>,
     created_at: Timestamp,
+    /// Honest "genuinely closed out" evidence for `category()` — mirrors
+    /// the Claude spike's `idle_via_event` (see the module doc's
+    /// judgment-call note on `Category`/`idle_via_event`'s limited event
+    /// coverage in this task).
+    idle_via_event: bool,
+    /// Per-session lease bound (`tasks/2026-09-10-liveness-lease/PLAN.md`
+    /// follow-up: "OpenCode trusts its SSE stream, Claude does not"). `None`
+    /// means the transport itself is trusted to report every completion, so
+    /// the turn/tool lease never expires on time alone (OpenCode's SSE
+    /// stream); `Some(millis)` is the same `MAX_LIFETIME_MILLIS`-shaped bound
+    /// as before, now supplied per session rather than read off a shared
+    /// constant (Claude's push-only hooks, where a lost hook is otherwise
+    /// unobservable). Set once at construction, never mutated.
+    max_lifetime_millis: Option<i64>,
 }
 
 impl SessionState {
     /// A real turn-start event or open tool establishes a synthetic freshness
     /// lease. A REST-only `FirstObservedOpen` turn does not: the observation
     /// proves state at its source timestamp, not continuing execution now.
-    fn heartbeat_eligible(&self) -> bool {
-        matches!(
-            self.turn,
-            Turn::OpenTurn {
-                basis: TurnBasis::EventStarted(_)
+    /// Past [`MAX_LIFETIME_MILLIS`], the lease stops vouching (rule 4) —
+    /// `now` is the caller's own event-time observation (CLAUDE-T3), never
+    /// this method's own wall-clock read.
+    fn heartbeat_eligible(&self, now: Timestamp) -> bool {
+        let event_started_turn_blocks = matches!(
+            self.phase,
+            Phase::Running {
+                turn_basis: TurnBasis::EventStarted(_),
+                ..
             }
-        ) || !self.open_tools.is_empty()
+        ) && self.blocking_turn(now);
+        event_started_turn_blocks || self.blocking_tool_exists(now)
+    }
+
+    /// The turn lease's basis is `last_activity_at`, renewed by any accepted
+    /// event (rule 2) — never a fixed turn-open time (CLAUDE-INV4's
+    /// regression guard). Any open turn, regardless of basis, can block;
+    /// callers that must additionally exclude a `FirstObservedOpen` basis
+    /// (e.g. [`Self::heartbeat_eligible`]) gate on the turn's basis kind
+    /// separately. `max_lifetime_millis: None` (a trusted transport) never
+    /// expires — an open turn blocks for as long as it stays open.
+    fn blocking_turn(&self, now: Timestamp) -> bool {
+        match self.phase {
+            Phase::Running {
+                last_activity_at, ..
+            } => match self.max_lifetime_millis {
+                Some(max) => now.epoch_millis() - last_activity_at.epoch_millis() <= max,
+                None => true,
+            },
+            Phase::Idle { .. } => false,
+        }
+    }
+
+    /// The tool lease's basis is each tool's own `started_at`, never renewed
+    /// by anything else (CLAUDE-INV1/T2). `max_lifetime_millis: None` never
+    /// expires — any open tool blocks for as long as it stays open.
+    fn blocking_tool_exists(&self, now: Timestamp) -> bool {
+        match &self.phase {
+            Phase::Running { open_tools, .. } => match self.max_lifetime_millis {
+                Some(max) => open_tools
+                    .values()
+                    .any(|tool| now.epoch_millis() - tool.started_at.epoch_millis() <= max),
+                None => !open_tools.is_empty(),
+            },
+            Phase::Idle { .. } => false,
+        }
+    }
+
+    /// Captures this state's current raw liveness inputs into the opaque
+    /// carrier `AttentionState::Running` stores (T01c) — the freshest
+    /// open-tool `started_at` stands in for "is any tool still blocking"
+    /// (whichever tool is freshest determines `blocking_tool_exists` for
+    /// any future query time, since older tools can only expire sooner).
+    fn liveness_basis(&self) -> LivenessBasis {
+        match &self.phase {
+            Phase::Running {
+                open_tools,
+                last_activity_at,
+                ..
+            } => LivenessBasis::new(
+                true,
+                *last_activity_at,
+                open_tools.values().map(|t| t.started_at).max(),
+                self.idle_via_event,
+                self.max_lifetime_millis,
+            ),
+            Phase::Idle { .. } => LivenessBasis::new(
+                false,
+                self.last_semantic_change_at,
+                None,
+                self.idle_via_event,
+                self.max_lifetime_millis,
+            ),
+        }
+    }
+
+    /// The honest, non-mutating category mirroring the Claude spike's
+    /// `category(now)` (`spike_claude_invariants.py:109-120`) — a thin
+    /// delegate to [`LivenessBasis::category`] (T01c), the one place this
+    /// comparison is implemented. See the module doc's judgment-call note:
+    /// omits `Category::Ended` (no reachable real-code equivalent — see
+    /// `DOES NOT`).
+    fn category(&self, now: Timestamp) -> Category {
+        self.liveness_basis().category(now)
+    }
+
+    /// Rule 5 / CLAUDE-T7: while either lease blocks, report the normal
+    /// heartbeat-driven freshness basis (`last_activity_at`) — unchanged
+    /// from what's shown today. Once neither blocks, fall back to
+    /// `last_semantic_change_at` (the last REAL change) instead of staying
+    /// frozen at whatever the heartbeat last wrote. This can step BACKWARD
+    /// relative to the value shown the tick before expiry — confirmed safe
+    /// (design plan rule 5): nothing downstream treats a session's
+    /// displayed `last_updated` as monotonic.
+    fn displayed_last_updated(&self, now: Timestamp) -> Timestamp {
+        if self.blocking_turn(now) || self.blocking_tool_exists(now) {
+            match self.phase {
+                Phase::Running {
+                    last_activity_at, ..
+                } => last_activity_at,
+                Phase::Idle { .. } => self.last_semantic_change_at,
+            }
+        } else {
+            self.last_semantic_change_at
+        }
     }
 }
 
@@ -254,6 +565,8 @@ pub struct SessionProjection {
     pub last_user_prompt: Option<String>,
     pub final_assistant_text: Option<String>,
     pub wire_title: Option<String>,
+    pub model: Option<String>,
+    pub usage: Option<Usage>,
     pub created_at: Timestamp,
     /// Latest source/event evidence allowed to refresh the active window.
     /// A synthetic heartbeat overrides this only on its emitted snapshot.
@@ -262,7 +575,21 @@ pub struct SessionProjection {
 }
 
 /// What `apply` decided to publish (design §6.1).
+///
+/// `#[allow(clippy::large_enum_variant)]`: `tasks/2026-09-10-liveness-lease/
+/// PLAN.md`'s per-session-timeout follow-up widened `snapshot::LivenessBasis`
+/// with its own lease-bound field (kept a plain `i64` sentinel, not
+/// `Option<i64>`, to minimize the growth — see that struct's own doc
+/// comment), which `AttentionState`/`SessionProjection` carry by value, so
+/// clippy flags the size gap against `Silent`/`Gone` here too. Not boxed,
+/// matching this crate's existing convention for the same lint
+/// (`session_state::publication::PublicationOutput`'s own identical allow,
+/// `claude/hook.rs`'s `ParseOutcome`, `opencode/mapper.rs`'s
+/// `RestObservation`): one `Publication` per `apply()` call, no collection
+/// of these and no hot loop, so the allocation clippy is steering toward
+/// would cost more than the size gap it avoids.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Publication {
     /// Nothing crossed the boundary — an `ExternalObservation` changed
     /// neither semantic state nor authoritative source freshness.
@@ -348,26 +675,39 @@ impl SessionMachine {
     /// Admits a new machine for `key`, established with its initial
     /// descriptor and creation time (the registry, T04, is expected to call
     /// this once per newly admitted session — see design §4.2 step 5).
-    pub fn new(key: SessionKey, descriptor: Descriptor, created_at: Timestamp) -> Self {
+    /// `max_lifetime_millis` is the per-session lease bound (`None` trusts
+    /// the transport and never expires the lease on time alone; `Some`
+    /// mirrors the old global [`MAX_LIFETIME_MILLIS`] behavior) — the caller
+    /// (registry admission) is expected to pass OpenCode's trusted-SSE
+    /// `None` or Claude's `Some(MAX_LIFETIME_MILLIS)` depending on which
+    /// harness admitted this session.
+    pub fn new(
+        key: SessionKey,
+        descriptor: Descriptor,
+        created_at: Timestamp,
+        max_lifetime_millis: Option<i64>,
+    ) -> Self {
         Self {
             key,
             state: SessionState {
                 descriptor,
-                turn: Turn::NoTurn,
-                open_tools: HashMap::new(),
+                phase: Phase::Idle { verdict: None },
                 active_human_wait: None,
-                terminal_attention: None,
                 current_action: None,
                 recent_actions: VecDeque::new(),
                 files_touched: Vec::new(),
                 last_user_prompt: None,
                 final_assistant_text: None,
+                model: None,
+                usage: None,
                 activity_revision: 0,
                 last_semantic_change_at: created_at,
                 freshness_at: created_at,
                 last_emitted_update_at: created_at,
                 next_heartbeat_due: None,
                 created_at,
+                idle_via_event: false,
+                max_lifetime_millis,
             },
         }
     }
@@ -382,6 +722,33 @@ impl SessionMachine {
     /// (T04's scheduler) must not schedule one.
     pub fn next_heartbeat_due(&self) -> Option<Instant> {
         self.state.next_heartbeat_due
+    }
+
+    /// T01b: re-derives this machine's *real* current heartbeat eligibility
+    /// against an externally supplied wall-clock `now`, rather than reading
+    /// [`Self::next_heartbeat_due`]'s cached `Some`/`None`-ness — that field
+    /// only ever moves on an eligibility *transition* observed inside
+    /// [`Self::apply`], at that event's own timestamp (see the module
+    /// CONTRACT's liveness-lease paragraph), so it goes stale for a session
+    /// that stops receiving events entirely. Pure read: `&self`, no write
+    /// site — delegates straight to [`SessionState::heartbeat_eligible`].
+    /// Intended caller: `session_state::registry`'s own
+    /// `heartbeat_eligible_now`, used by `publication.rs`'s heartbeat
+    /// republish-path re-derivation, not this machine's old
+    /// transition-cached eligibility bookkeeping.
+    pub(crate) fn heartbeat_eligible_now(&self, now: Timestamp) -> bool {
+        self.state.heartbeat_eligible(now)
+    }
+
+    /// T01b: this machine's rule-5 corrective `last_updated` basis at an
+    /// externally supplied wall-clock `now` —
+    /// [`SessionState::displayed_last_updated`], reachable from outside this
+    /// module for the first time. Pure read: `&self`, no write site.
+    /// Intended caller: `session_state::registry`'s own
+    /// `displayed_last_updated`, used by `publication.rs`'s heartbeat
+    /// corrective-publication branch.
+    pub(crate) fn displayed_last_updated(&self, now: Timestamp) -> Timestamp {
+        self.state.displayed_last_updated(now)
     }
 
     /// Reduces one canonical event into a [`Transition`] (design §5/§6.1).
@@ -408,9 +775,43 @@ impl SessionMachine {
         if freshness_advanced {
             self.state.freshness_at = incoming_freshness;
         }
-        let was_eligible = self.state.heartbeat_eligible();
+        let was_eligible = self.state.heartbeat_eligible(event.observed_at);
         let outcome = self.reduce(event.kind, event.observed_at);
-        let is_eligible = self.state.heartbeat_eligible();
+        let activity_advanced = match event.cause {
+            EventCause::ExternalEvent => true,
+            EventCause::ExternalObservation => outcome.semantic_change,
+        };
+        // Liveness lease (`tasks/2026-09-16-session-metadata/design.md` rule
+        // 2): renewed only by an `ExternalEvent`, or an `ExternalObservation`
+        // that produced a semantic change -- exactly `activity_advanced`,
+        // computed above. Narrower than the lease's original design (every
+        // event, including a no-op duplicate, CLAUDE-T9): a
+        // `SessionMetadataUpdated` observation re-derived from a transcript
+        // re-read after a file rewrite must not hand a *dead* session a full
+        // `MAX_LIFETIME` extension off stale bytes. An `ExternalEvent`
+        // (every event either harness's hooks/SSE stream ever emits) is
+        // unaffected -- `activity_advanced` is unconditionally `true` for
+        // it, so CLAUDE-T9's "a duplicate ExternalEvent still renews" holds
+        // exactly as before. This is the ONLY write site for this field in
+        // the whole codebase for this harness-agnostic core (see the module
+        // CONTRACT); heartbeat_tick must never reach this line. Written
+        // before `is_eligible` below so a turn/tool this same event just
+        // opened is judged against its own fresh basis, not a stale
+        // pre-event one. Only meaningful while Running (containment: an
+        // Idle session has no lease to renew).
+        if activity_advanced {
+            if let Phase::Running {
+                ref mut last_activity_at,
+                ..
+            } = self.state.phase
+            {
+                *last_activity_at = event.observed_at;
+            }
+        }
+        if outcome.semantic_change {
+            self.state.last_semantic_change_at = event.observed_at;
+        }
+        let is_eligible = self.state.heartbeat_eligible(event.observed_at);
 
         if outcome.gone {
             self.state.next_heartbeat_due = None;
@@ -420,25 +821,46 @@ impl SessionMachine {
             self.state.next_heartbeat_due = None;
         }
 
-        let activity_advanced = match event.cause {
-            EventCause::ExternalEvent => true,
-            EventCause::ExternalObservation => outcome.semantic_change,
-        };
         if activity_advanced {
             self.state.activity_revision += 1;
         }
-        if outcome.semantic_change {
-            self.state.last_semantic_change_at = event.observed_at;
-        }
+
+        // Rule 2's corollary: when this event did NOT renew the lease
+        // (`!activity_advanced` — an `ExternalObservation` that changed
+        // nothing, the only way this can happen since `ExternalEvent`
+        // always advances), it must not manufacture new staleness in
+        // `attention()`'s `Category` check either, or a late-arriving
+        // no-op observation on an already-open `Phase::Running` session
+        // would let its own (later) `observed_at` read as an elapsed gap
+        // against the *unrenewed* `last_activity_at`, publishing the
+        // generic `Idle` fallback straight from the machine — a real
+        // expiry judgment made at apply() time, which the module CONTRACT
+        // forbids ("no expiry path can publish `Idle`"; that is
+        // `shell::reclassify`/`publication.rs`'s job alone, both of which
+        // decide at a real, later wall-clock `now`, never here). Querying
+        // at the lease's own last real renewal time instead (gap zero)
+        // reproduces exactly what this same transition would have judged
+        // before this narrowing existed. Only `Phase::Running` needs this:
+        // `attention()`'s `Phase::Idle` branch never consults `now`.
+        let projection_now = if activity_advanced {
+            event.observed_at
+        } else {
+            match self.state.phase {
+                Phase::Running {
+                    last_activity_at, ..
+                } => last_activity_at,
+                Phase::Idle { .. } => event.observed_at,
+            }
+        };
 
         let publication = if outcome.gone {
             Publication::Gone
         } else {
             match event.cause {
-                EventCause::ExternalEvent => Publication::Snapshot(self.project()),
+                EventCause::ExternalEvent => Publication::Snapshot(self.project(projection_now)),
                 EventCause::ExternalObservation => {
                     if outcome.semantic_change || freshness_advanced {
-                        Publication::Snapshot(self.project())
+                        Publication::Snapshot(self.project(projection_now))
                     } else {
                         Publication::Silent
                     }
@@ -489,6 +911,18 @@ impl SessionMachine {
             CanonicalEventKind::HumanAttentionResolved { related_tool } => {
                 self.on_human_attention_resolved(related_tool)
             }
+            CanonicalEventKind::SessionMetadataUpdated {
+                title,
+                model,
+                usage,
+            } => apply_session_metadata_update(
+                &mut self.state.descriptor,
+                &mut self.state.model,
+                &mut self.state.usage,
+                title,
+                model,
+                usage,
+            ),
             CanonicalEventKind::TurnEnded {
                 outcome,
                 attention,
@@ -531,20 +965,31 @@ impl SessionMachine {
 
     /// Design §4.1/§5.3: `OpenNow` preserves an existing exact basis (never
     /// restarts it, whichever basis kind it is) or creates a first-observed-
-    /// open basis when no turn is open; `ClosedNow` closes only the turn and
+    /// open basis when no turn is open (the prior turn's verdict is dropped
+    /// by construction — it lives inside `Phase::Idle`); `ClosedNow` closes
+    /// only the turn and
     /// records its terminal attention, replacing any prior terminal verdict
     /// wholesale (see the module doc's judgment-call note on why `None`
     /// replaces, not merely "doesn't set"). Repeating an identical
     /// observation — open-while-already-open, or closed-with-the-same-
-    /// attention-while-already-closed — is a semantic no-op.
+    /// attention-while-already-closed and no wait to clear — is a semantic
+    /// no-op. Containment (`tasks/2026-09-14-invariant-rebuild/design.md`):
+    /// `ClosedNow` on a `Running` phase drops all open tools by
+    /// construction, and — same reasoning as `on_turn_ended` — clears
+    /// `active_human_wait` unconditionally: a correlated wait pointing at a
+    /// tool this just dropped can never be satisfied again, and `attention()`
+    /// checks `active_human_wait` before phase, so a survivor would
+    /// permanently mask this session behind `NeedsYou`.
     fn apply_observed_turn(&mut self, turn: ObservedTurn) -> bool {
         match turn {
             ObservedTurn::NoTurnFact => false,
-            ObservedTurn::OpenNow { observed_open_at } => match self.state.turn {
-                Turn::OpenTurn { .. } => false,
-                Turn::NoTurn => {
-                    self.state.turn = Turn::OpenTurn {
-                        basis: TurnBasis::FirstObservedOpen(observed_open_at),
+            ObservedTurn::OpenNow { observed_open_at } => match self.state.phase {
+                Phase::Running { .. } => false,
+                Phase::Idle { .. } => {
+                    self.state.phase = Phase::Running {
+                        turn_basis: TurnBasis::FirstObservedOpen(observed_open_at),
+                        open_tools: HashMap::new(),
+                        last_activity_at: observed_open_at,
                     };
                     true
                 }
@@ -554,30 +999,46 @@ impl SessionMachine {
                 outcome: _,
                 attention,
             } => {
-                let new_terminal = attention.map(|kind| (kind, status_since));
-                if matches!(self.state.turn, Turn::NoTurn)
-                    && self.state.terminal_attention == new_terminal
+                let new_verdict = attention.map(|kind| (kind, status_since));
+                let wait_cleared = self.state.active_human_wait.take().is_some();
+                if matches!(self.state.phase, Phase::Idle { verdict } if verdict == new_verdict)
+                    && !wait_cleared
                 {
                     false
                 } else {
-                    self.state.turn = Turn::NoTurn;
-                    self.state.terminal_attention = new_terminal;
+                    self.state.phase = Phase::Idle {
+                        verdict: new_verdict,
+                    };
                     true
                 }
             }
         }
     }
 
-    /// Design §5.3: opens the turn, clears current-turn files, and retires
-    /// an uncorrelated wait from the prior lifecycle. Never touches open
-    /// tools or a correlated wait. Always a semantic change — a fresh turn
-    /// start is real activity even if a turn happened to already be open.
+    /// Design §5.3: opens the turn and clears current-turn files. Always a
+    /// semantic change — a fresh turn start is real activity even if a turn
+    /// happened to already be open. Containment: replaces the entire
+    /// `Running` variant when a turn is already open, dropping every tool
+    /// the prior turn had open — a new turn means the prior one is done
+    /// (`tasks/2026-09-14-invariant-rebuild/design.md` D5). From `Idle`, this
+    /// is simply the first transition into `Running`. `active_human_wait` is
+    /// cleared unconditionally, not just when uncorrelated — same reasoning
+    /// as the Idle-transition fix in `on_turn_ended`/`apply_observed_turn`:
+    /// a wait correlated to a tool the replace just dropped can never be
+    /// satisfied again, and there is no reason to carry an uncorrelated wait
+    /// from the prior turn into a brand new one either.
     fn on_turn_started(&mut self, at: Timestamp) -> ReduceOutcome {
-        self.state.turn = Turn::OpenTurn {
-            basis: TurnBasis::EventStarted(at),
+        self.state.phase = Phase::Running {
+            turn_basis: TurnBasis::EventStarted(at),
+            open_tools: HashMap::new(),
+            last_activity_at: at,
         };
         self.state.files_touched.clear();
-        self.retire_uncorrelated_wait();
+        self.state.active_human_wait = None;
+        // A fresh turn start is never itself an idle claim, even if a
+        // prior lifecycle's idle_via_event is still set (mirrors the
+        // spike's unconditional reset on UserPromptSubmit).
+        self.state.idle_via_event = false;
         ReduceOutcome::changed()
     }
 
@@ -589,6 +1050,13 @@ impl SessionMachine {
     /// duplicate start for an already-open id is idempotent when its facts
     /// match, rejected when they conflict; an id beyond
     /// [`MAX_OPEN_TOOLS_PER_SESSION`] is rejected without evicting anything.
+    /// Containment (`tasks/2026-09-14-invariant-rebuild/design.md` D4): a
+    /// tool starting while `Idle` implicitly opens a `Running` phase — a
+    /// prior turn's verdict cannot survive (it lives inside `Phase::Idle`,
+    /// dropped by construction), and `active_human_wait` is cleared
+    /// unconditionally (same reasoning as `on_turn_started`: any wait from
+    /// the prior turn is stale). A tool's arrival is itself evidence of an
+    /// in-progress turn, even absent its own `TurnStarted`.
     fn on_tool_started(
         &mut self,
         id: ToolId,
@@ -597,7 +1065,21 @@ impl SessionMachine {
         file: Option<String>,
         at: Timestamp,
     ) -> ReduceOutcome {
-        if let Some(existing) = self.state.open_tools.get(&id) {
+        if let Phase::Idle { .. } = self.state.phase {
+            self.state.phase = Phase::Running {
+                turn_basis: TurnBasis::EventStarted(at),
+                open_tools: HashMap::new(),
+                last_activity_at: at,
+            };
+            // Any wait from the prior turn is stale (while Idle there are
+            // no tools, so any wait present is necessarily uncorrelated).
+            self.state.active_human_wait = None;
+        }
+        let Phase::Running { open_tools, .. } = &mut self.state.phase else {
+            unreachable!("just ensured Phase::Running above");
+        };
+
+        if let Some(existing) = open_tools.get(&id) {
             return if existing.behavior == behavior && existing.action == action {
                 ReduceOutcome::unchanged()
             } else {
@@ -605,7 +1087,7 @@ impl SessionMachine {
             };
         }
 
-        if self.state.open_tools.len() >= MAX_OPEN_TOOLS_PER_SESSION {
+        if open_tools.len() >= MAX_OPEN_TOOLS_PER_SESSION {
             return ReduceOutcome::refused(Diagnostic::OpenToolLimitExceeded);
         }
 
@@ -620,7 +1102,10 @@ impl SessionMachine {
             }
         }
 
-        self.state.open_tools.insert(
+        let Phase::Running { open_tools, .. } = &mut self.state.phase else {
+            unreachable!("just ensured Phase::Running above");
+        };
+        open_tools.insert(
             id.clone(),
             OpenTool {
                 id: id.clone(),
@@ -629,6 +1114,9 @@ impl SessionMachine {
                 action,
             },
         );
+        // A genuinely new tool start is real blocking evidence, not an
+        // idle claim (mirrors the spike's non-tombstone open branch).
+        self.state.idle_via_event = false;
 
         let diagnostic = if let ToolBehavior::RequiresHumanInput(kind) = behavior {
             self.apply_wait(kind, Some(id), None, AttentionDetail::Primary, at)
@@ -658,9 +1146,21 @@ impl SessionMachine {
     /// `related_tool` is this same id — never an uncorrelated wait, and
     /// (per the module doc's judgment-call note) never on a failed outcome
     /// either. Never touches `current_action`. A terminal for an id that is
-    /// not open is a semantic no-op.
+    /// not open (including any id at all while `Idle`) is a semantic no-op.
+    /// Containment: removing a tool never itself closes the turn — the turn
+    /// stays `Running` (possibly with an empty `open_tools`) until its own
+    /// `TurnEnded`/`ClosedNow` arrives. Because the turn is necessarily still
+    /// open here (`Phase::Idle` returns early above), there is no
+    /// "nothing left blocking" idle transition to evidence — that only
+    /// happens in `on_turn_ended`/`apply_observed_turn`, which now clear
+    /// `active_human_wait` and set `idle_via_event` directly on their own
+    /// transition to `Phase::Idle`.
     fn on_tool_finished(&mut self, id: ToolId, outcome: ToolOutcome) -> ReduceOutcome {
-        if self.state.open_tools.remove(&id).is_none() {
+        let removed = match &mut self.state.phase {
+            Phase::Running { open_tools, .. } => open_tools.remove(&id).is_some(),
+            Phase::Idle { .. } => false,
+        };
+        if !removed {
             return ReduceOutcome::unchanged();
         }
 
@@ -706,12 +1206,15 @@ impl SessionMachine {
         }
     }
 
-    /// Design §5.3: closes only the open turn, retires an uncorrelated
-    /// wait, and records the mapper-supplied terminal attention/text —
-    /// wholesale replacing the prior terminal verdict (see the module doc's
-    /// judgment-call note). Never closes tools or a correlated wait. Never
-    /// touches `current_action`. A repeated identical `TurnEnded` (turn
-    /// already closed, same attention/text) is a semantic no-op.
+    /// Design §5.3: closes the open turn, clears the active wait, and
+    /// records the mapper-supplied terminal verdict (`Phase::Idle { verdict }`)
+    /// and text — wholesale replacing the prior verdict (see the module doc's
+    /// judgment-call note). Never touches
+    /// `current_action`. A repeated identical `TurnEnded` (turn already
+    /// closed, same attention/text) is a semantic no-op. Containment
+    /// (`tasks/2026-09-14-invariant-rebuild/design.md`): transitioning to
+    /// `Idle` drops every open tool by construction — nothing can outlive
+    /// its turn.
     fn on_turn_ended(
         &mut self,
         _outcome: Option<TurnOutcome>,
@@ -719,13 +1222,26 @@ impl SessionMachine {
         text: Option<String>,
         at: Timestamp,
     ) -> ReduceOutcome {
-        let was_open = matches!(self.state.turn, Turn::OpenTurn { .. });
-        self.state.turn = Turn::NoTurn;
-        let wait_retired = self.retire_uncorrelated_wait();
-
-        let new_terminal = attention.map(|kind| (kind, at));
-        let terminal_changed = self.state.terminal_attention != new_terminal;
-        self.state.terminal_attention = new_terminal;
+        let was_open = matches!(self.state.phase, Phase::Running { .. });
+        let new_verdict = attention.map(|kind| (kind, at));
+        let verdict_changed = match self.state.phase {
+            Phase::Idle { verdict } => verdict != new_verdict,
+            Phase::Running { .. } => true,
+        };
+        self.state.phase = Phase::Idle {
+            verdict: new_verdict,
+        };
+        // Containment: if a tool can't outlive its turn, a wait correlated
+        // to that tool can't either -- clear unconditionally, not just an
+        // uncorrelated one. Advisor-review finding: a correlated wait left
+        // in place here would point at a tool `Phase::Idle` just dropped,
+        // and since nothing can ever satisfy that id again, attention()'s
+        // wait check would permanently mask this session behind NeedsYou.
+        let wait_cleared = self.state.active_human_wait.take().is_some();
+        // Nothing can be blocking once Idle (containment dropped every open
+        // tool above) -- this is real close evidence for category(), mirrors
+        // the spike's Stop handler (turn_open = False; _close_if_nothing_blocks).
+        self.state.idle_via_event = true;
 
         let text_changed = match text {
             Some(text) => {
@@ -736,23 +1252,11 @@ impl SessionMachine {
             None => false,
         };
 
-        if was_open || wait_retired || terminal_changed || text_changed {
+        if was_open || wait_cleared || verdict_changed || text_changed {
             ReduceOutcome::changed()
         } else {
             ReduceOutcome::unchanged()
         }
-    }
-
-    /// Clears the active wait if, and only if, it is currently uncorrelated
-    /// (`related_tool: None`) — design §5.3's `TurnStarted`/`TurnEnded`
-    /// retirement rule. A correlated wait is never touched here.
-    fn retire_uncorrelated_wait(&mut self) -> bool {
-        let should_retire =
-            matches!(&self.state.active_human_wait, Some(w) if w.related_tool.is_none());
-        if should_retire {
-            self.state.active_human_wait = None;
-        }
-        should_retire
     }
 
     /// Applies one `HumanAttentionRequested`-shaped fact against the single
@@ -784,6 +1288,25 @@ impl SessionMachine {
         at: Timestamp,
     ) -> WaitOutcome {
         let Some(mut existing) = self.state.active_human_wait.take() else {
+            // A generic notification (uncorrelated, Fallback) must not
+            // downgrade or restart a completed turn's terminal verdict of
+            // equal or stronger kind — e.g. an `idle_prompt` Nudge arriving
+            // after a turn that ended on a Question must leave the Question
+            // badge and its clock unchanged. A detailed, live request
+            // (Primary) still replaces any terminal.
+            if related_tool.is_none() && detail == AttentionDetail::Fallback {
+                if let Phase::Idle {
+                    verdict: Some((verdict_kind, _)),
+                } = self.state.phase
+                {
+                    if needs_kind_rank(kind) <= needs_kind_rank(verdict_kind) {
+                        return WaitOutcome {
+                            changed: false,
+                            diagnostic: None,
+                        };
+                    }
+                }
+            }
             self.state.active_human_wait = Some(HumanWait {
                 kind,
                 related_tool,
@@ -852,32 +1375,42 @@ impl SessionMachine {
         }
     }
 
-    fn earliest_open_tool_start(&self) -> Option<Timestamp> {
-        self.state.open_tools.values().map(|t| t.started_at).min()
-    }
-
     /// Design §5.2's attention precedence, collapsing rules 2-3 into one
-    /// branch (see the module doc's judgment-call note).
-    fn attention(&self) -> AttentionState {
+    /// branch (see the module doc's judgment-call note). T01c: decides the
+    /// `Running` branch through the same [`LivenessBasis::category`]
+    /// judgment `category()` uses, rather than the old unconditional
+    /// "turn or tool structurally open" check. At machine time
+    /// `category(now)` is always `Running` while `Phase::Running`
+    /// (`apply()` just renewed `last_activity_at` to this same `now`), so
+    /// this branch reduces to "in `Phase::Running`"; the shared judgment is
+    /// kept here so machine-time and render-time decide through one
+    /// function, not so this call can ever expire a lease. `now` is the
+    /// triggering event's own `observed_at` (CLAUDE-T3), passed down from
+    /// [`Self::apply`]. Containment
+    /// (`tasks/2026-09-14-invariant-rebuild/design.md`): the old "tool open
+    /// but no turn open" fallback for `turn_started` is gone — tools only
+    /// exist inside `Phase::Running`, which always carries its own
+    /// `turn_basis`.
+    fn attention(&self, now: Timestamp) -> AttentionState {
         if let Some(wait) = &self.state.active_human_wait {
             return AttentionState::NeedsYou {
                 kind: wait.kind,
                 turn_ended: wait.since,
             };
         }
-        let turn_open = matches!(self.state.turn, Turn::OpenTurn { .. });
-        if turn_open || !self.state.open_tools.is_empty() {
-            let basis = match self.state.turn {
-                Turn::OpenTurn { basis } => basis.timestamp(),
-                Turn::NoTurn => self
-                    .earliest_open_tool_start()
-                    .expect("open_tools is non-empty on this branch"),
-            };
-            return AttentionState::Running {
-                turn_started: basis,
-            };
+        let liveness = self.state.liveness_basis();
+        if let Phase::Running { turn_basis, .. } = &self.state.phase {
+            if self.state.category(now) == Category::Running {
+                return AttentionState::Running {
+                    turn_started: turn_basis.timestamp(),
+                    liveness,
+                };
+            }
         }
-        if let Some((kind, turn_ended)) = self.state.terminal_attention {
+        if let Phase::Idle {
+            verdict: Some((kind, turn_ended)),
+        } = self.state.phase
+        {
             return AttentionState::NeedsYou { kind, turn_ended };
         }
         AttentionState::Idle {
@@ -885,15 +1418,17 @@ impl SessionMachine {
         }
     }
 
-    fn project(&self) -> SessionProjection {
+    fn project(&self, now: Timestamp) -> SessionProjection {
         SessionProjection {
-            attention: self.attention(),
+            attention: self.attention(now),
             current_action: self.state.current_action.clone(),
             recent_actions: self.state.recent_actions.iter().cloned().collect(),
             files_touched: self.state.files_touched.clone(),
             last_user_prompt: self.state.last_user_prompt.clone(),
             final_assistant_text: self.state.final_assistant_text.clone(),
             wire_title: self.state.descriptor.wire_title.clone(),
+            model: self.state.model.clone(),
+            usage: self.state.usage,
             created_at: self.state.created_at,
             freshness_at: self.state.freshness_at,
             activity_revision: self.state.activity_revision,
@@ -922,6 +1457,50 @@ fn apply_observed_field<T: PartialEq>(slot: &mut Option<T>, op: ObservedField<T>
                 true
             }
         }
+    }
+}
+
+/// `tasks/2026-09-16-session-metadata/design.md` rule 1, enforced
+/// structurally: a free function, not a `SessionMachine`/`SessionState`
+/// method, taking `&mut` only the three fields `SessionMetadataUpdated` may
+/// write. It has no `&mut self` and therefore no expression that could name
+/// `phase` or `active_human_wait` even by mistake — the compiler rejects any
+/// attempt to widen this signature back to `&mut self`-shaped access without
+/// changing the call site (`reduce`'s `SessionMetadataUpdated` arm, which
+/// borrows `self.state.descriptor`/`.model`/`.usage` as three disjoint
+/// fields). This is "unable to write `Phase`/attention", not merely "written
+/// to refrain from it" — the weaker guarantee a `#[test]` alone would give.
+/// Title merges into the same `descriptor.wire_title` slot `SessionObserved`
+/// already merges into (one owner for "this session's title"); model/usage
+/// are this event's own fields. A `Keep` on every field is a semantic no-op.
+fn apply_session_metadata_update(
+    descriptor: &mut Descriptor,
+    model: &mut Option<String>,
+    usage: &mut Option<Usage>,
+    title: ObservedField<String>,
+    new_model: ObservedField<String>,
+    new_usage: ObservedField<Usage>,
+) -> ReduceOutcome {
+    let mut changed = false;
+    changed |= apply_observed_field(&mut descriptor.wire_title, title);
+    changed |= apply_observed_field(model, new_model);
+    changed |= apply_observed_field(usage, new_usage);
+
+    if changed {
+        ReduceOutcome::changed()
+    } else {
+        ReduceOutcome::unchanged()
+    }
+}
+
+/// Display precedence rank for [`NeedsKind`]: a higher value is a stronger
+/// signal. Used only by `apply_wait`'s guard to decide whether an uncorrelated
+/// Fallback wait should override a terminal verdict.
+fn needs_kind_rank(kind: NeedsKind) -> u8 {
+    match kind {
+        NeedsKind::Nudge => 0,
+        NeedsKind::Question => 1,
+        NeedsKind::Permission => 2,
     }
 }
 

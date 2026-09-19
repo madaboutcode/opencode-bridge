@@ -16,19 +16,31 @@ use crate::snapshot::{
     AttentionState, NeedsKind, ProjectId, SessionId, SessionSnapshot, Timestamp,
 };
 
-/// The five states a session card renders as. `Question` and `Permission`
+/// The six states a session card renders as. `Question` and `Permission`
 /// are `NeedsYou`'s sub-states, split out here because `layout.md`'s
 /// content-regime table and R5.6's priority order treat `Question` as
 /// functionally distinct (`visuals.md` R6.7); `Permission` (its own
 /// color/glyph/word landed 2026-09-07 from the visual spike) gets its own
 /// identity so a session blocked on a
 /// permission prompt renders distinctly from a plain question or nudge.
+///
+/// `Stale` (`tasks/2026-09-10-liveness-lease/PLAN.md` follow-up: "surface
+/// `Category::Stale` as a visible display state instead of hiding it as
+/// Idle") is a `Running` badge whose per-session liveness lease
+/// (`session_state::machine::SessionMachine`'s `max_lifetime_millis`)
+/// expired with no honest close evidence — a push-only harness (Claude)
+/// stopped confirming activity, not a session that genuinely finished.
+/// Unlike `Idle`, a `Stale` tile stays tiled (every `!= State::Idle` filter
+/// in `layout.rs`/`view.rs` already includes it by construction) so the user
+/// can still see and act on it, just with a visibly different badge from a
+/// healthy `Running` one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     Question,
     Permission,
     NeedsYou,
     Running,
+    Stale,
     Idle,
 }
 
@@ -155,7 +167,12 @@ fn project_display_name(id: &ProjectId) -> String {
 /// (`client.md` R1.5: a subagent is an ordinary session).
 fn resolve_state(attention: AttentionState, now: Timestamp) -> (State, Timestamp, Option<u32>) {
     match attention {
-        AttentionState::Running { turn_started } => (State::Running, turn_started, None),
+        // `liveness` is T01c's opaque carrier for `shell::reclassify`'s
+        // render-time demotion, already resolved before a snapshot reaches
+        // this module (`shell::app::render` calls `reclassify` first) — this
+        // function only ever needs the display-elapsed-time basis.
+        AttentionState::Running { turn_started, .. } => (State::Running, turn_started, None),
+        AttentionState::Stale { turn_started, .. } => (State::Stale, turn_started, None),
         AttentionState::NeedsYou { kind, turn_ended } => {
             let state = match kind {
                 NeedsKind::Question => State::Question,
@@ -182,7 +199,8 @@ fn state_urgency(state: State) -> u8 {
         State::Question | State::Permission => 0,
         State::NeedsYou => 1,
         State::Running => 2,
-        State::Idle => 3,
+        State::Stale => 3,
+        State::Idle => 4,
     }
 }
 
@@ -267,7 +285,10 @@ pub fn build_projects(
                             return None;
                         }
                         Some(SubagentView {
-                            nick: nickname_or_fallback(naming, &k.session_id),
+                            nick: k
+                                .wire_title
+                                .clone()
+                                .unwrap_or_else(|| nickname_or_fallback(naming, &k.session_id)),
                             action: k.current_action.clone().unwrap_or_default(),
                             state,
                         })

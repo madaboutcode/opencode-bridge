@@ -120,10 +120,35 @@ impl ProjectId {
 /// construct `Idle` directly when its authoritative turn facts contain no
 /// active or needs-you transition; this does not change the shared enum or
 /// the core's active-window reclassification.
+///
+/// `Running` additionally carries a [`LivenessBasis`] (T01c,
+/// `tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`):
+/// opaque evidence that `shell::reclassify`'s render-time pass consults,
+/// through [`LivenessBasis::category`] alone, to demote an expired `Running`
+/// badge — to `Stale` when the lease expired with no honest close evidence,
+/// to `Idle` when it did (see [`Category`]'s own doc comment; superseding the
+/// original Stale-renders-as-Idle decision — Stale is now a distinct,
+/// visible display state, not folded into `Idle`). `turn_started` stays the
+/// display-elapsed-time basis, unchanged in meaning; `liveness` is never
+/// read directly outside `LivenessBasis`'s own methods — see that type's doc
+/// comment for why its fields are private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AttentionState {
     Running {
         turn_started: Timestamp,
+        liveness: LivenessBasis,
+    },
+    /// A `Running` badge whose lease expired with no honest close evidence
+    /// (`Category::Stale`) — distinct from `Idle`, which means the session
+    /// genuinely closed out. Only ever produced by `shell::reclassify`'s
+    /// render-time demotion, never published directly by an adapter/machine
+    /// (mirrors how `Idle`'s own render-time demotion works). `turn_started`
+    /// keeps the same meaning as `Running`'s own field — the display-
+    /// elapsed-time basis — so a demoted tile's "how long ago" reading
+    /// doesn't jump.
+    Stale {
+        turn_started: Timestamp,
+        liveness: LivenessBasis,
     },
     NeedsYou {
         kind: NeedsKind,
@@ -132,6 +157,178 @@ pub enum AttentionState {
     Idle {
         last_update: Timestamp,
     },
+}
+
+impl AttentionState {
+    /// Fixture/test convenience: a `Running` value whose liveness basis is
+    /// trivially fresh (turn open, `last_activity_at == turn_started`, no
+    /// open tool, not idle-via-event) — for callers that need a valid
+    /// `Running` value without exercising the liveness judgment itself
+    /// (naming/render/dismissal fixtures and tests, e.g.
+    /// `mosaic::fixtures`). A `Running` value that must reflect real session
+    /// state always comes from `session_state::machine`'s own `attention()`,
+    /// never this.
+    pub(crate) fn running_at(turn_started: Timestamp) -> Self {
+        AttentionState::Running {
+            turn_started,
+            liveness: LivenessBasis::new(true, turn_started, None, false, None),
+        }
+    }
+}
+
+/// Mirrors the Claude spike's `Category`
+/// (`spikes/spike_claude_invariants.py:49-54`). Never published on
+/// [`SessionSnapshot`] (delivery-profile v3's release bar: "no expiry path
+/// can publish `Idle`..." — the bar governs published state, this is a
+/// render-time/machine-internal value only). This is what
+/// [`LivenessBasis::category`] returns — the one shared liveness judgment
+/// `session_state::machine::SessionState::category`/`attention` and
+/// `shell::reclassify`'s `MAX_LIFETIME`-driven demotion all decide through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Category {
+    Unknown,
+    Running,
+    Stale,
+    Idle,
+}
+
+/// Opaque liveness evidence carried on [`AttentionState::Running`], decided
+/// only through [`LivenessBasis::category`] — the one function implementing
+/// the [`crate::session_state::machine::MAX_LIFETIME_MILLIS`] comparison.
+/// Fields are private to this module (`snapshot.rs`): no other module (in
+/// particular `shell::reclassify`, which only ever passes this value
+/// straight back into `category`) can read `turn_open`/`last_activity_at`/
+/// `freshest_open_tool_started_at`/`idle_via_event` directly and reimplement
+/// the comparison a second time — see `tasks/2026-09-10-liveness-lease/
+/// contracts/T01c-attention-honesty.md`'s Design section: "a second
+/// implementation of the liveness judgment is a correctness finding, not
+/// style." **What this does not mechanically guarantee**: [`LivenessBasis::
+/// new`] is `pub(crate)`, not restricted to `session_state::machine` —
+/// `snapshot` and `session_state` are sibling modules under the crate root,
+/// so no visibility form (`pub(in path)` requires the restricting path to be
+/// an ancestor of the defining module) can express "only `session_state::
+/// machine` may construct one" here. Any crate-internal caller can
+/// technically call `new` with fabricated inputs and get a real judgment
+/// back from `category` — the enforced invariant is narrower and still the
+/// one that matters: nobody can *read* a basis's raw inputs and hand-roll
+/// the `MAX_LIFETIME_MILLIS` comparison themselves. In practice every real
+/// construction site is `session_state::machine::SessionState::
+/// liveness_basis`; `AttentionState::running_at` (below) is the one other,
+/// deliberately-fixture-only caller.
+/// Field order/shape deliberately keeps this small (32 bytes: three `bool`s
+/// packed together plus two `Timestamp`s and one `i64`) rather than the more
+/// obvious `Option<Timestamp>` for "is a tool open" or `Option<i64>` for the
+/// lease bound — both cost a full extra 8-byte word here (`Timestamp` wraps
+/// `i64`, and `i64` itself, have no niche for an `Option` discriminant to
+/// reuse), and `AttentionState::Running`/`AttentionState::Stale` embed this
+/// type by value (kept `Copy`, not boxed, since `AttentionState` is copied
+/// pervasively throughout the crate) — its size feeds directly into
+/// `SessionProjection`, `Publication`, and `session_state::publication`'s
+/// `PublicationOutput` (the last of those outside this task's owns list),
+/// and `clippy::large_enum_variant` (`-D warnings`) enforces that budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LivenessBasis {
+    turn_open: bool,
+    tool_open: bool,
+    idle_via_event: bool,
+    last_activity_at: Timestamp,
+    /// Meaningful only when `tool_open` — the freshest open tool's own
+    /// `started_at`. Never read when `tool_open` is `false`.
+    freshest_open_tool_started_at: Timestamp,
+    /// Per-session lease bound, carried from `session_state::machine::
+    /// SessionState::max_lifetime_millis` at the moment this basis was
+    /// captured (never re-read from a global constant — this is what makes
+    /// the per-session timeout, not just the value below, actually
+    /// per-session). [`UNTIMED`] stands in for `None` — a real lease bound
+    /// is always a small positive millisecond count, so it's a safe,
+    /// unambiguous sentinel — rather than `Option<i64>`, to keep this
+    /// struct's size within [`Self`]'s own documented budget. `None` means
+    /// the transport is trusted and the lease never expires on time alone:
+    /// `category` then reads `Running` for as long as
+    /// `turn_open || tool_open` stays true.
+    max_lifetime_millis_or_untimed: i64,
+}
+
+/// [`LivenessBasis::max_lifetime_millis_or_untimed`]'s "no timeout" sentinel.
+const UNTIMED: i64 = i64::MIN;
+
+impl LivenessBasis {
+    pub(crate) fn new(
+        turn_open: bool,
+        last_activity_at: Timestamp,
+        freshest_open_tool_started_at: Option<Timestamp>,
+        idle_via_event: bool,
+        max_lifetime_millis: Option<i64>,
+    ) -> Self {
+        Self {
+            turn_open,
+            tool_open: freshest_open_tool_started_at.is_some(),
+            idle_via_event,
+            last_activity_at,
+            freshest_open_tool_started_at: freshest_open_tool_started_at
+                .unwrap_or(last_activity_at),
+            max_lifetime_millis_or_untimed: max_lifetime_millis.unwrap_or(UNTIMED),
+        }
+    }
+
+    /// The one liveness judgment (mirrors the Claude spike's `category(now)`,
+    /// `spike_claude_invariants.py:109-120`): blocking (turn or tool still
+    /// within this basis's own `max_lifetime_millis` of its own activity
+    /// basis, or `max_lifetime_millis: None` — a trusted transport that never
+    /// expires on time alone) beats everything else and reads `Running`;
+    /// past that, an honest event-evidenced idle transition reads `Idle`;
+    /// residue that was never event-evidenced idle reads `Stale`; nothing
+    /// legitimately ever opened reads `Unknown`.
+    pub(crate) fn category(&self, now: Timestamp) -> Category {
+        let (blocking_turn, blocking_tool) = if self.max_lifetime_millis_or_untimed == UNTIMED {
+            (self.turn_open, self.tool_open)
+        } else {
+            let max = self.max_lifetime_millis_or_untimed;
+            (
+                self.turn_open && now.epoch_millis() - self.last_activity_at.epoch_millis() <= max,
+                self.tool_open
+                    && now.epoch_millis() - self.freshest_open_tool_started_at.epoch_millis()
+                        <= max,
+            )
+        };
+        if blocking_turn || blocking_tool {
+            return Category::Running;
+        }
+        if self.idle_via_event {
+            return Category::Idle;
+        }
+        if self.turn_open || self.tool_open {
+            return Category::Stale;
+        }
+        Category::Unknown
+    }
+}
+
+/// Token usage totals for one session (`tasks/2026-09-16-session-metadata/
+/// design.md`). Harness-neutral counts, already folded/typed by the adapter
+/// that observed them (Claude: per-`message.id` fold over its transcript;
+/// opencode: `SessionInfo.tokens`, typed instead of left as `Value`) — this
+/// type carries no notion of how it was computed. Display-only: no cost/
+/// dollar figure is derived from these counts (out of scope, design.md
+/// "Out of scope").
+///
+/// `reasoning_tokens` was not in the design's original four-field shape
+/// (modeled on Anthropic's `Message.usage`, which has no such bucket —
+/// Claude counts extended-thinking tokens inside `output_tokens`). Added
+/// after live-verifying opencode2's real `/api/session` response, which
+/// reports `tokens.reasoning` as a distinct count alongside `input`/
+/// `output`/`cache.{read,write}` — sometimes larger than input+output
+/// combined for a reasoning-heavy model. Omitting it would silently
+/// undercount total usage for exactly the harness this field exists to
+/// serve honestly; `0` (via `Default`) is correct for a source (Claude)
+/// that has no such fact.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub reasoning_tokens: u64,
 }
 
 /// `NeedsYou`'s sub-state (widened from a `question: bool` flag): a plain
@@ -166,6 +363,16 @@ pub struct SessionSnapshot {
     pub current_action: Option<String>,
     /// The harness's own session title/description, verbatim.
     pub wire_title: Option<String>,
+    /// The model currently (or most recently) running this session
+    /// (`tasks/2026-09-16-session-metadata/design.md`). `None` until the
+    /// harness has reported one.
+    pub model: Option<String>,
+    /// Token usage totals (`tasks/2026-09-16-session-metadata/design.md`).
+    /// For a Claude session with subagents, this is the session's own fold
+    /// plus its children's last-known totals, retained past each child's
+    /// tombstone (design rule 5) — a live child's own tile still shows only
+    /// its own usage. `None` until the harness has reported any.
+    pub usage: Option<Usage>,
     /// The most recent completed turn's final assistant text — feeds the
     /// question/needs-you elastic blocks (`layout.md` R5.3). `None` if no
     /// turn has completed yet, or the adapter hasn't fetched it (see

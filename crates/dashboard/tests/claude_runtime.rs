@@ -251,13 +251,18 @@ async fn feature_hook_subprocess_writes_one_envelope_decoded_into_adapter_event(
     let listener = UnixListener::bind(socket.path()).expect("bind test listener");
     let root = repo_root();
 
-    // A valid SessionStart carrying sentinels that must never survive.
+    // A valid SessionStart carrying a sentinel that must never survive.
+    // `transcript_path` is deliberately absent here (unlike before
+    // 2026-09-16): `SessionStart` is one of exactly two events it now
+    // legitimately crosses on (`claude.md` R14), so a value here would not
+    // be a privacy-boundary violation to guard against —
+    // `claude_ingress.rs`'s `sensitive_fields_never_cross_the_ipc_boundary`
+    // checks that positively on its own payload instead.
     let payload = serde_json::json!({
         "hook_event_name": "SessionStart",
         "session_id": "sess-t04-feature",
         "cwd": env!("CARGO_MANIFEST_DIR"),
         "source": "startup",
-        "transcript_path": "SENTINEL_TRANSCRIPT",
         "prompt": "SENTINEL_PROMPT",
     })
     .to_string();

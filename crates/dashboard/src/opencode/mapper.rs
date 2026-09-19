@@ -23,6 +23,16 @@
 //!   - Requires a session-scoped `durable.seq` before accepting an SSE frame;
 //!     missing, duplicate, and decreasing sequences are rejected before any
 //!     fragment or canonical mutation.
+//!   - Liveness lease (T01, `tasks/2026-09-10-liveness-lease-implementation.plan.md`):
+//!     `accept_sse`'s success path is this session's one write site for
+//!     `SessionFence::last_activity_at`, set to the caller's own
+//!     receipt-time `now` — a rejected call (stale/duplicate/regressed
+//!     sequence, or an unadmitted route) returns before any field mutation
+//!     and therefore cannot touch it (OC-P1). Receipt time, not an
+//!     event-carried timestamp, is the correct basis here — deliberate, not
+//!     a `CLAUDE-T3` deviation, since no per-frame emission timestamp
+//!     exists on the opencode SSE wire (`decisions.md` "opencode
+//!     receipt-time lease basis").
 //!   - Accepts forward sequence gaps without inventing events and returns a
 //!     fenced detail-refresh request for the affected session.
 //!   - Joins `session.tool.input.started {id,name}` with
@@ -92,6 +102,10 @@
 //!     the reclamation boundary for that history.
 //!   - Retired keys are retained for the life of the process to prevent
 //!     stale-reference aliasing; reclamation occurs only on process restart.
+//!   - `SessionFence::last_activity_at` is written but not yet read by
+//!     anything in this module — the silence-timeout resync trigger that
+//!     reads it against a bound is M3/T03's responsibility, not this
+//!     task's.
 
 #[path = "mapper_permission.rs"]
 mod permission;
@@ -110,7 +124,7 @@ use crate::session_state::events::{
     TurnOutcome,
 };
 use crate::session_state::publication::{PublicationOutput, PublicationSink, SinkClosed};
-use crate::snapshot::{NeedsKind, ProjectId, SessionId, Timestamp};
+use crate::snapshot::{NeedsKind, ProjectId, SessionId, Timestamp, Usage};
 use crate::text::{basename, collapse_newlines as collapse_text};
 
 use permission::PermissionLane;
@@ -378,6 +392,17 @@ struct SessionFence {
     response_watermark: u64,
     tombstone_operation: Option<u64>,
     re_admission_proof: Option<ReAdmissionProof>,
+    /// Liveness lease (T01): opencode's write site for the shared lease
+    /// mechanism's turn-activity basis, receipt time (OC-P1 / `decisions.md`
+    /// "opencode receipt-time lease basis") — written only by
+    /// `accept_sse`'s success path, from the caller's own `observed_at`.
+    /// `accept_sse`'s rejection path (`return None`) happens before any
+    /// state mutation, so a fence-rejected frame is structurally incapable
+    /// of touching this field. Sentinel epoch-0 until the first accepted
+    /// SSE frame — reading this against a bound (M3's silence-timeout
+    /// trigger) is a later task's responsibility, not this one's.
+    #[allow(dead_code)] // written by accept_sse's success path; read side lands in T03/M3.
+    last_activity_at: Timestamp,
     fragments: HashMap<String, String>,
     started: HashMap<String, ToolFacts>,
     completed: HashSet<String>,
@@ -421,6 +446,7 @@ impl SessionFence {
             response_watermark,
             tombstone_operation: None,
             re_admission_proof: None,
+            last_activity_at: Timestamp::from_epoch_millis(0),
             fragments: HashMap::new(),
             started: HashMap::new(),
             completed: HashSet::new(),
@@ -818,7 +844,18 @@ impl OpenCodeRefreshFence {
             .collect()
     }
 
-    fn accept_sse(&mut self, native_id: &str, seq: i64) -> Option<(SessionKey, bool)> {
+    /// Liveness lease (T01): `now` is the caller's own receipt-time
+    /// observation (`decisions.md` "opencode receipt-time lease basis" —
+    /// there is no per-frame emission timestamp on the opencode SSE wire,
+    /// so receipt time is the only honest basis available). Every
+    /// rejection above returns `None` before any field, including
+    /// `last_activity_at`, is mutated (OC-P1).
+    fn accept_sse(
+        &mut self,
+        native_id: &str,
+        seq: i64,
+        now: Timestamp,
+    ) -> Option<(SessionKey, bool)> {
         let last_seq = self.sessions.get(native_id)?.source_seq;
         if last_seq.is_some_and(|last| seq <= last) {
             return None;
@@ -829,6 +866,7 @@ impl OpenCodeRefreshFence {
         session.source_seq = Some(seq);
         session.operation_watermark = operation_seq;
         session.input_watermark = operation_seq;
+        session.last_activity_at = now;
         if session.tombstoned() {
             session.re_admission_proof = None;
         }
@@ -1163,7 +1201,7 @@ impl OpenCodeIngressMapper {
             return MapperOutput::default();
         }
 
-        let Some((key, gap)) = self.fence.accept_sse(native_id, seq) else {
+        let Some((key, gap)) = self.fence.accept_sse(native_id, seq, observed_at) else {
             let guard = if self.fence.sessions.contains_key(native_id) {
                 "stale_or_duplicate_seq"
             } else {
@@ -1661,12 +1699,24 @@ impl OpenCodeIngressMapper {
         }
 
         let kind = observation_kind(&info, &messages, observed_at);
-        MapperOutput::event(CanonicalEvent {
-            target: session.key,
-            observed_at,
-            cause: EventCause::ExternalObservation,
-            kind,
-        })
+        let metadata = metadata_kind(&info);
+        MapperOutput {
+            events: vec![
+                CanonicalEvent {
+                    target: session.key,
+                    observed_at,
+                    cause: EventCause::ExternalObservation,
+                    kind,
+                },
+                CanonicalEvent {
+                    target: session.key,
+                    observed_at,
+                    cause: EventCause::ExternalObservation,
+                    kind: metadata,
+                },
+            ],
+            ..MapperOutput::default()
+        }
     }
 
     fn map_sweep(
@@ -1760,11 +1810,18 @@ impl OpenCodeIngressMapper {
             }
             session.response_watermark = session.response_watermark.max(token.operation_seq);
             let kind = observation_kind(&info, &message_fetch, observed_at);
+            let metadata = metadata_kind(&info);
             output.events.push(CanonicalEvent {
                 target: session.key,
                 observed_at,
                 cause: EventCause::ExternalObservation,
                 kind,
+            });
+            output.events.push(CanonicalEvent {
+                target: session.key,
+                observed_at,
+                cause: EventCause::ExternalObservation,
+                kind: metadata,
             });
         }
 
@@ -2013,6 +2070,35 @@ fn observation_kind(
             last_user_prompt,
             final_assistant_text,
         },
+    }
+}
+
+/// `tasks/2026-09-16-session-metadata/design.md` P3: model/usage, typed from
+/// `SessionInfo` fields the adapter already fetches on every REST detail
+/// refresh and sweep — no new fetching, no new polling. Title is
+/// deliberately `Keep` here — it is already carried by the sibling
+/// `SessionObserved` event's `descriptor.wire_title` (`observation_kind`,
+/// above) built from the same `info`; asserting it a second time through
+/// this event would duplicate, not add, a fact. `usage` is always `Set`:
+/// `tokens` is a required, always-present field on every session response
+/// (verified live against opencode2 v0.0.0-beta-19234, `GET /api/session`),
+/// never something this adapter fails to fetch. `model` is `Keep`, not
+/// `Clear`, when absent — an adapter must not encode "unknown" as proven
+/// absence (design.md's `ObservedField` contract).
+fn metadata_kind(info: &SessionInfo) -> CanonicalEventKind {
+    CanonicalEventKind::SessionMetadataUpdated {
+        title: ObservedField::Keep,
+        model: match info.model.as_ref() {
+            Some(model) => ObservedField::Set(bound_text(&model.id)),
+            None => ObservedField::Keep,
+        },
+        usage: ObservedField::Set(Usage {
+            input_tokens: info.tokens.input,
+            output_tokens: info.tokens.output,
+            cache_read_tokens: info.tokens.cache.read,
+            cache_creation_tokens: info.tokens.cache.write,
+            reasoning_tokens: info.tokens.reasoning,
+        }),
     }
 }
 

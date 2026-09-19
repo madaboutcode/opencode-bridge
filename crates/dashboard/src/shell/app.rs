@@ -312,13 +312,10 @@ impl App {
             // FALLBACK-OK: M2 plan §4 — tests without a wired receiver render
             // an empty quota band.
             .unwrap_or_default();
-        let health = self
-            .health_rx
-            .as_ref()
-            .map(|rx| {
-                let raw = *rx.borrow();
-                HealthSnapshot::derive(&raw, Instant::now())
-            });
+        let health = self.health_rx.as_ref().map(|rx| {
+            let raw = *rx.borrow();
+            HealthSnapshot::derive(&raw, Instant::now())
+        });
         let report = mosaic::draw(
             f,
             area,
