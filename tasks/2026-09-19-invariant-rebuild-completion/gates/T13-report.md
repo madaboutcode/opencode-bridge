@@ -23,4 +23,4 @@
 - Full dashboard library suite: `cargo test -p dashboard --lib` — 797 passed.
 - Criterion 9 exact gate: `make build && make test && make clippy && make fmt` — clean, exit status 0; workspace build, all 797 dashboard library tests plus workspace targets, clippy with `-D warnings`, and format check completed successfully.
 - Final targeted reviewer verification: gate waits for initial resync, global failure keeps checker/SSE waiting, selective failure releases both, no phantom first comparison, watch inventory includes `initial_resync_done`, stale prose is fixed, and injected logging output is enforced.
-- **Commit:** `3033a0d` (`T13: demote the reconcile sweep to a non-mutating divergence checker, restoring cold-start population`).
+- **Commit:** `8408434` (`T13: demote the reconcile sweep to a non-mutating divergence checker, restoring cold-start population`).
