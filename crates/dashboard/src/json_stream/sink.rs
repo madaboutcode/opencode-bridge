@@ -9,10 +9,20 @@
 //! should_emit`] whether it differs from the last emitted one, and emit
 //! only on "yes" — one drain-batch producing exactly one recomputed state,
 //! so several changes arriving in the same wake coalesce into a single
-//! emitted line for free (R38). The error/shutdown record lifecycle is a
-//! later milestone's job.
+//! emitted line for free (R38). T06 (`tasks/2026-09-18-agentgrid-json-
+//! state-stream/contracts/T06-failure-injection-and-error-records.md`) adds
+//! this module's one runtime-failure detection: the adapter event channel
+//! (`rx`) disconnecting — every sender dropped, meaning no adapter can ever
+//! report another event again — is this task's chosen "unrecoverable
+//! runtime failure" (R9). A harness source merely degrading (SSE
+//! reconnecting, sweep-only, unavailable) is not this: it stays a
+//! `HealthDto` facet of the next snapshot record (R10), never an `error`
+//! record — `run`'s new disconnect check has no data dependency on health
+//! state at all, so no degradation can ever reach it. The shutdown record
+//! lifecycle (R11/R12) is a later milestone's job.
 //!
-//! CONTRACT: json_stream::sink (requirements R2-R4, R7, R13, R32-R39, R45)
+//! CONTRACT: json_stream::sink (requirements R2-R4, R7, R9, R13, R32-R39,
+//! R45, R49)
 //!
 //! GUARANTEES:
 //!   - [`run`] emits the first snapshot unconditionally (R32 —
@@ -32,6 +42,15 @@
 //!     `Ok(()) => ExitCode::SUCCESS` handling (unchanged from the TUI
 //!     path) turns that into exit code 0. No shutdown record is emitted
 //!     (a later milestone's job, not an oversight here).
+//!   - R9: once `rx` is observed disconnected (real, or forced by the
+//!     `DASHBOARD_JSON_INJECT_FAILURE=channel-closed` test-only override —
+//!     see [`inject_channel_closed_failure`]), `run` writes exactly one
+//!     `error` record (R13 envelope + a diagnostic message), flushes it,
+//!     and returns `Err(..)` — `main.rs`'s existing `Err(e) => { eprintln!
+//!     (..); ExitCode::FAILURE }` handling (unchanged) turns that into a
+//!     nonzero exit. This check runs after the ordinary emit-or-not
+//!     decision above, so it never skips or replaces a legitimate snapshot
+//!     emission on the same turn.
 //!
 //! EXPECTS:
 //!   - Callers pass the same `rx`/`health_rx` `main.rs` already wires for
@@ -52,7 +71,7 @@ use crate::snapshot::Timestamp;
 
 use super::change_detect;
 use super::comparable::{self, SnapshotCore};
-use super::dto::{self, SnapshotRecord};
+use super::dto::{self, ErrorRecord, SnapshotRecord};
 
 /// M2's json_stream entry point. `agentgrid_version` is `main.rs`'s own
 /// `env!("CARGO_PKG_VERSION")` (R13). Window defaults to [`WindowState`]'s
@@ -99,6 +118,28 @@ pub async fn run(
             sequence += 1;
             write_line(&mut handle, &record)?;
             previous = Some(core);
+        }
+
+        // R9: the adapter event channel disconnecting (every sender
+        // dropped) is this task's chosen unrecoverable runtime failure —
+        // no adapter can ever report another event, so continuing the wake
+        // loop would spin forever with no observable error (R49's
+        // observability contract otherwise unmet). Checked after the
+        // ordinary emit decision above so a legitimate final snapshot is
+        // never dropped in favor of the error record on the same turn.
+        if channel_should_be_treated_as_disconnected(&mut rx) {
+            sequence += 1;
+            let error = dto::build_error(
+                sequence,
+                agentgrid_version,
+                "agent event channel disconnected: no harness adapter can report further events"
+                    .to_string(),
+                Timestamp::now(),
+            );
+            write_error_line(&mut handle, &error)?;
+            return Err(io::Error::other(
+                "json_stream: adapter event channel disconnected",
+            ));
         }
 
         tokio::select! {
@@ -167,6 +208,60 @@ fn write_line<W: Write>(writer: &mut W, record: &SnapshotRecord) -> io::Result<(
     serde_json::to_writer(&mut *writer, record).map_err(io::Error::other)?;
     writer.write_all(b"\n")?;
     writer.flush()
+}
+
+/// Same discipline as [`write_line`] (one flushed, newline-terminated JSON
+/// line), for `error` records (R8/R9). A separate function rather than a
+/// generic `write_line<T: Serialize>` so [`write_line`]'s existing R32-R39
+/// emission code is never touched by this task (T06's Boundaries).
+fn write_error_line<W: Write>(writer: &mut W, record: &ErrorRecord) -> io::Result<()> {
+    serde_json::to_writer(&mut *writer, record).map_err(io::Error::other)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+/// R9's real production condition: `rx` has no sender left, so no adapter
+/// can ever push another event. Calling `try_recv` again right after
+/// [`build_turn`]'s own `drain` (which already looped to `Empty`/
+/// `Disconnected`) is safe and cheap — `rx` is single-consumer and nothing
+/// else reads from it between the two calls, so the same `Disconnected`
+/// state (if any) is still there to observe; this never touches `drain`
+/// or `build_turn` itself.
+///
+/// OR'd with [`inject_channel_closed_failure`]'s test-only override, so a
+/// process-level test can exercise this exact branch deterministically
+/// without needing a real adapter task to die first.
+fn channel_should_be_treated_as_disconnected(rx: &mut UnboundedReceiver<SessionEvent>) -> bool {
+    matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+    ) || inject_channel_closed_failure()
+}
+
+/// `DASHBOARD_JSON_INJECT_FAILURE=channel-closed` — T06's failure-injection
+/// mechanism (delivery-profile.md v1.1 M3's flagged known gap: no mock/
+/// injectable failure point existed before this task). Forces `run`'s R9
+/// unrecoverable-runtime-failure branch to fire on the next turn without
+/// requiring a real harness-adapter task to panic/exit first. Narrow and
+/// production-inert: unset (the default for every real invocation), this
+/// function always returns `false` and changes nothing. See
+/// `crates/dashboard/CLAUDE.md` for the one-line doc entry (same style as
+/// `DASHBOARD_DISABLE_QUOTA`, `crates/dashboard/src/quota/mod.rs`).
+fn inject_channel_closed_failure() -> bool {
+    is_channel_closed_injection(
+        std::env::var("DASHBOARD_JSON_INJECT_FAILURE")
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// Pure predicate split out from [`inject_channel_closed_failure`] so tests
+/// exercise it directly instead of mutating the process-global
+/// `DASHBOARD_JSON_INJECT_FAILURE` env var — same rationale as `quota::
+/// parse_disabled`: `cargo test`'s default parallelism makes set/remove-var
+/// races a genuine, intermittent failure, not a hypothetical one.
+fn is_channel_closed_injection(value: Option<&str>) -> bool {
+    value == Some("channel-closed")
 }
 
 /// Non-blocking drain of whatever `SessionEvent`s have already arrived on
@@ -375,5 +470,99 @@ mod tests {
             serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
         assert_eq!(value["schema_version"], 1);
         assert_eq!(value["type"], "snapshot");
+    }
+
+    /// R9: a real disconnect (every sender dropped) must be observable
+    /// after `drain`'s own loop already ran to completion — proves the
+    /// two-call sequence (`drain`'s internal `try_recv` loop, then this
+    /// module's own follow-up `try_recv`) still sees `Disconnected`,
+    /// without `drain`/`build_turn` needing to report it themselves.
+    #[test]
+    fn channel_disconnect_is_observed_after_drain_already_ran() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+        drop(tx);
+
+        let drained = drain(&mut rx);
+        assert!(drained.is_empty());
+        assert!(channel_should_be_treated_as_disconnected(&mut rx));
+    }
+
+    /// An open, merely-empty channel must never be mistaken for a
+    /// disconnected one (R9 must not fire on ordinary idle turns).
+    #[test]
+    fn open_empty_channel_is_not_treated_as_disconnected() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+        assert!(!channel_should_be_treated_as_disconnected(&mut rx));
+    }
+
+    /// The injection predicate only ever recognizes its one documented
+    /// value; unset/unrecognized values must never change behavior
+    /// (T06's "production-inert when unset" requirement).
+    #[test]
+    fn injection_predicate_recognizes_only_its_documented_value() {
+        assert!(is_channel_closed_injection(Some("channel-closed")));
+        assert!(!is_channel_closed_injection(None));
+        assert!(!is_channel_closed_injection(Some("")));
+        assert!(!is_channel_closed_injection(Some("anything-else")));
+    }
+
+    /// R8/R9/R49: same one-flushed-line discipline as `write_line`, for
+    /// `error` records.
+    #[test]
+    fn write_error_line_emits_exactly_one_flushed_json_line() {
+        let record = dto::build_error(
+            2,
+            "0.1.0-test",
+            "adapter channel disconnected".to_string(),
+            Timestamp::from_epoch_millis(1_000_000),
+        );
+
+        let mut buf = Vec::new();
+        write_error_line(&mut buf, &record).expect("write to an in-memory buffer never fails");
+
+        let text = String::from_utf8(buf).expect("output is valid UTF-8");
+        assert_eq!(text.matches('\n').count(), 1, "exactly one line");
+        assert!(text.ends_with('\n'), "newline-terminated");
+        let value: serde_json::Value =
+            serde_json::from_str(text.trim_end()).expect("the line is valid JSON");
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["type"], "error");
+        assert_eq!(value["sequence"], 2);
+    }
+
+    /// R10: a degraded harness source (opencode `Unavailable` — the same
+    /// state `health::derive_opencode` starts every process in, per
+    /// `health.rs`'s own `startup_is_unavailable` test) must flow into the
+    /// snapshot's `HealthDto` facet, never anywhere near the R9 error path
+    /// above — `channel_should_be_treated_as_disconnected` takes no health
+    /// input at all, so this is a structural guarantee; this test proves
+    /// the health side of that boundary still produces a well-formed
+    /// `snapshot` record rather than asserting a negative about code it
+    /// cannot call.
+    #[test]
+    fn degraded_health_state_reaches_the_snapshot_never_an_error_record() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+        let (_opencode_reporter, _claude_reporter, health_rx) = health_channel();
+        let mut live = LiveState::new();
+
+        // No `note_frame`/`note_sweep_ok` ever called: `derive_opencode`'s
+        // default `RawObs` yields `OpencodeState::Unavailable`, a degraded
+        // harness source from the first turn on.
+        let (_core, record) = build_turn(
+            &mut live,
+            &mut rx,
+            &health_rx,
+            window(),
+            None,
+            1,
+            "0.1.0-test",
+        );
+
+        let record = record.expect("no previous core must always emit");
+        assert_eq!(record.record_type, "snapshot");
+        assert_eq!(
+            record.health.opencode.state,
+            dto::OpencodeStateDto::Unavailable
+        );
     }
 }

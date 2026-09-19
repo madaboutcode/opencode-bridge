@@ -71,6 +71,12 @@ fn main() -> ExitCode {
     let client = match rt.block_on(connect()) {
         Ok(client) => client,
         Err(e) => {
+            // T06 (R8): `--json` writes one `ErrorRecord` to stdout instead
+            // of this stderr-only message — the TUI path below (no
+            // `--json`) is completely unchanged (R50).
+            if is_json_command() {
+                return write_startup_error_and_exit(&e);
+            }
             eprintln!("agentgrid: {e}");
             return ExitCode::FAILURE;
         }
@@ -198,6 +204,34 @@ fn start_claude_listener(
     handles.push(Box::new(claude_adapter).run(sink));
     handles.push(listener.run_with_health(claude_tx, reporter));
     Ok(())
+}
+
+/// T06 (R8, R13, R45, R49): writes one `error` record to stdout, flushed,
+/// then returns `ExitCode::FAILURE` — reached only from the `--json`
+/// startup/pairing-failure branch above; the TUI path's stderr-only
+/// `eprintln!` in that same `match` arm is untouched (R50). `sequence` is
+/// always `1` here: this fires before `json_stream::run` is ever called, so
+/// no snapshot has been emitted yet on this process's stdout.
+fn write_startup_error_and_exit(error: &dyn std::fmt::Display) -> ExitCode {
+    let record = dashboard::json_stream::dto::build_error(
+        1,
+        env!("CARGO_PKG_VERSION"),
+        error.to_string(),
+        dashboard::snapshot::Timestamp::now(),
+    );
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    let write_result = serde_json::to_writer(&mut handle, &record)
+        .map_err(std::io::Error::other)
+        .and_then(|()| {
+            use std::io::Write;
+            handle.write_all(b"\n")?;
+            handle.flush()
+        });
+    if let Err(write_err) = write_result {
+        eprintln!("agentgrid: failed to write startup error record: {write_err}");
+    }
+    ExitCode::FAILURE
 }
 
 async fn connect() -> Result<opencode_client::Client, Box<dyn std::error::Error + Send + Sync>> {

@@ -498,6 +498,43 @@ fn iso8601(now: Timestamp) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// The complete `type: "error"` record (T06, R8/R9/R13/R49). Carries the
+/// same envelope every other record type carries, plus a free-form
+/// diagnostic `message` — the contract judges a message string sufficient;
+/// no structured error taxonomy is required. `message` is diagnostic text
+/// for a human/log, not a state field, so it is not subject to R31's
+/// forbidden-category exclusions the way [`InventorySessionDto`] etc. are.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ErrorRecord {
+    pub schema_version: u32,
+    #[serde(rename = "type")]
+    pub record_type: &'static str,
+    pub sequence: u64,
+    pub emitted_at: String,
+    pub agentgrid_version: String,
+    pub message: String,
+}
+
+/// Builds one `error` record (R8: startup/pairing failure; R9: unrecoverable
+/// runtime failure). `now` is the caller's own render-time clock, sampled
+/// once by the caller — same convention as [`build_snapshot`]'s `now`
+/// parameter, not a second time source.
+pub fn build_error(
+    sequence: u64,
+    agentgrid_version: &str,
+    message: String,
+    now: Timestamp,
+) -> ErrorRecord {
+    ErrorRecord {
+        schema_version: SCHEMA_VERSION,
+        record_type: "error",
+        sequence,
+        emitted_at: iso8601(now),
+        agentgrid_version: agentgrid_version.to_string(),
+        message,
+    }
+}
+
 // Tests live inline (not in a separate `dto_tests.rs`, unlike this crate's
 // usual `#[path = "..._tests.rs"]` convention) — the task contract's
 // Boundaries name exactly `dto.rs` and `mod.rs` as this task's owned files.
@@ -936,6 +973,33 @@ mod tests {
             !json_text.contains("/tmp/proj-a") && !json_text.contains("/tmp/proj-b"),
             "absolute project path leaked into serialized output"
         );
+    }
+
+    /// T06/R13: an `error` record carries the same envelope shape every
+    /// other record type carries (schema_version, type, sequence,
+    /// emitted_at, agentgrid_version), plus `message`.
+    #[test]
+    fn build_error_produces_the_r13_envelope() {
+        let now = Timestamp::from_epoch_millis(1_000_000);
+        let record = build_error(
+            3,
+            "0.1.0-test",
+            "adapter channel disconnected".to_string(),
+            now,
+        );
+
+        assert_eq!(record.schema_version, 1);
+        assert_eq!(record.record_type, "error");
+        assert_eq!(record.sequence, 3);
+        assert_eq!(record.agentgrid_version, "0.1.0-test");
+        assert_eq!(record.message, "adapter channel disconnected");
+
+        let value = serde_json::to_value(&record).expect("serialize error record");
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["type"], "error");
+        assert_eq!(value["sequence"], 3);
+        assert!(value["emitted_at"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(value["message"], "adapter channel disconnected");
     }
 
     fn collect_keys(value: &serde_json::Value, into: &mut std::collections::HashSet<String>) {

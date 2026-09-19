@@ -15,6 +15,8 @@ Module map: `src/lib.rs` module doc. Claude adapter design:
 - Build: `cargo build -p dashboard`
 - Run: `agentgrid` (needs `opencode2 service start`; pairs via `opencode_client::pair` before touching the terminal)
 - Icons: `--icons=plain` / `DASHBOARD_ICONS=plain` for non-Nerd-Font terminals
+- Quota: `DASHBOARD_DISABLE_QUOTA=claude,codex` (or `all`) skips native quota provider polling on the TUI path — avoids `ClaudeProvider`'s macOS Keychain prompt hanging in CI/tests
+- JSON stream failure injection: `DASHBOARD_JSON_INJECT_FAILURE=channel-closed` forces `agentgrid --json`'s R9 unrecoverable-runtime-failure path (adapter event channel disconnect) on the next turn — test-only, no effect when unset
 - Claude hook mode: first arg `claude-hook` runs the short-lived hook helper, not the TUI
 
 ## Conventions
