@@ -281,7 +281,7 @@ for this run):
 
 ## Next action
 
-Milestone 4a: Ajeesh's resync-replaces-state design accepted in principle (advisor-reviewed). T08 (list_sessions completed-session shape) and T09 (permission-drop possibility on a healthy connection) dispatched, gate bare, running in parallel. M4a's real contract drafts once both land — must include the serialization invariant (REST resync completes before new SSE subscription begins) and a decision on removing now-dead fencing/watermark code.
+Milestone 4a: T10 (is_running fix) dispatched to coder implementer, gate report-only (refine-loop). T11 (reconnect-resync mechanism) and T12 (permission-only backstop) contracts pending — must not start until T10 gates, since T11 depends on its corrected finished-check.
 
 ## Run log
 
@@ -301,3 +301,4 @@ Milestone 4a: Ajeesh's resync-replaces-state design accepted in principle (advis
 | 2026-09-19 | T06 and T07 both gated PASS: neither new-route admission nor permission-lane reconciliation is subsumed by the M4a reconnect handshake as designed. Both are genuine independent roles of the current sweep. Scope decision going to Ajeesh. | decomposition | 4a | this session |
 | 2026-09-19 | Ajeesh proposed M4a design: reconnect triggers full REST resync (same as cold start), state replaced wholesale. Advisor: sound, stronger than PLAN.md's design, requires serialized reconnect (REST completes before new SSE subscribes) to stay race-free; existing fencing/watermark logic becomes removable dead code under this design. Two remaining unknowns before drafting M4a's contract: does list_sessions() include already-finished sessions (T08), and can a permission event actually be dropped on a healthy SSE connection (T09, same shape as the M3 subsumption question). Both dispatched to coder, gate bare, parallel. | decomposition | 4a | this session |
 | 2026-09-19 | T08 gated PASS. All four M4a pre-decomposition investigations (T06-T09) now complete. T08 surfaced a likely-live production defect (is_running() always evaluates true on the actual running server version, beta-17823) — escalating to Ajeesh directly before drafting M4a's contract. | decomposition | 4a | this session |
+| 2026-09-19 | T10 (is_running live defect fix) sealed and dispatched to coder, gate refine-loop. T11 (reconnect resync)/T12 (permission backstop) drafting next, blocked on T10's gate per advisor's condition. | decomposition | 4a | this session |
