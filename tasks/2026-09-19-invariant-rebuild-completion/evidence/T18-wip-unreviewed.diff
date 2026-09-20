@@ -1,0 +1,526 @@
+diff --git a/crates/dashboard/src/claude/DESIGN.md b/crates/dashboard/src/claude/DESIGN.md
+index f339e7c..c60d076 100644
+--- a/crates/dashboard/src/claude/DESIGN.md
++++ b/crates/dashboard/src/claude/DESIGN.md
+@@ -249,8 +249,11 @@ paths from its parent's crossed path, refresh, and emit up to two
+ `SessionMetadataUpdated` companions (the target's own, and — for a
+ subagent — its parent's usage rollup), each tagged `EventCause::
+ ExternalObservation` and gated on `ClaudeTranscriptState::is_tracked` so a
+-session with no transcript involvement never gets a companion at all. Skips
+-entirely on `SubagentStop`/`SessionEnd` (design rule 4).
++session with no transcript involvement never gets a companion at all. These
++transcript companions carry explicit no-activity evidence: a file re-read
++receipt is transport timing, not proof of harness activity, so it never
++advances active-window freshness. Skips entirely on
++`SubagentStop`/`SessionEnd` (design rule 4).
+ 
+ ### `ClaudeAdapter` — `mod.rs`
+ 
+@@ -284,9 +287,11 @@ entirely on `SubagentStop`/`SessionEnd` (design rule 4).
+   rather than terminating the adapter (`FALLBACK-OK` cited at the call sites
+   in `state.rs`).
+ - The five-minute staleness recommendation from the original spike is
+-  provisional. This module records local receipt time in `last_updated` and
+-  leaves active-window reclassification to the core; it does not invent
+-  adapter-side expiry or removal. Final policy remains deferred (R17).
++  provisional. Primary hook events use their local receipt time as activity
++  evidence, while transcript metadata companions carry no activity evidence;
++  active-window reclassification remains owned by the core. This module does
++  not invent adapter-side expiry or removal. Final policy remains deferred
++  (R17).
+ - `Notification`'s three attention-worthy sub-types (`idle_prompt`,
+   `permission_prompt`, `agent_needs_input`) are mapped to distinct
+   `NeedsKind` values — `Nudge`, `Permission`, and `Question` respectively
+diff --git a/crates/dashboard/src/claude/mapper.rs b/crates/dashboard/src/claude/mapper.rs
+index f816d93..7021333 100644
+--- a/crates/dashboard/src/claude/mapper.rs
++++ b/crates/dashboard/src/claude/mapper.rs
+@@ -1001,7 +1001,9 @@ fn refresh_transcripts<S, F>(
+     /// Builds and hands off one `SessionMetadataUpdated` for `target` from
+     /// its current transcript-derived state, whatever that currently is —
+     /// `Keep` on every field when `target` has no reader (or no fact yet),
+-    /// which the shared reducer already treats as a semantic no-op.
++    /// which the shared reducer already treats as a semantic no-op. Transcript
++    /// metadata carries no activity timestamp: a transcript re-read receipt
++    /// is transport evidence, not proof that the session was active.
+     fn emit_metadata<S, F>(
+         &mut self,
+         registry: &mut SessionRegistry,
+@@ -1016,6 +1018,7 @@ fn emit_metadata<S, F>(
+         F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
+     {
+         let kind = CanonicalEventKind::SessionMetadataUpdated {
++            source_updated_at: None,
+             title: observed_field(self.transcripts.title(target).map(str::to_owned)),
+             model: observed_field(self.transcripts.model(target).map(str::to_owned)),
+             usage: observed_field(self.transcripts.usage_for(target)),
+diff --git a/crates/dashboard/src/claude/transcript_state.rs b/crates/dashboard/src/claude/transcript_state.rs
+index 8aa67a9..203d26e 100644
+--- a/crates/dashboard/src/claude/transcript_state.rs
++++ b/crates/dashboard/src/claude/transcript_state.rs
+@@ -205,9 +205,9 @@ pub(crate) fn register(&mut self, key: SessionKey, path: PathBuf) {
+     /// the shared reducer would correctly treat it as no semantic change
+     /// (design rule 2 is unaffected either way), it would still needlessly
+     /// republish that session's snapshot on every single hook event
+-    /// (`CanonicalEvent::freshness_at` advances on `observed_at` alone for
+-    /// this event kind) — pure noise for the common case of a session this
+-    /// design never touches at all.
++    /// (`CanonicalEvent::freshness_at` does not advance when this companion
++    /// carries no source activity evidence) — pure noise for the common case
++    /// of a session this design never touches at all.
+     pub(crate) fn is_tracked(&self, key: SessionKey) -> bool {
+         self.readers.contains_key(&key)
+             || self.subagent_titles.contains_key(&key)
+diff --git a/crates/dashboard/src/json_stream/change_detect.rs b/crates/dashboard/src/json_stream/change_detect.rs
+index de92deb..9b99e35 100644
+--- a/crates/dashboard/src/json_stream/change_detect.rs
++++ b/crates/dashboard/src/json_stream/change_detect.rs
+@@ -65,6 +65,7 @@ pub(crate) fn should_emit(previous: Option<&SnapshotCore>, next: &SnapshotCore)
+ mod tests {
+     use super::*;
+     use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
++    use crate::json_stream::dto::SessionState;
+     use crate::naming::{LiveSession, NamingClaimMap};
+     use crate::shell::window::Window;
+     use crate::snapshot::{
+@@ -538,6 +539,51 @@ fn r34_session_crossing_window_boundary_triggers_emit() {
+         );
+     }
+ 
++    #[test]
++    fn r47_window_demotion_agrees_between_inventory_and_layout_counts() {
++        let now = Timestamp::from_epoch_millis(1_000_000);
++        let old_activity = Timestamp::from_epoch_millis(1_000_000 - 16 * 60_000);
++        let recent_activity = Timestamp::from_epoch_millis(1_000_000 - 60_000);
++        let mut sessions = vec![session(
++            OPENCODE,
++            "historical",
++            "/tmp/proj",
++            None,
++            AttentionState::NeedsYou {
++                kind: NeedsKind::Nudge,
++                turn_ended: old_activity,
++            },
++            100,
++            old_activity.epoch_millis(),
++        )];
++        sessions.push(session(
++            OPENCODE,
++            "recent",
++            "/tmp/proj",
++            None,
++            AttentionState::NeedsYou {
++                kind: NeedsKind::Nudge,
++                turn_ended: recent_activity,
++            },
++            100,
++            recent_activity.epoch_millis(),
++        ));
++        let naming = naming_for(&sessions);
++        let snapshot = core(sessions, &naming, Window::Minutes(15), &hs(), now);
++
++        let inventory = &snapshot.inventory.sessions[0];
++        assert_eq!(inventory.classification.state, SessionState::Idle);
++        assert!(!inventory.classification.visible);
++        assert_eq!(snapshot.inventory.counts.needs_you, 0);
++        assert_eq!(snapshot.inventory.counts.idle, 1);
++        assert_eq!(snapshot.layout.counts.needs_you, 0);
++        assert_eq!(snapshot.layout.counts.idle, 1);
++        assert!(
++            snapshot.layout.projects.is_empty(),
++            "a window-demoted historical session must not have a layout row"
++        );
++    }
++
+     #[test]
+     fn r35_window_value_change_triggers_emit() {
+         let now = Timestamp::from_epoch_millis(10_000_000);
+diff --git a/crates/dashboard/src/opencode/mapper.rs b/crates/dashboard/src/opencode/mapper.rs
+index ec81a3c..4ab7386 100644
+--- a/crates/dashboard/src/opencode/mapper.rs
++++ b/crates/dashboard/src/opencode/mapper.rs
+@@ -2171,6 +2171,9 @@ fn render_action_line(name: &str, input: &Value) -> (String, Option<String>) {
+     }
+ }
+ 
++/// Maps one REST response's current session state. `SessionInfo.time.updated`
++/// is the OpenCode source-authoritative activity timestamp (dashboard client
++/// R1.4; overview R3); `observed_at` remains the transport receipt time.
+ fn observation_kind(
+     info: &SessionInfo,
+     messages: &MessageFetch,
+@@ -2222,7 +2225,7 @@ fn observation_kind(
+         }
+     };
+     CanonicalEventKind::SessionObserved {
+-        source_updated_at: Timestamp::from_epoch_millis(info.time.updated),
++        source_updated_at: source_activity_at(info),
+         descriptor: DescriptorObservation {
+             wire_title: observed_text(info.title.as_deref().map(bound_text)),
+         },
+@@ -2248,6 +2251,9 @@ fn observation_kind(
+ /// absence (design.md's `ObservedField` contract).
+ fn metadata_kind(info: &SessionInfo) -> CanonicalEventKind {
+     CanonicalEventKind::SessionMetadataUpdated {
++        // Both events are derived from this same REST response. Never use
++        // the envelope receipt (`observed_at`) as activity evidence.
++        source_updated_at: Some(source_activity_at(info)),
+         title: ObservedField::Keep,
+         model: match info.model.as_ref() {
+             Some(model) => ObservedField::Set(bound_text(&model.id)),
+@@ -2263,6 +2269,13 @@ fn metadata_kind(info: &SessionInfo) -> CanonicalEventKind {
+     }
+ }
+ 
++/// `SessionInfo.time.updated` is the only REST activity fact accepted by the
++/// dashboard (client R1.4; overview R3). `time.idle` is terminal status
++/// evidence only, including its existing fallback to `time.updated`.
++fn source_activity_at(info: &SessionInfo) -> Timestamp {
++    Timestamp::from_epoch_millis(info.time.updated)
++}
++
+ /// T10: identical to `opencode::is_running` — see its doc comment. Both
+ /// copies must read the same signal the same way, so `mod.rs` is the source
+ /// of truth for the rationale; keep in sync.
+diff --git a/crates/dashboard/src/opencode/mapper_tests.rs b/crates/dashboard/src/opencode/mapper_tests.rs
+index c5395ad..97bd0e2 100644
+--- a/crates/dashboard/src/opencode/mapper_tests.rs
++++ b/crates/dashboard/src/opencode/mapper_tests.rs
+@@ -1110,7 +1110,7 @@ fn rest_observation_preserves_source_updated_time_separately_from_receipt_time()
+ 
+     let event = output.events.first().expect("observation event");
+     assert_eq!(event.observed_at, time(999));
+-    assert_eq!(event.freshness_at(), time(10));
++    assert_eq!(event.freshness_at(), Some(time(10)));
+     assert!(matches!(
+         event.kind,
+         CanonicalEventKind::SessionObserved {
+@@ -1314,10 +1314,12 @@ fn detail_refresh_emits_session_metadata_updated_with_typed_model_and_usage() {
+         .expect("a SessionMetadataUpdated event must be present");
+     match &metadata.kind {
+         CanonicalEventKind::SessionMetadataUpdated {
++            source_updated_at,
+             title,
+             model,
+             usage,
+         } => {
++            assert_eq!(*source_updated_at, Some(time(10)));
+             assert_eq!(*title, ObservedField::Keep);
+             assert_eq!(*model, ObservedField::Set("gpt-5.6-sol".to_string()));
+             assert_eq!(
+@@ -1333,6 +1335,16 @@ fn detail_refresh_emits_session_metadata_updated_with_typed_model_and_usage() {
+         }
+         other => panic!("expected SessionMetadataUpdated, got {other:?}"),
+     }
++    let observation = output
++        .events
++        .iter()
++        .find(|event| matches!(event.kind, CanonicalEventKind::SessionObserved { .. }))
++        .expect("a SessionObserved sibling must be present");
++    assert_eq!(
++        observation.freshness_at(),
++        metadata.freshness_at(),
++        "metadata and observation siblings must share the REST source activity time"
++    );
+ }
+ 
+ /// A session response with no `model` yet (opencode's own default JSON
+@@ -2569,7 +2581,8 @@ fn reconnect_resync_invalidates_an_older_in_flight_sweep() {
+         time(2),
+     );
+     assert_eq!(resync.events.len(), 2);
+-
++    assert_eq!(resync.events[0].freshness_at(), Some(time(10)));
++    assert_eq!(resync.events[1].freshness_at(), Some(time(10)));
+     let stale = mapper.map_rest_observation(RestObservation::Sweep {
+         token: old_sweep,
+         sessions: Ok(vec![info("ses_a", None, None, 1)]),
+diff --git a/crates/dashboard/src/session_state/events.rs b/crates/dashboard/src/session_state/events.rs
+index fb7982f..d0f6a60 100644
+--- a/crates/dashboard/src/session_state/events.rs
++++ b/crates/dashboard/src/session_state/events.rs
+@@ -222,8 +222,12 @@ pub enum CanonicalEventKind {
+     /// The adapter attempted the required current-turn observation but the
+     /// response was unavailable. This is deliberately separate from
+     /// `SessionObserved`: it changes only the observation marker and never
+-    /// invents a turn state.
+-    SessionObservationUnavailable,
++    /// invents a turn state. When the session response itself was available,
++    /// `source_updated_at` preserves its activity evidence; `None` means no
++    /// trustworthy source activity time exists.
++    SessionObservationUnavailable {
++        source_updated_at: Option<Timestamp>,
++    },
+     TurnStarted,
+     ToolStarted {
+         id: ToolId,
+@@ -256,6 +260,10 @@ pub enum CanonicalEventKind {
+     /// fields — never `Phase`/attention (design rule 1): hooks/SSE remain
+     /// the sole authority for lifecycle and attention.
+     SessionMetadataUpdated {
++        /// Source-reported activity for the observation that produced these
++        /// metadata facts. `None` means the source supplied no activity
++        /// evidence; receipt time must not be used as a substitute.
++        source_updated_at: Option<Timestamp>,
+         title: ObservedField<String>,
+         model: ObservedField<String>,
+         usage: ObservedField<Usage>,
+@@ -287,13 +295,24 @@ pub struct CanonicalEvent {
+ impl CanonicalEvent {
+     /// The timestamp the dashboard's active window may treat as fresh.
+     /// State observations preserve their source's activity time; accepted
+-    /// lifecycle events are fresh when the adapter observed them.
+-    pub fn freshness_at(&self) -> Timestamp {
++    /// lifecycle events are fresh when the adapter observed them. Metadata
++    /// observations without source activity evidence carry no freshness.
++    ///
++    /// OpenCode's authoritative source is `SessionInfo.time.updated` (client
++    /// R1.4; overview R3), not this event envelope's receipt time.
++    pub fn freshness_at(&self) -> Option<Timestamp> {
+         match &self.kind {
+             CanonicalEventKind::SessionObserved {
+                 source_updated_at, ..
++            } => Some(*source_updated_at),
++            CanonicalEventKind::SessionMetadataUpdated {
++            CanonicalEventKind::SessionObservationUnavailable {
++                source_updated_at,
++            } => *source_updated_at,
++                source_updated_at,
++                ..
+             } => *source_updated_at,
+-            _ => self.observed_at,
++            _ => Some(self.observed_at),
+         }
+     }
+ }
+diff --git a/crates/dashboard/src/session_state/machine.rs b/crates/dashboard/src/session_state/machine.rs
+index e340303..dfa3325 100644
+--- a/crates/dashboard/src/session_state/machine.rs
++++ b/crates/dashboard/src/session_state/machine.rs
+@@ -139,7 +139,8 @@
+ //!     no-op; an `ExternalObservation` advances it only when application
+ //!     changes state; only a real semantic/lifecycle change updates
+ //!     `last_semantic_change_at`. A newer authoritative source timestamp can
+-//!     publish freshness without advancing either marker.
++//!     publish freshness without advancing either marker, while an
++//!     observation with no source activity evidence leaves freshness unchanged.
+ //!   - Liveness lease (`tasks/2026-09-10-liveness-lease-implementation.plan.md`,
+ //!     narrowed by `tasks/2026-09-16-session-metadata/design.md` rule 2):
+ //!     `last_activity_at` is renewed by every accepted `ExternalEvent`,
+@@ -814,9 +815,10 @@ pub fn apply(&mut self, event: CanonicalEvent, now: Instant) -> Transition {
+         self.state.current_turn_epoch = self.state.current_turn_epoch.max(event.turn_epoch);
+ 
+         let incoming_freshness = event.freshness_at();
+-        let freshness_advanced = incoming_freshness > self.state.freshness_at;
+-        if freshness_advanced {
+-            self.state.freshness_at = incoming_freshness;
++        let freshness_advanced = incoming_freshness
++            .is_some_and(|timestamp| timestamp > self.state.freshness_at);
++        if let Some(timestamp) = incoming_freshness.filter(|timestamp| *timestamp > self.state.freshness_at) {
++            self.state.freshness_at = timestamp;
+         }
+         let was_eligible = self.state.heartbeat_eligible(event.observed_at);
+         let outcome = self.reduce(event.kind, event.observed_at);
+@@ -966,6 +968,7 @@ fn reduce(&mut self, kind: CanonicalEventKind, at: Timestamp) -> ReduceOutcome {
+                 title,
+                 model,
+                 usage,
++                ..
+             } => apply_session_metadata_update(
+                 &mut self.state.descriptor,
+                 &mut self.state.model,
+diff --git a/crates/dashboard/src/session_state/machine_tests.rs b/crates/dashboard/src/session_state/machine_tests.rs
+index 13db2eb..9f0931a 100644
+--- a/crates/dashboard/src/session_state/machine_tests.rs
++++ b/crates/dashboard/src/session_state/machine_tests.rs
+@@ -122,6 +122,7 @@ fn unavailable_observation_is_visible_until_current_turn_evidence_arrives() {
+     let metadata = machine.apply(
+         ev(
+             CanonicalEventKind::SessionMetadataUpdated {
++                source_updated_at: None,
+                 title: ObservedField::Keep,
+                 model: ObservedField::Keep,
+                 usage: ObservedField::Keep,
+@@ -2574,6 +2575,7 @@ fn session_metadata_updated_sets_facts_without_touching_attention_or_phase() {
+     let t = m.apply(
+         ev(
+             CanonicalEventKind::SessionMetadataUpdated {
++                source_updated_at: None,
+                 title: ObservedField::Set("My Session".to_string()),
+                 model: ObservedField::Set("claude-opus".to_string()),
+                 usage: ObservedField::Set(usage),
+@@ -2587,6 +2589,11 @@ fn session_metadata_updated_sets_facts_without_touching_attention_or_phase() {
+     assert_eq!(p.wire_title.as_deref(), Some("My Session"));
+     assert_eq!(p.model.as_deref(), Some("claude-opus"));
+     assert_eq!(p.usage, Some(usage));
++    assert_eq!(
++        p.freshness_at,
++        ts(0),
++        "transcript-style metadata with no source activity must not use receipt time"
++    );
+     match p.attention {
+         AttentionState::Running { turn_started, .. } => {
+             assert_eq!(
+@@ -2615,6 +2622,7 @@ fn session_metadata_updated_keep_preserves_and_clear_removes() {
+     m.apply(
+         ev(
+             CanonicalEventKind::SessionMetadataUpdated {
++                source_updated_at: None,
+                 title: ObservedField::Set("title".to_string()),
+                 model: ObservedField::Set("model-a".to_string()),
+                 usage: ObservedField::Set(usage),
+@@ -2627,6 +2635,7 @@ fn session_metadata_updated_keep_preserves_and_clear_removes() {
+     let t2 = m.apply(
+         ev(
+             CanonicalEventKind::SessionMetadataUpdated {
++                source_updated_at: None,
+                 title: ObservedField::Keep,
+                 model: ObservedField::Clear,
+                 usage: ObservedField::Keep,
+@@ -2648,6 +2657,7 @@ fn session_metadata_updated_keep_preserves_and_clear_removes() {
+     let t3 = m.apply(
+         ev(
+             CanonicalEventKind::SessionMetadataUpdated {
++                source_updated_at: None,
+                 title: ObservedField::Keep,
+                 model: ObservedField::Keep,
+                 usage: ObservedField::Keep,
+@@ -2663,11 +2673,11 @@ fn session_metadata_updated_keep_preserves_and_clear_removes() {
+ }
+ 
+ /// Design rule 2: a `SessionMetadataUpdated` `ExternalObservation` that
+-/// establishes no fact (all `Keep`) must not renew the activity lease, even
+-/// though it still advances window freshness (a later `observed_at` than
+-/// anything seen so far). This is the exact scenario rule 2 exists to stop:
+-/// a transcript re-read on a session nobody is running anymore must not hand
+-/// it a fresh `MAX_LIFETIME` extension off stale bytes.
++/// establishes no fact (all `Keep`) must not renew the activity lease or
++/// advance window freshness without explicit source activity evidence. This is
++/// the exact scenario rule 2 exists to stop: a transcript re-read on a
++/// session nobody is running anymore must not hand it a fresh
++/// `MAX_LIFETIME` extension off stale bytes.
+ #[test]
+ fn session_metadata_observation_that_changes_nothing_does_not_renew_lease() {
+     let mut m = fresh_machine();
+@@ -2680,6 +2690,7 @@ fn session_metadata_observation_that_changes_nothing_does_not_renew_lease() {
+         observation(
+             far_future,
+             CanonicalEventKind::SessionMetadataUpdated {
++                source_updated_at: None,
+                 title: ObservedField::Keep,
+                 model: ObservedField::Keep,
+                 usage: ObservedField::Keep,
+@@ -2693,6 +2704,11 @@ fn session_metadata_observation_that_changes_nothing_does_not_renew_lease() {
+         "a no-op ExternalObservation must not advance activity"
+     );
+     assert!(!t2.semantic_change);
++    assert_eq!(
++        expect_snapshot(t2.publication).freshness_at,
++        ts(0),
++        "receipt time must not become freshness for an un-timestamped metadata observation"
++    );
+     assert_eq!(
+         t2.activity_revision, t1.activity_revision,
+         "activity_revision must not move on a non-advancing observation"
+@@ -2740,6 +2756,7 @@ fn session_metadata_observation_with_semantic_change_still_renews_lease() {
+         observation(
+             100,
+             CanonicalEventKind::SessionMetadataUpdated {
++                source_updated_at: None,
+                 title: ObservedField::Keep,
+                 model: ObservedField::Set("claude-opus".to_string()),
+                 usage: ObservedField::Keep,
+diff --git a/docs/specs/dashboard/client.md b/docs/specs/dashboard/client.md
+index e27c288..e6234bb 100644
+--- a/docs/specs/dashboard/client.md
++++ b/docs/specs/dashboard/client.md
+@@ -152,9 +152,13 @@ final on-screen form.
+ 
+   For a real event, freshness is its local receipt time. For an external state
+   observation, freshness is the source-authoritative update time represented by
+-  that observation; OpenCode REST uses `SessionInfo.time.updated`. An eligible
+-  synthetic heartbeat uses its firing time. Enqueue time itself is not session
+-  activity. If enqueue fails, the adapter stops rather than recording output
++  that observation; OpenCode REST uses `SessionInfo.time.updated`. When one REST
++  response emits multiple companion facts, every resulting snapshot uses that
++  same source activity time — the dashboard receipt time never replaces it.
++  A companion observation whose source provides no activity evidence does not
++  advance freshness, though its metadata facts are still delivered. An
++  eligible synthetic heartbeat uses its firing time. Enqueue time itself is not
++  session activity. If enqueue fails, the adapter stops rather than recording output
+   the core never received; already-accepted harness semantics are not rolled
+   back. The next heartbeat deadline is still based on successful enqueue time.
+ 
+diff --git a/docs/specs/dashboard/overview.md b/docs/specs/dashboard/overview.md
+index 7a8b4b8..9ed3d40 100644
+--- a/docs/specs/dashboard/overview.md
++++ b/docs/specs/dashboard/overview.md
+@@ -110,11 +110,12 @@ pointers below for detail this file doesn't carry.
+   time for a real harness event, or firing time for an eligible synthetic
+   heartbeat. Merely listing, reconciling, or enqueueing an old session is not
+   activity and does not refresh it. A session is active if that freshness is
+-  within a configurable window, `W`.
++  within a configurable window, `W`. Every surface that reports a session's
++  current classification or counts applies this same freshness window.
+ 
+   Scenario: Given a session's last update arrived 5 minutes ago and `W` is
+-  10 minutes, when agentgrid evaluates that session, then it is
+-  classified active.
++  10 minutes, when agentgrid evaluates that session for the TUI and JSON
++  output, then both classify it active.
+ 
+ - **R3.1** — `W` defaults to 15 minutes and can be changed from the keyboard
+   while agentgrid is running (keys specified in `interactions.md` R8).
+@@ -158,13 +159,15 @@ pointers below for detail this file doesn't carry.
+   idle — because its subagent's update counts as an update to it; the
+   top-level session's own displayed age still reads 88 minutes, not 3.
+ 
+-- **R3.4** — `W` is the sole screen-presence authority, and no attention
+-  state overrides it. A session's attention — `Running`, `NeedsYou` of any
+-  kind, or `Idle` — is a badge the adapter proposes, never a claim on
+-  screen presence: a session renders as a tile only while a snapshot update
++- **R3.4** — `W` is the sole screen-presence and current-classification
++  authority, and no attention state overrides it. A session's attention —
++  `Running`, `NeedsYou` of any kind, or `Idle` — is a badge the adapter
++  proposes, never a claim on screen presence or current counts: a session
++  renders as a tile and is reported as current only while a snapshot update
+   for it (or, R3.3, for one of its subagents) is younger than `W`,
+   regardless of what its latest badge says. Nothing an adapter reports
+-  exempts a session from `W`.
++  exempts a session from `W`; JSON classification, visibility, and aggregate
++  counts use the same post-window result as the TUI.
+ 
+   While a turn evidenced by a real start event remains open, or while an
+   open tool call exists, agentgrid publishes a complete synthetic
+diff --git a/tasks/2026-09-18-agentgrid-json-state-stream.requirements.md b/tasks/2026-09-18-agentgrid-json-state-stream.requirements.md
+index ed2c746..3a857bd 100644
+--- a/tasks/2026-09-18-agentgrid-json-state-stream.requirements.md
++++ b/tasks/2026-09-18-agentgrid-json-state-stream.requirements.md
+@@ -72,9 +72,13 @@ a dump of raw OpenCode events or internal Rust structures.
+ - R26: Layout entries include nested visible subagents in TUI display order.
+ - R27: Hidden inventory records remain available in `inventory` but are absent
+ - R28: `inventory.counts` describes all discovered records, including a distinct
+-  `unknown` count for unavailable current-turn observations.
+-- R29: `layout.counts` uses the same aggregate semantics as the TUI, including
+-  live, idle, running, needs-attention, and unknown counts.
++  `unknown` count for unavailable current-turn observations. Its states are
++  computed after the same active-window reclassification used by the TUI; its
++  population includes nested subagent records.
++- R29: `layout.counts` uses the same state and active-window semantics as the
++  TUI, including live, idle, running, needs-attention, and unknown counts. Its
++  population is the top-level rendered tile set, so its totals may differ from
++  `inventory.counts` when subagent children are present.
+ 
+ **2026-09-19 amendment (invariant-rebuild-completion T13c):** The public
+ classification and aggregate counts add `unknown` for a session whose
+@@ -134,7 +138,9 @@ the implementation schema version is now `3`.
+   which ones the default 15-minute TUI would show, their TUI layout order, and
+   current aggregate counts.
+ - R47: The historical-session regression can be tested by comparing the
+-  inventory session age/classification with its layout visibility.
++  inventory session age/classification with its layout visibility; the
++  inventory and layout counts use the same post-window definitions while
++  retaining their distinct populations.
+ - R48: A second client can render the TUI's logical project/session layout from
+   the snapshot without knowing Rust types or OpenCode wire format.
+ - R49: Startup failure, runtime degradation, graceful shutdown, schema version,
