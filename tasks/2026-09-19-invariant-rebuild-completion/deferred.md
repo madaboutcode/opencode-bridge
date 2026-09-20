@@ -44,3 +44,7 @@
 **Deferred (from gates/T13-report.md, 2026-09-19):** The single production `eprint!("{}", …)` binding is inspection-only, not fd-captured, so an extra `println!` added alongside the sink write would not be caught — the emitters themselves are enforced. This is below the line; no further review round is opened.
 
 **Source task:** T13.
+
+## agentgrid --json startup hang without DASHBOARD_DISABLE_QUOTA — live defect
+
+- **Scenario:** `agentgrid --json` on a non-tty with `DASHBOARD_DISABLE_QUOTA` unset produced **no stdout at all within 12s** on two runs; with `DASHBOARD_DISABLE_QUOTA=all` its first record appeared at ~1.3s on three runs. **Consequence:** a scripted/CI `--json` consumer can hang before the first record; this contradicts the earlier json-state-stream run's deferral note claiming `--json` was moved off the quota poller and is unaffected — `quota/mod.rs:22-26` documents the blocking Keychain read. **Assumption:** unrelated to T18's timestamp truthfulness; the live proof in T18's acceptance sets the env var explicitly. **Promotion trigger:** any consumer hitting the hang without the env var, or the next run that touches `main.rs`'s startup path. **Source task:** T18 (found while reproducing the T18 finding; not in T18's scope).
