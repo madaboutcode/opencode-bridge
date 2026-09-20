@@ -102,3 +102,15 @@ Secondary observation, same runs: the first `--json` record is an empty inventor
    or may T14 land first given the sweep is already non-mutating?
 5. Does this invalidate the observation window (the checkers' divergences are unaffected
    by display state, but the window's purpose is "no false state in the product")?
+
+---
+
+## Cause pinned at source level (added after the brief was written)
+
+The freshness overwrite described above has a specific cause:
+
+- `session_state/events.rs:288-297` — `CanonicalEvent::freshness_at()` returns `source_updated_at` for `SessionObserved` and `self.observed_at` for every other kind.
+- `opencode/mapper.rs:1998-2036` (`resync_session`) emits two events per admitted session: the observation from `observation_kind`, which carries a truthful `source_updated_at = info.time.updated` (`mapper.rs:2237`), and a `SessionMetadataUpdated` from `metadata_kind` (`mapper.rs:2249+`), which carries no source timestamp at all.
+- The metadata event therefore falls back to `observed_at` (the receipt instant, `opencode/mod.rs:1068`/`1324` = `Timestamp::now()`), and `session_state/machine.rs:816-820` advances `freshness_at` to it — overwriting the truthful value its sibling set microseconds earlier.
+- `shell/reclassify.rs:125-156` demotes on `now - s.last_updated > window` (`W` = 15 min, `shell/window.rs:8`), so with a truthful `last_updated` these sessions would be demoted to `Idle` and hidden; the falsified value is the only reason they render.
+- Consequence for scope: `inventory.counts`/`classification.state` keep pre-demotion state (the window demotion is render-time), so this surface would still report `needs_you` for day-old closed turns even after the freshness fix. `observation_kind` (`mapper.rs:2194-2203`) also sets a closed turn's attention to `Some(Nudge|Question)` unconditionally, with no recency bound, while `ClosedNow.status_since` (`mapper.rs:2209-2218`) carries the true old close time.
