@@ -17,9 +17,6 @@
 //!   - Retires keys after successful Gone publication and keeps a failed
 //!     publication's output cursor so retry skips every already-accepted event
 //!     or tombstone.
-//!   - A successful fresh-key re-admission atomically replaces the quarantined
-//!     route and retires its previous key; failed alias attempts leave both
-//!     route bindings unchanged.
 //!   - Requires a session-scoped `durable.seq` before accepting an SSE frame;
 //!     missing, duplicate, and decreasing sequences are rejected before any
 //!     fragment or canonical mutation. This defends only the SSE lane's own
@@ -77,28 +74,20 @@
 //!   - Keeps only the name-to-called join direction, with per-session and
 //!     global fragment bounds.  Excess newest fragments are dropped without
 //!     evicting existing fragments or fabricating a tool.
-//!   - Uses a private operation sequence plus per-session detail and sweep
-//!     watermarks to reject superseded REST work. The transitional sweep
-//!     tokens/snapshots and absence fencing remain retained mapper surface for
-//!     T14's one-piece removal; the temporary divergence checker never
-//!     constructs or advances them. The SSE lane's
-//!     `fetch_and_commit_detail` owns detail tokens and detail-response
-//!     supersession. Permission reconciliation captures the route's existing
-//!     response watermark, so reconnect resync or a status/metadata REST
-//!     response invalidates a permission request begun from older truth.
-//!     Permission REST writers order among themselves with `PermissionLane`'s
-//!     existing generation. Reconnect resync allocates no fence token: its
-//!     caller awaits the whole resync after the old SSE connection ends and
-//!     before the new one opens, then advances the response watermark to
-//!     invalidate older permission baselines. Removing the checker must not
-//!     remove the detail or permission ordering seams while their writers
-//!     remain.
+//!   - Uses a private operation sequence plus per-session detail watermarks to
+//!     reject superseded REST work. The SSE lane's `fetch_and_commit_detail`
+//!     owns detail tokens and detail-response supersession. Permission
+//!     reconciliation captures the route's existing response watermark, so
+//!     reconnect resync or a status/metadata REST response invalidates a
+//!     permission request begun from older truth. Permission REST writers
+//!     order among themselves with `PermissionLane`'s existing generation.
+//!     Reconnect resync allocates no fence token: its caller awaits the whole
+//!     resync after the old SSE connection ends and before the new one opens,
+//!     then advances the response watermark to invalidate older permission
+//!     baselines.
 //!   - Converts successful REST data to typed keep/set/clear observations and
 //!     explicit open/closed turn facts.  REST never emits a per-tool terminal;
 //!     dependent message-fetch failure keeps existing text unchanged.
-//!   - Emits an absence decision only for the newest, complete, uncapped sweep
-//!     with no newer input or REST response.  A late SSE frame after absence
-//!     can request reconciliation but cannot re-admit the session directly.
 //!   - Every canonical event derived from one REST response reports that
 //!     response's own `SessionInfo.time.updated` as its freshness basis — the
 //!     `SessionObserved` observation and its `SessionMetadataUpdated`
@@ -127,12 +116,6 @@
 //!   - An unmatched `called`, progress, or success produces no canonical
 //!     event.  A conflicting duplicate start does not replace the original
 //!     fragment or reopen a completed tool.
-//!   - A sweep whose returned count reaches its requested limit
-//!     (`sessions.len() >= limit`) upserts listed records but never produces
-//!     absence decisions.
-//!   - A current successful detail response after a tombstone produces only a
-//!     re-admission decision; the caller must bind a fresh key and explicitly
-//!     complete re-admission before events can flow again.
 //!   - A stale or aliased route key is rejected without mutating the fence.
 //!   - Gone identity materialization, sink enqueue, registry finalization, and
 //!     route removal occur in one serialized handoff; a failed enqueue retains
@@ -149,8 +132,7 @@
 //!
 //! KNOWN LIMITATIONS:
 //!   - A durable-sequence reset for a still-admitted native session is
-//!     unsupported; the watermark resets only through explicit removal and
-//!     fresh REST-proven re-admission.
+//!     unsupported; the watermark resets only through explicit removal.
 //!   - Completed call IDs are retained for the life of an admitted session so
 //!     a reconnect replay cannot reopen a completed tool.  Session removal is
 //!     the reclamation boundary for that history.
@@ -210,9 +192,12 @@ pub(crate) enum RestFailure {
 /// Whether the dependent message request was made and what it established.
 #[derive(Debug, Clone)]
 pub(crate) enum MessageFetch {
-    /// No message request was made at all — a sweep omitted this route's
-    /// dependent response, or a caller had nothing to ask with. Claims nothing
-    /// about the turn (T19 v3 Rule 1: this used to mean "probably open").
+    /// No message request was made at all — a caller had nothing to ask with.
+    /// Claims nothing about the turn (T19 v3 Rule 1: this used to mean
+    /// "probably open"). Retained as part of the REST observation vocabulary
+    /// after the reconcile sweep's omission path retired; `observation_kind`
+    /// treats it exactly as a failed fetch.
+    #[allow(dead_code)]
     NotRequested,
     /// A cheap newest-message probe was made; this is the wire's own reading
     /// of it, carried through instead of collapsed into a boolean.
@@ -235,31 +220,14 @@ pub(crate) struct DetailToken {
     operation_seq: u64,
     generation: u64,
     input_watermark: u64,
-    sweep_watermark: u64,
     response_watermark: u64,
     admission_generation: u64,
     key: SessionKey,
 }
 
-/// The token returned when a full session-list sweep is started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SweepToken {
-    operation_seq: u64,
-    generation: u64,
-    route_operation_watermark: u64,
-}
-
-impl SweepToken {
-    // Test-only accessor: production code reads the private field directly.
-    #[cfg(test)]
-    pub(crate) fn operation_seq(self) -> u64 {
-        self.operation_seq
-    }
-}
-
 /// The token returned when a permission-gate reconciliation fetch is
 /// started (design §7's reconciliation extension). Distinct from
-/// `DetailToken`/`SweepToken`: it uses the existing REST response watermark
+/// `DetailToken`: it uses the existing REST response watermark
 /// alongside `PermissionLane`'s own generation and the sequenced fence's route
 /// identity. Thus reconnect resync or another accepted REST completion
 /// invalidates an older permission result without a competing generation,
@@ -278,17 +246,10 @@ pub(crate) enum DetailSnapshot {
         key: SessionKey,
         admission_generation: u64,
         input_watermark: u64,
-        sweep_watermark: u64,
         response_watermark: u64,
         permission_generation: u64,
     },
     Absent,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct SweepSnapshot {
-    baselines: HashMap<String, SweepBaseline>,
-    route_operation_watermark: u64,
 }
 
 /// The typed outcome of one permission-list REST fetch (design §7's
@@ -302,12 +263,6 @@ pub(crate) enum PermissionReconcileFetch {
     Current(Vec<PermissionGate>),
     SessionGone,
     TransportFailed { periodic_paced: bool },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReAdmissionEvidence {
-    Detail(DetailToken),
-    Sweep(SweepToken),
 }
 
 /// A fenced detail request to be performed by the adapter runtime.  The
@@ -326,25 +281,6 @@ pub(crate) struct AbsenceTombstone {
     pub(crate) key: SessionKey,
 }
 
-/// A successful current REST response proving that a previously absent native
-/// session exists again.  The caller must allocate/bind a fresh key and then
-/// call [`OpenCodeIngressMapper::complete_re_admission`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReAdmission {
-    pub(crate) native_id: String,
-    pub(crate) old_key: SessionKey,
-}
-
-/// A record found by REST for which no adapter route has yet been bound.  T07
-/// can admit the session in T04 and bind the returned key before replaying the
-/// current observation through its serialized commit path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AdmissionRequired {
-    pub(crate) native_id: String,
-    pub(crate) created_at: Timestamp,
-    pub(crate) wire_title: Option<String>,
-}
-
 /// Canonical events and private adapter decisions produced by one accepted
 /// ingress/REST operation.  Empty output is the mapper's normal refusal path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -352,8 +288,6 @@ pub(crate) struct MapperOutput {
     pub(crate) events: Vec<CanonicalEvent>,
     pub(crate) detail_refreshes: Vec<DetailRefresh>,
     pub(crate) tombstones: Vec<AbsenceTombstone>,
-    pub(crate) re_admissions: Vec<ReAdmission>,
-    pub(crate) admissions: Vec<AdmissionRequired>,
 }
 
 impl MapperOutput {
@@ -376,46 +310,11 @@ pub(crate) enum RestObservation {
         messages: MessageFetch,
         observed_at: Timestamp,
     },
-    /// Transitional sweep input retained for T14's one-piece removal; the
-    /// live checker intentionally never constructs a mutating sweep.
-    #[allow(dead_code)]
-    Sweep {
-        token: SweepToken,
-        sessions: Result<Vec<SessionInfo>, RestFailure>,
-        messages: HashMap<String, MessageFetch>,
-        observed_at: Timestamp,
-        /// The requested page size.  Completeness is proven only when the
-        /// returned `sessions` length is strictly less than this value;
-        /// `sessions.len() >= limit` means the page may be capped and no
-        /// absence decision can be made from it (design doc line ~807-808).
-        limit: usize,
-        /// Reserved forward hook for real cursor-based pagination proof; not
-        /// read by the completeness predicate today.
-        cursor: Option<String>,
-    },
 }
 
 #[derive(Debug, Clone)]
 struct ToolFacts {
     name: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ReAdmissionProof {
-    key: SessionKey,
-    admission_generation: u64,
-    evidence: ReAdmissionEvidence,
-    accepted_operation: u64,
-    tombstone_operation: u64,
-    operation_watermark: u64,
-    source_seq: Option<i64>,
-    input_watermark: u64,
-    sweep_watermark: u64,
-    detail_request_watermark: u64,
-    detail_generation: u64,
-    last_detail_commit: u64,
-    response_watermark: u64,
-    sweep_generation: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -425,31 +324,17 @@ pub(crate) enum HandoffError {
 }
 
 #[derive(Debug, Clone)]
-struct SweepBaseline {
-    key: SessionKey,
-    admission_generation: u64,
-    operation_watermark: u64,
-    sweep_operation: u64,
-    input_watermark: u64,
-    detail_request_watermark: u64,
-    response_watermark: u64,
-}
-
-#[derive(Debug, Clone)]
 struct SessionFence {
     key: SessionKey,
     admission_generation: u64,
     operation_watermark: u64,
     source_seq: Option<i64>,
     input_watermark: u64,
-    sweep_watermark: u64,
     detail_request_watermark: u64,
     detail_generation: u64,
     latest_detail: Option<DetailToken>,
     last_detail_commit: u64,
     response_watermark: u64,
-    tombstone_operation: Option<u64>,
-    re_admission_proof: Option<ReAdmissionProof>,
     /// Liveness lease (T01): opencode's write site for the shared lease
     /// mechanism's turn-activity basis, receipt time (OC-P1 / `decisions.md`
     /// "opencode receipt-time lease basis") — written only by
@@ -477,19 +362,6 @@ struct SessionFence {
     turn_epoch: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ProofFenceState {
-    operation_watermark: u64,
-    source_seq: Option<i64>,
-    input_watermark: u64,
-    sweep_watermark: u64,
-    detail_request_watermark: u64,
-    detail_generation: u64,
-    last_detail_commit: u64,
-    response_watermark: u64,
-    sweep_generation: u64,
-}
-
 impl SessionFence {
     fn new(
         key: SessionKey,
@@ -503,38 +375,17 @@ impl SessionFence {
             operation_watermark,
             source_seq: None,
             input_watermark: 0,
-            sweep_watermark: 0,
             detail_request_watermark: 0,
             detail_generation: 0,
             latest_detail: None,
             last_detail_commit: 0,
             response_watermark,
-            tombstone_operation: None,
-            re_admission_proof: None,
             last_activity_at: Timestamp::from_epoch_millis(0),
             fragments: HashMap::new(),
             started: HashMap::new(),
             completed: HashSet::new(),
             permission: PermissionLane::default(),
             turn_epoch: 0,
-        }
-    }
-
-    fn tombstoned(&self) -> bool {
-        self.tombstone_operation.is_some()
-    }
-
-    fn proof_state(&self, sweep_generation: u64) -> ProofFenceState {
-        ProofFenceState {
-            operation_watermark: self.operation_watermark,
-            source_seq: self.source_seq,
-            input_watermark: self.input_watermark,
-            sweep_watermark: self.sweep_watermark,
-            detail_request_watermark: self.detail_request_watermark,
-            detail_generation: self.detail_generation,
-            last_detail_commit: self.last_detail_commit,
-            response_watermark: self.response_watermark,
-            sweep_generation,
         }
     }
 
@@ -552,86 +403,11 @@ impl SessionFence {
     }
 }
 
-impl ReAdmissionProof {
-    fn new(
-        key: SessionKey,
-        admission_generation: u64,
-        evidence: ReAdmissionEvidence,
-        session: &SessionFence,
-        sweep_generation: u64,
-    ) -> Self {
-        let state = session.proof_state(sweep_generation);
-        let accepted_operation = match evidence {
-            ReAdmissionEvidence::Detail(token) => token.operation_seq,
-            ReAdmissionEvidence::Sweep(token) => token.operation_seq,
-        };
-        let tombstone_operation = session
-            .tombstone_operation
-            .expect("re-admission proof requires quarantine");
-        Self {
-            key,
-            admission_generation,
-            evidence,
-            accepted_operation,
-            tombstone_operation,
-            operation_watermark: state.operation_watermark,
-            source_seq: state.source_seq,
-            input_watermark: state.input_watermark,
-            sweep_watermark: state.sweep_watermark,
-            detail_request_watermark: state.detail_request_watermark,
-            detail_generation: state.detail_generation,
-            last_detail_commit: state.last_detail_commit,
-            response_watermark: state.response_watermark,
-            sweep_generation: state.sweep_generation,
-        }
-    }
-
-    fn refresh_state(&mut self, state: ProofFenceState) {
-        self.operation_watermark = state.operation_watermark;
-        self.source_seq = state.source_seq;
-        self.input_watermark = state.input_watermark;
-        self.sweep_watermark = state.sweep_watermark;
-        self.detail_request_watermark = state.detail_request_watermark;
-        self.detail_generation = state.detail_generation;
-        self.last_detail_commit = state.last_detail_commit;
-        self.response_watermark = state.response_watermark;
-        self.sweep_generation = state.sweep_generation;
-    }
-
-    fn is_current(&self, session: &SessionFence, sweep_generation: u64) -> bool {
-        self.key == session.key
-            && self.admission_generation == session.admission_generation
-            && session.tombstone_operation == Some(self.tombstone_operation)
-            && self.operation_watermark == session.operation_watermark
-            && self.source_seq == session.source_seq
-            && self.input_watermark == session.input_watermark
-            && self.sweep_watermark == session.sweep_watermark
-            && self.detail_request_watermark == session.detail_request_watermark
-            && self.detail_generation == session.detail_generation
-            && self.last_detail_commit == session.last_detail_commit
-            && self.response_watermark == session.response_watermark
-            && self.sweep_generation == sweep_generation
-            && match self.evidence {
-                ReAdmissionEvidence::Detail(token) => {
-                    token.key == self.key
-                        && token.admission_generation == self.admission_generation
-                        && token.operation_seq == self.accepted_operation
-                }
-                ReAdmissionEvidence::Sweep(token) => token.operation_seq == self.accepted_operation,
-            }
-    }
-}
-
 /// OpenCode's adapter-private dual ordering fence.  It has no shared-state
 /// dependency beyond the opaque key and no network responsibility.
 #[derive(Debug, Default)]
 pub(crate) struct OpenCodeRefreshFence {
     operation_seq: u64,
-    sweep_generation: u64,
-    latest_sweep: Option<SweepToken>,
-    latest_sweep_baselines: HashMap<String, SweepBaseline>,
-    pending_sweep: Option<SweepToken>,
-    last_sweep_commit: u64,
     sessions: HashMap<String, SessionFence>,
     identities: HashMap<SessionKey, SessionIdentity>,
     retired_keys: HashSet<SessionKey>,
@@ -659,74 +435,6 @@ impl OpenCodeRefreshFence {
             native_id.to_string(),
             SessionFence::new(key, 1, operation_watermark, 0),
         );
-        true
-    }
-
-    fn re_admit(&mut self, native_id: &str, key: SessionKey) -> bool {
-        // Validate the supplied key before reading or mutating the quarantined
-        // route. A key owned by another active route must not alias that route
-        // if this re-admission is rejected.
-        if self.retired_keys.contains(&key)
-            || self
-                .sessions
-                .iter()
-                .any(|(route, session)| route != native_id && session.key == key)
-        {
-            return false;
-        }
-        let (
-            proof,
-            next_generation,
-            previous_key,
-            previous_response_watermark,
-            previous_last_detail_commit,
-            fragment_len,
-        ) = {
-            let Some(previous) = self.sessions.get(native_id) else {
-                return false;
-            };
-            let Some(proof) = previous.re_admission_proof else {
-                return false;
-            };
-            if self.pending_sweep.is_some() || !proof.is_current(previous, self.sweep_generation) {
-                return false;
-            }
-            assert!(
-                previous.tombstoned(),
-                "re-admission proof without quarantine"
-            );
-            let next_generation = previous
-                .admission_generation
-                .checked_add(1)
-                .expect("OpenCode admission generation exhausted");
-            (
-                proof,
-                next_generation,
-                previous.key,
-                previous.response_watermark,
-                previous.last_detail_commit,
-                previous.fragments.len(),
-            )
-        };
-        if key == previous_key {
-            return false;
-        }
-        let operation_watermark = self.next_operation();
-        assert!(
-            operation_watermark > proof.accepted_operation,
-            "route transition must follow its REST proof"
-        );
-        self.fragment_count -= fragment_len;
-        self.retired_keys.insert(previous_key);
-        self.identities.remove(&previous_key);
-        let mut fresh = SessionFence::new(
-            key,
-            next_generation,
-            operation_watermark,
-            previous_response_watermark,
-        );
-        fresh.last_detail_commit = previous_last_detail_commit;
-        self.sessions.insert(native_id.to_string(), fresh);
         true
     }
 
@@ -772,14 +480,10 @@ impl OpenCodeRefreshFence {
             .expect("OpenCode detail generation exhausted");
         session.operation_watermark = operation_seq;
         session.detail_request_watermark = operation_seq;
-        if session.tombstoned() {
-            session.re_admission_proof = None;
-        }
         let token = DetailToken {
             operation_seq,
             generation: session.detail_generation,
             input_watermark: session.input_watermark,
-            sweep_watermark: session.sweep_watermark,
             response_watermark: session.response_watermark,
             admission_generation: session.admission_generation,
             key: session.key,
@@ -795,14 +499,10 @@ impl OpenCodeRefreshFence {
         let Some(session) = self.sessions.get(native_id) else {
             return DetailSnapshot::Absent;
         };
-        if session.tombstoned() {
-            return DetailSnapshot::Absent;
-        }
         DetailSnapshot::Known {
             key: session.key,
             admission_generation: session.admission_generation,
             input_watermark: session.input_watermark,
-            sweep_watermark: session.sweep_watermark,
             response_watermark: session.response_watermark,
             permission_generation: session.permission.generation(),
         }
@@ -813,7 +513,6 @@ impl OpenCodeRefreshFence {
             key,
             admission_generation,
             input_watermark,
-            sweep_watermark,
             response_watermark,
             ..
         } = snapshot
@@ -835,7 +534,6 @@ impl OpenCodeRefreshFence {
             operation_seq,
             generation: session.detail_generation,
             input_watermark,
-            sweep_watermark,
             response_watermark,
             admission_generation,
             key,
@@ -845,64 +543,6 @@ impl OpenCodeRefreshFence {
             native_id: native_id.to_string(),
             token,
         })
-    }
-
-    #[allow(dead_code)]
-    fn sweep(&mut self) -> SweepToken {
-        self.sweep_at(self.sweep_snapshot())
-    }
-
-    fn sweep_snapshot(&self) -> SweepSnapshot {
-        SweepSnapshot {
-            route_operation_watermark: self.operation_seq,
-            baselines: self.baselines(),
-        }
-    }
-
-    fn sweep_at(&mut self, snapshot: SweepSnapshot) -> SweepToken {
-        let mut baselines = snapshot.baselines;
-        let operation_seq = self.next_operation();
-        for session in self.sessions.values_mut() {
-            session.operation_watermark = operation_seq;
-            session.sweep_watermark = operation_seq;
-        }
-        for baseline in baselines.values_mut() {
-            baseline.sweep_operation = operation_seq;
-        }
-        self.sweep_generation = self
-            .sweep_generation
-            .checked_add(1)
-            .expect("OpenCode sweep generation exhausted");
-        let token = SweepToken {
-            operation_seq,
-            generation: self.sweep_generation,
-            route_operation_watermark: snapshot.route_operation_watermark,
-        };
-        self.latest_sweep = Some(token);
-        self.pending_sweep = Some(token);
-        self.latest_sweep_baselines = baselines;
-        token
-    }
-
-    fn baselines(&self) -> HashMap<String, SweepBaseline> {
-        self.sessions
-            .iter()
-            .filter(|(_, session)| !session.tombstoned())
-            .map(|(native_id, session)| {
-                (
-                    native_id.clone(),
-                    SweepBaseline {
-                        key: session.key,
-                        admission_generation: session.admission_generation,
-                        operation_watermark: session.operation_watermark,
-                        sweep_operation: 0,
-                        input_watermark: session.input_watermark,
-                        detail_request_watermark: session.detail_request_watermark,
-                        response_watermark: session.response_watermark,
-                    },
-                )
-            })
-            .collect()
     }
 
     /// Liveness lease (T01): `now` is the caller's own receipt-time
@@ -928,23 +568,7 @@ impl OpenCodeRefreshFence {
         session.operation_watermark = operation_seq;
         session.input_watermark = operation_seq;
         session.last_activity_at = now;
-        if session.tombstoned() {
-            session.re_admission_proof = None;
-        }
         Some((session.key, gap))
-    }
-
-    fn resolve_sweep(&mut self, token: SweepToken) {
-        if self.pending_sweep != Some(token) {
-            return;
-        }
-        self.pending_sweep = None;
-        for session in self.sessions.values_mut() {
-            let state = session.proof_state(self.sweep_generation);
-            if let Some(proof) = session.re_admission_proof.as_mut() {
-                proof.refresh_state(state);
-            }
-        }
     }
 
     fn can_commit_detail(&self, native_id: &str, token: DetailToken) -> bool {
@@ -954,34 +578,10 @@ impl OpenCodeRefreshFence {
         session.latest_detail == Some(token)
             && session.detail_generation == token.generation
             && session.input_watermark == token.input_watermark
-            && session.sweep_watermark == token.sweep_watermark
             && session.response_watermark == token.response_watermark
             && session.admission_generation == token.admission_generation
             && session.key == token.key
             && token.operation_seq > session.last_detail_commit
-            && session
-                .tombstone_operation
-                .map_or(true, |tombstone| token.operation_seq > tombstone)
-    }
-
-    fn can_commit_sweep(&self, token: SweepToken) -> bool {
-        if self.latest_sweep != Some(token) {
-            return false;
-        }
-        token.operation_seq > self.last_sweep_commit
-    }
-
-    fn can_apply_sweep_route(&self, native_id: &str, baseline: &SweepBaseline) -> bool {
-        let Some(session) = self.sessions.get(native_id) else {
-            return false;
-        };
-        session.key == baseline.key
-            && session.admission_generation == baseline.admission_generation
-            && session.operation_watermark >= baseline.operation_watermark
-            && session.operation_watermark <= baseline.sweep_operation
-            && session.input_watermark == baseline.input_watermark
-            && session.detail_request_watermark == baseline.detail_request_watermark
-            && session.response_watermark == baseline.response_watermark
     }
 }
 
@@ -1039,11 +639,10 @@ impl OpenCodeIngressMapper {
         self.fence.key_for_native(native_id)
     }
 
-    /// Every currently bound native route id (tombstoned or not). Used
-    /// solely by the global-outage fan-out (design §7: a `list_sessions()`
-    /// failure fans one `TransportFailed` out to every currently-tracked
-    /// session's `PermissionLane`) — `begin_permission_reconcile` already
-    /// skips a tombstoned route, so this need not filter one out itself.
+    /// Every currently bound native route id. Used solely by the
+    /// global-outage fan-out (design §7: a `list_sessions()` failure fans one
+    /// `TransportFailed` out to every currently-tracked session's
+    /// `PermissionLane`).
     pub(crate) fn tracked_native_ids(&self) -> Vec<String> {
         self.fence.sessions.keys().cloned().collect()
     }
@@ -1057,12 +656,6 @@ impl OpenCodeIngressMapper {
     /// published.  The next bind receives a fresh key and fresh watermark.
     pub(crate) fn remove_session(&mut self, native_id: &str) -> Option<SessionKey> {
         self.fence.remove(native_id)
-    }
-
-    /// Completes a REST-proven re-admission with the fresh key obtained from
-    /// T04.  Until this method succeeds, late SSE remains quarantined.
-    pub(crate) fn complete_re_admission(&mut self, native_id: &str, fresh_key: SessionKey) -> bool {
-        self.fence.re_admit(native_id, fresh_key)
     }
 
     /// Applies each canonical event exactly once through the shared
@@ -1185,23 +778,6 @@ impl OpenCodeIngressMapper {
         self.fence.detail_at(native_id, snapshot)
     }
 
-    /// Begins a full list/sweep request.  A later sweep invalidates this one.
-    #[allow(dead_code)]
-    pub(crate) fn begin_sweep(&mut self) -> SweepToken {
-        self.fence.sweep()
-    }
-
-    /// Retained until T14 removes the transitional sweep's mapper surface.
-    #[allow(dead_code)]
-    pub(crate) fn sweep_snapshot(&self) -> SweepSnapshot {
-        self.fence.sweep_snapshot()
-    }
-    /// Retained until T14 removes the transitional sweep's mapper surface.
-    #[allow(dead_code)]
-    pub(crate) fn begin_sweep_at(&mut self, snapshot: SweepSnapshot) -> SweepToken {
-        self.fence.sweep_at(snapshot)
-    }
-
     /// Maps one decoded SSE envelope.  The `Event` remains entirely inside
     /// this adapter-private module; only the returned canonical event can
     /// reach shared code.
@@ -1263,11 +839,6 @@ impl OpenCodeIngressMapper {
             }
         }
 
-        let quarantined = self
-            .fence
-            .sessions
-            .get(native_id)
-            .is_some_and(SessionFence::tombstoned);
         let should_refresh = matches!(
             kind,
             "session.execution.started"
@@ -1279,52 +850,40 @@ impl OpenCodeIngressMapper {
                 | "session.tool.success"
         );
 
-        if !quarantined {
-            if let Some(canonical) = self.map_sse_kind(key, native_id, event, observed_at) {
-                // Design §4's "precise coupling": a sequenced `TurnEnded`
-                // that ends in error or interruption is the one named,
-                // one-way fan-out edge from the sequenced dispatch into
-                // `PermissionLane` — live-verified necessary: interrupting
-                // a session with an open gate never emits a matching
-                // `permission.replied` at all, so without this edge the
-                // gate would stay pending forever.
-                let retire_permissions = matches!(
-                    canonical.kind,
-                    CanonicalEventKind::TurnEnded {
-                        outcome: Some(TurnOutcome::Failed) | Some(TurnOutcome::Interrupted),
-                        ..
-                    }
-                );
-                output.events.push(canonical);
-                if retire_permissions {
-                    if let Some(session) = self.fence.sessions.get_mut(native_id) {
-                        let decision = session.permission.on_turn_ended();
-                        log_permission_decision(&decision, "turn_ended_retire_all");
-                        if let Some(event) = permission_event(
-                            key,
-                            decision,
-                            observed_at,
-                            EventCause::ExternalEvent,
-                            session.turn_epoch,
-                        ) {
-                            output.events.push(event);
-                        }
+        if let Some(canonical) = self.map_sse_kind(key, native_id, event, observed_at) {
+            // Design §4's "precise coupling": a sequenced `TurnEnded`
+            // that ends in error or interruption is the one named,
+            // one-way fan-out edge from the sequenced dispatch into
+            // `PermissionLane` — live-verified necessary: interrupting
+            // a session with an open gate never emits a matching
+            // `permission.replied` at all, so without this edge the
+            // gate would stay pending forever.
+            let retire_permissions = matches!(
+                canonical.kind,
+                CanonicalEventKind::TurnEnded {
+                    outcome: Some(TurnOutcome::Failed) | Some(TurnOutcome::Interrupted),
+                    ..
+                }
+            );
+            output.events.push(canonical);
+            if retire_permissions {
+                if let Some(session) = self.fence.sessions.get_mut(native_id) {
+                    let decision = session.permission.on_turn_ended();
+                    log_permission_decision(&decision, "turn_ended_retire_all");
+                    if let Some(event) = permission_event(
+                        key,
+                        decision,
+                        observed_at,
+                        EventCause::ExternalEvent,
+                        session.turn_epoch,
+                    ) {
+                        output.events.push(event);
                     }
                 }
             }
-        } else {
-            crate::logging::log_dropped_frame("quarantined", kind);
         }
 
-        if should_refresh && !quarantined && !gap {
-            if let Some(refresh) = self.fence.detail(native_id) {
-                output.detail_refreshes.push(refresh);
-            }
-        }
-        if quarantined && output.detail_refreshes.is_empty() {
-            // A quarantined native session can never be re-admitted from an
-            // SSE frame.  Every accepted late frame only requests proof from
-            // a current, fenced detail response.
+        if should_refresh && !gap {
             if let Some(refresh) = self.fence.detail(native_id) {
                 output.detail_refreshes.push(refresh);
             }
@@ -1525,10 +1084,6 @@ impl OpenCodeIngressMapper {
             crate::logging::log_dropped_frame("unknown_route", kind);
             return MapperOutput::default();
         };
-        if session.tombstoned() {
-            crate::logging::log_dropped_frame("quarantined", kind);
-            return MapperOutput::default();
-        }
         let key = session.key;
 
         let decision = match kind {
@@ -1715,9 +1270,9 @@ impl OpenCodeIngressMapper {
         }
     }
 
-    /// Maps a current detail or list response after its private token passes
-    /// the local fence.  Callers must invoke `begin_detail_refresh` or
-    /// `begin_sweep` before constructing the response.
+    /// Maps a current detail response after its private token passes the
+    /// local fence.  Callers must invoke `begin_detail_refresh` before
+    /// constructing the response.
     pub(crate) fn map_rest_observation(&mut self, observation: RestObservation) -> MapperOutput {
         match observation {
             RestObservation::Detail {
@@ -1727,14 +1282,6 @@ impl OpenCodeIngressMapper {
                 messages,
                 observed_at,
             } => self.map_detail(native_id, token, info, messages, observed_at),
-            RestObservation::Sweep {
-                token,
-                sessions,
-                messages,
-                observed_at,
-                limit,
-                cursor,
-            } => self.map_sweep(token, sessions, messages, observed_at, limit, cursor),
         }
     }
 
@@ -1755,9 +1302,6 @@ impl OpenCodeIngressMapper {
                 let Some(session) = self.fence.sessions.get_mut(&native_id) else {
                     return MapperOutput::default();
                 };
-                if session.tombstoned() {
-                    return MapperOutput::default();
-                }
                 session.last_detail_commit = token.operation_seq;
                 session.note_rest_response(Some(token.operation_seq));
                 session.latest_detail = None;
@@ -1781,30 +1325,12 @@ impl OpenCodeIngressMapper {
             return MapperOutput::default();
         }
 
-        let sweep_generation = self.fence.sweep_generation;
         let Some(session) = self.fence.sessions.get_mut(&native_id) else {
             return MapperOutput::default();
         };
         session.last_detail_commit = token.operation_seq;
         session.note_rest_response(Some(token.operation_seq));
         session.latest_detail = None;
-        if session.tombstoned() {
-            let proof = ReAdmissionProof::new(
-                session.key,
-                session.admission_generation,
-                ReAdmissionEvidence::Detail(token),
-                session,
-                sweep_generation,
-            );
-            session.re_admission_proof = Some(proof);
-            return MapperOutput {
-                re_admissions: vec![ReAdmission {
-                    native_id,
-                    old_key: session.key,
-                }],
-                ..MapperOutput::default()
-            };
-        }
 
         let kind = observation_kind(&info, &messages, observed_at);
         let metadata = metadata_kind(&info);
@@ -1829,173 +1355,12 @@ impl OpenCodeIngressMapper {
         }
     }
 
-    fn map_sweep(
-        &mut self,
-        token: SweepToken,
-        sessions: Result<Vec<SessionInfo>, RestFailure>,
-        mut messages: HashMap<String, MessageFetch>,
-        observed_at: Timestamp,
-        limit: usize,
-        _cursor: Option<String>,
-    ) -> MapperOutput {
-        let baselines = self.fence.latest_sweep_baselines.clone();
-        if !self.fence.can_commit_sweep(token) {
-            return MapperOutput::default();
-        }
-        let Ok(sessions) = sessions else {
-            self.fence.resolve_sweep(token);
-            return MapperOutput::default();
-        };
-        if sessions.iter().any(|info| !valid_id(&info.id)) {
-            self.fence.resolve_sweep(token);
-            return MapperOutput::default();
-        }
-
-        // design doc line ~807-808: completeness is proven by the returned
-        // count against the requested page size, not by the requested
-        // `limit` value alone.  `sessions.len() < limit` strictly proves the
-        // page is not capped; `sessions.len() >= limit` means it may be, so
-        // no absence decision can be made from it.
-        let complete = sessions.len() < limit;
-        let mut output = MapperOutput::default();
-        let mut listed = HashSet::with_capacity(sessions.len());
-        let sweep_generation = self.fence.sweep_generation;
-
-        for info in sessions {
-            listed.insert(info.id.clone());
-            let message_fetch = match messages.remove(&info.id) {
-                Some(fetch) => fetch,
-                None => {
-                    // FALLBACK-OK: design §7.2 — a sweep may omit a
-                    // dependent message response; omitted knowledge is Keep,
-                    // never Clear.
-                    MessageFetch::NotRequested
-                }
-            };
-            let newer_route = self.fence.sessions.get(&info.id).is_some_and(|session| {
-                !baselines.contains_key(&info.id)
-                    && session.operation_watermark > token.route_operation_watermark
-            });
-            if newer_route {
-                // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
-                // routes admitted or changed during the fetch are deferred to the next sweep.
-                continue;
-            }
-            let baseline_eligible = match baselines.get(&info.id) {
-                Some(baseline) => self.fence.can_apply_sweep_route(&info.id, baseline),
-                None => true,
-            };
-            if !baseline_eligible {
-                // FALLBACK-OK: tasks/2026-09-10-turn-boundary-fence-race-implementation.plan.md §6 —
-                // a baseline changed during the fetch is stale and is dropped without retry.
-                continue;
-            }
-            let Some(session) = self.fence.sessions.get_mut(&info.id) else {
-                output.admissions.push(AdmissionRequired {
-                    native_id: info.id.clone(),
-                    created_at: Timestamp::from_epoch_millis(info.time.created),
-                    wire_title: info.title.as_deref().map(bound_text),
-                });
-                continue;
-            };
-            // A route that was not active when this sweep began may have been
-            // admitted or re-admitted while the response was in flight.  Its
-            // record belongs to a newer route generation and this old sweep
-            // cannot publish it (nor use it as re-admission proof).
-            if session.tombstoned() {
-                session.note_rest_response(Some(token.operation_seq));
-                let proof = ReAdmissionProof::new(
-                    session.key,
-                    session.admission_generation,
-                    ReAdmissionEvidence::Sweep(token),
-                    session,
-                    sweep_generation,
-                );
-                session.re_admission_proof = Some(proof);
-                output.re_admissions.push(ReAdmission {
-                    native_id: info.id.clone(),
-                    old_key: session.key,
-                });
-                continue;
-            }
-            session.note_rest_response(Some(token.operation_seq));
-            let kind = observation_kind(&info, &message_fetch, observed_at);
-            let metadata = metadata_kind(&info);
-            output.events.push(CanonicalEvent {
-                target: session.key,
-                observed_at,
-                cause: EventCause::ExternalObservation,
-                kind,
-                turn_epoch: session.turn_epoch,
-            });
-            output.events.push(CanonicalEvent {
-                target: session.key,
-                observed_at,
-                cause: EventCause::ExternalObservation,
-                kind: metadata,
-                turn_epoch: session.turn_epoch,
-            });
-        }
-
-        if complete {
-            let stale_proofs: Vec<String> = self
-                .fence
-                .sessions
-                .iter()
-                .filter(|(native_id, session)| {
-                    session.tombstoned()
-                        && !listed.contains(*native_id)
-                        && session
-                            .re_admission_proof
-                            .is_some_and(|proof| proof.accepted_operation < token.operation_seq)
-                })
-                .map(|(native_id, _)| native_id.clone())
-                .collect();
-            for native_id in stale_proofs {
-                let Some(session) = self.fence.sessions.get_mut(&native_id) else {
-                    continue;
-                };
-                session.re_admission_proof = None;
-            }
-
-            let missing: Vec<(String, SessionKey)> = baselines
-                .iter()
-                .filter(|(native_id, _)| !listed.contains(*native_id))
-                .filter_map(|(native_id, baseline)| {
-                    if !self.fence.can_apply_sweep_route(native_id, baseline) {
-                        return None;
-                    }
-                    let session = self.fence.sessions.get(native_id)?;
-                    if session.tombstoned() {
-                        return None;
-                    }
-                    Some((native_id.clone(), baseline.key))
-                })
-                .collect();
-            for (native_id, key) in missing {
-                let Some(session) = self.fence.sessions.get_mut(&native_id) else {
-                    continue;
-                };
-                session.tombstone_operation = Some(token.operation_seq);
-                session.re_admission_proof = None;
-                self.fence.fragment_count -= session.fragments.len();
-                session.fragments.clear();
-                output.tombstones.push(AbsenceTombstone { native_id, key });
-            }
-        }
-        self.fence.resolve_sweep(token);
-        self.fence.last_sweep_commit = token.operation_seq;
-        output
-    }
-
     /// Maps one already-admitted session's current reconnect REST truth
     /// without allocating an operation-sequence token. The caller awaits the
     /// whole resync after the old SSE stream ends and before the new one opens,
     /// so no SSE frame can race this write. A successful resync still advances
-    /// the route's response generation: the independent periodic sweep remains
-    /// active until its later retirement, and a response it fetched before
-    /// this resync must fail its baseline check rather than overwrite newer
-    /// state.
+    /// the route's response generation, so a response fetched before this
+    /// resync fails its baseline check rather than overwrite newer state.
     ///
     /// The route's `turn_epoch` is read, never advanced or reset. Resetting it
     /// would put future adapter stamps below the shared machine's monotonic
@@ -2004,8 +1369,7 @@ impl OpenCodeIngressMapper {
     /// arriving after resync, so a reset would buy no ordering safety.
     ///
     /// A new native id must be admitted before this call and therefore starts
-    /// at epoch zero. A quarantined route remains owned by the sweep/detail
-    /// re-admission flow and produces no reconnect observation.
+    /// at epoch zero.
     pub(crate) fn resync_session(
         &mut self,
         native_id: &str,
@@ -2016,9 +1380,6 @@ impl OpenCodeIngressMapper {
         let Some(session) = self.fence.sessions.get_mut(native_id) else {
             return MapperOutput::default();
         };
-        if session.tombstoned() {
-            return MapperOutput::default();
-        }
         session.note_rest_response(None);
         let kind = observation_kind(info, messages, observed_at);
         let metadata = metadata_kind(info);

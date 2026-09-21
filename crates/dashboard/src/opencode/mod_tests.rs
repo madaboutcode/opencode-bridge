@@ -124,38 +124,6 @@ fn finished_messages(text: &str) -> Vec<Message> {
     ]
 }
 
-/// A single still-streaming assistant message (no `finish`, no `error`): the
-/// one wire reading `latest_turn_evidence` attests as an open turn (T19 v3
-/// Rule 1).
-fn unfinished_messages() -> Vec<Message> {
-    vec![Message {
-        kind: "assistant".to_string(),
-        time: MessageTime { created: 2 },
-        content: vec![MessagePart {
-            kind: "text".to_string(),
-            text: Some("working".to_string()),
-        }],
-        error: None,
-        finish: None,
-    }]
-}
-
-/// A lone newest `user` message: the wire says nothing about whether a turn is
-/// running for an outstanding request, so `latest_turn_evidence` reads it as
-/// `NonAssistantMessage` and it attests nothing.
-fn user_only_messages() -> Vec<Message> {
-    vec![Message {
-        kind: "user".to_string(),
-        time: MessageTime { created: 2 },
-        content: vec![MessagePart {
-            kind: "text".to_string(),
-            text: Some("choose".to_string()),
-        }],
-        error: None,
-        finish: None,
-    }]
-}
-
 fn wire_messages(messages: &[Message]) -> serde_json::Value {
     serde_json::json!(messages
         .iter()
@@ -284,156 +252,6 @@ async fn counting_json_server(
     (format!("http://{address}/api"), calls, task)
 }
 
-async fn blocked_checker_fixture(
-    session: SessionInfo,
-    messages: Vec<Message>,
-) -> (
-    String,
-    oneshot::Receiver<()>,
-    oneshot::Sender<()>,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind fixture");
-    let address = listener.local_addr().expect("fixture address");
-    let (reached_tx, reached_rx) = oneshot::channel();
-    let (release_tx, release_rx) = oneshot::channel();
-    let reached_tx = Arc::new(std::sync::Mutex::new(Some(reached_tx)));
-    let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
-    let body = Arc::new(wire_messages(&messages));
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let session = session.clone();
-            let reached_tx = Arc::clone(&reached_tx);
-            let release_rx = Arc::clone(&release_rx);
-            let body = Arc::clone(&body);
-            tokio::spawn(async move {
-                let mut request = Vec::new();
-                let mut buffer = [0_u8; 1024];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    let Ok(read) = stream.read(&mut buffer).await else {
-                        return;
-                    };
-                    if read == 0 {
-                        return;
-                    }
-                    request.extend_from_slice(&buffer[..read]);
-                }
-                let path = String::from_utf8_lossy(&request)
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap_or("")
-                    .to_string();
-                if path == format!("/api/session/{}/message?limit=1", session.id) {
-                    reached_tx
-                        .lock()
-                        .unwrap()
-                        .take()
-                        .expect("single blocked checker probe")
-                        .send(())
-                        .expect("test still waiting for checker probe");
-                    let receiver = release_rx
-                        .lock()
-                        .unwrap()
-                        .take()
-                        .expect("single checker release");
-                    receiver.await.expect("release checker probe");
-                }
-                let response_body = if path == "/api/session?limit=500" {
-                    serde_json::json!({"data": [wire_info(&session)]})
-                } else if path == format!("/api/session/{}/message?limit=1", session.id) {
-                    serde_json::json!({"data": (*body).clone()})
-                } else {
-                    serde_json::json!({"data": []})
-                };
-                let response_body = response_body.to_string();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    response_body.len(),
-                    response_body
-                );
-                let _ = stream.write_all(response.as_bytes()).await;
-            });
-        }
-    });
-    (
-        format!("http://{address}/api"),
-        reached_rx,
-        release_tx,
-        task,
-    )
-}
-
-async fn failed_list_fixture() -> (String, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind fixture");
-    let address = listener.local_addr().expect("fixture address");
-    let task = tokio::spawn(async move {
-        let Ok((mut stream, _)) = listener.accept().await else {
-            return;
-        };
-        let mut request = Vec::new();
-        let mut buffer = [0_u8; 1024];
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-            let Ok(read) = stream.read(&mut buffer).await else {
-                return;
-            };
-            if read == 0 {
-                return;
-            }
-            request.extend_from_slice(&buffer[..read]);
-        }
-        let response =
-            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = stream.write_all(response.as_bytes()).await;
-    });
-    (format!("http://{address}/api"), task)
-}
-
-async fn checker_gate_fixture() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind fixture");
-    let address = listener.local_addr().expect("fixture address");
-    let calls = Arc::new(AtomicUsize::new(0));
-    let task_calls = Arc::clone(&calls);
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let task_calls = Arc::clone(&task_calls);
-            tokio::spawn(async move {
-                let mut request = Vec::new();
-                let mut buffer = [0_u8; 1024];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    let Ok(read) = stream.read(&mut buffer).await else {
-                        return;
-                    };
-                    if read == 0 {
-                        return;
-                    }
-                    request.extend_from_slice(&buffer[..read]);
-                }
-                task_calls.fetch_add(1, Ordering::SeqCst);
-                let body = r#"{"data":[]}"#;
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(response.as_bytes()).await;
-            });
-        }
-    });
-    (format!("http://{address}/api"), calls, task)
-}
 fn checker_client(base_url: &str) -> Arc<Client> {
     Arc::new(Client::new(
         "opencode2".to_string(),
@@ -453,36 +271,13 @@ fn seed_checker_route(
     sink: &UnboundedSender<SessionEvent>,
 ) {
     let mut runtime = shared.lock();
-    assert!(admit_route(&mut runtime, native_id, session, false));
+    assert!(admit_route(&mut runtime, native_id, session));
     let output = runtime
         .mapper
         .resync_session(native_id, session, &messages, Timestamp::now());
     assert!(!commit_and_signal(shared, &mut runtime, &output, sink));
 }
 
-fn mark_checker_unknown(shared: &Shared, native_id: &str, sink: &UnboundedSender<SessionEvent>) {
-    let mut runtime = shared.lock();
-    let refresh = runtime
-        .mapper
-        .begin_detail_refresh(native_id)
-        .expect("known route detail refresh");
-    let output = runtime
-        .mapper
-        .map_rest_observation(RestObservation::Detail {
-            native_id: native_id.to_string(),
-            token: refresh.token,
-            info: Err(RestFailure::Transport),
-            messages: MessageFetch::NotRequested,
-            observed_at: Timestamp::now(),
-        });
-    assert!(!commit_and_signal(shared, &mut runtime, &output, sink));
-}
-
-/// Serves `/api/session?limit=500` (the reconnect enumeration call), blocks
-/// its first successful response on a gate, and counts every `/api/event`
-/// request. With `fail_first_list`, one failed list attempt precedes the
-/// blocked successful retry. The SSE endpoint closes immediately so the real
-/// loop reaches reconnect without a synthetic control path.
 async fn reconnect_ordering_fixture(
     sessions_body: serde_json::Value,
     fail_first_list: bool,
@@ -813,8 +608,7 @@ async fn stale_detail_response_cannot_close_newer_live_turn() {
         assert!(admit_route(
             &mut runtime,
             "ses_1",
-            &info("ses_1", None, None, 1, 1),
-            false
+            &info("ses_1", None, None, 1, 1)
         ));
     }
 
@@ -904,7 +698,7 @@ fn reconnecting_transport_flag_derives_reconnecting() {
 /// observation is mapped, and that observation publishes through the one
 /// serialized `publish_output` handoff.
 #[tokio::test]
-async fn admit_route_then_sweep_observation_publishes_first_snapshot() {
+async fn admit_route_then_detail_observation_publishes_first_snapshot() {
     let shared = Shared::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
     let running = info("ses_1", None, None, 1_000, 1_000);
@@ -912,23 +706,22 @@ async fn admit_route_then_sweep_observation_publishes_first_snapshot() {
 
     let stopped = {
         let mut runtime = shared.lock();
-        assert!(admit_route(&mut runtime, "ses_1", &running, false));
-        let token = runtime.mapper.begin_sweep();
-        // T19 v3 Rule 1: the sweep must carry the probe's own reading; an
-        // omitted message response is no longer read as "probably open".
-        let mut messages = HashMap::new();
-        messages.insert(
-            "ses_1".to_string(),
-            MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
-        );
-        let output = runtime.mapper.map_rest_observation(RestObservation::Sweep {
-            token,
-            sessions: Ok(vec![running.clone()]),
-            messages,
-            observed_at,
-            limit: 500,
-            cursor: None,
-        });
+        assert!(admit_route(&mut runtime, "ses_1", &running));
+        let refresh = runtime
+            .mapper
+            .begin_detail_refresh("ses_1")
+            .expect("detail refresh");
+        // T19 v3 Rule 1: the observation must carry the probe's own reading;
+        // an omitted message response is no longer read as "probably open".
+        let output = runtime
+            .mapper
+            .map_rest_observation(RestObservation::Detail {
+                native_id: "ses_1".to_string(),
+                token: refresh.token,
+                info: Ok(running.clone()),
+                messages: MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
+                observed_at,
+            });
         commit_and_signal(&shared, &mut runtime, &output, &tx)
     };
     assert!(!stopped);
@@ -983,16 +776,20 @@ async fn sink_closed_stops_the_runtime_and_signals_shared_stop() {
     let running = info("ses_1", None, None, 1_000, 1_000);
     let stopped = {
         let mut runtime = shared.lock();
-        assert!(admit_route(&mut runtime, "ses_1", &running, false));
-        let token = runtime.mapper.begin_sweep();
-        let output = runtime.mapper.map_rest_observation(RestObservation::Sweep {
-            token,
-            sessions: Ok(vec![running.clone()]),
-            messages: HashMap::new(),
-            observed_at: Timestamp::now(),
-            limit: 500,
-            cursor: None,
-        });
+        assert!(admit_route(&mut runtime, "ses_1", &running));
+        let refresh = runtime
+            .mapper
+            .begin_detail_refresh("ses_1")
+            .expect("detail refresh");
+        let output = runtime
+            .mapper
+            .map_rest_observation(RestObservation::Detail {
+                native_id: "ses_1".to_string(),
+                token: refresh.token,
+                info: Ok(running.clone()),
+                messages: MessageFetch::Failed(RestFailure::Transport),
+                observed_at: Timestamp::now(),
+            });
         let stopped = commit_and_signal(&shared, &mut runtime, &output, &tx);
         assert!(runtime.stopped);
         stopped
@@ -1004,72 +801,6 @@ async fn sink_closed_stops_the_runtime_and_signals_shared_stop() {
     );
 }
 
-/// Proves acceptance §2's quarantine re-admission: a native route the mapper
-/// has proven current again after a tombstone is re-admitted only with a
-/// fresh `SessionKey`, and the retired key never resurfaces.
-#[test]
-fn admit_route_completes_a_rest_proven_re_admission_with_a_fresh_key() {
-    let mut runtime = Runtime::new();
-    let first = info("ses_1", Some("success"), Some(500), 500, 100);
-    assert!(admit_route(&mut runtime, "ses_1", &first, false));
-    let old_key = runtime.mapper.key_for_native("ses_1").expect("bound");
-
-    // Compute (but do not commit) a sweep that no longer lists ses_1: this
-    // marks the fence entry tombstoned without removing it, modeling the
-    // window between a tombstone decision and its own `publish_output`
-    // commit that a concurrent detail response could observe. Completeness
-    // (`opencode::mapper::map_sweep`'s `complete = sessions.len() < limit`,
-    // T09) is proven here by returning strictly fewer sessions than the
-    // requested page size — an empty list against `limit: 1` — not by any
-    // `cursor` value, which the completeness predicate does not consult.
-    let sweep_token = runtime.mapper.begin_sweep();
-    let tombstoning = runtime.mapper.map_rest_observation(RestObservation::Sweep {
-        token: sweep_token,
-        sessions: Ok(vec![]),
-        messages: HashMap::new(),
-        observed_at: Timestamp::now(),
-        limit: 1,
-        cursor: None,
-    });
-    assert_eq!(tombstoning.tombstones.len(), 1);
-
-    let detail_refresh = runtime
-        .mapper
-        .begin_detail_refresh("ses_1")
-        .expect("still bound while quarantined");
-    let second = info("ses_1", Some("success"), Some(700), 700, 100);
-    let re_admission_output = runtime
-        .mapper
-        .map_rest_observation(RestObservation::Detail {
-            native_id: "ses_1".to_string(),
-            token: detail_refresh.token,
-            info: Ok(second.clone()),
-            messages: MessageFetch::NotRequested,
-            observed_at: Timestamp::now(),
-        });
-    assert_eq!(re_admission_output.re_admissions.len(), 1);
-
-    assert!(admit_route(&mut runtime, "ses_1", &second, true));
-    let new_key = runtime.mapper.key_for_native("ses_1").expect("re-admitted");
-    assert_ne!(old_key, new_key, "re-admission must bind a fresh key");
-}
-
-/// T19 acceptance 1 / required behavior 1 — no OpenCode synthetic publication.
-///
-/// The deleted 30-second lane was this adapter's only clock-driven publisher.
-/// The lanes left here are the divergence checker and the permission reconcile
-/// backstop (the SSE and retry lanes are transport- and input-driven). This
-/// drives both across **two full former heartbeat intervals** — the span in
-/// which the deleted lane fired twice — with two eligible sessions: a
-/// badge-`Running` open turn, and the `NeedsYou` badge that masks an open tool
-/// (the population v1's rule lost). It asserts the sink stays silent, both
-/// badges and their carried liveness survive untouched, and `activity_revision`
-/// does not move.
-///
-/// Deterministic by construction: the clock is tokio's virtual clock
-/// (`start_paused` plus `time::advance`), never a wall-clock wait. The fixture
-/// counts the permission lane's REST passes, so the silence asserted below
-/// cannot pass vacuously by that lane never waking.
 #[tokio::test(start_paused = true)]
 async fn opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals() {
     let running = info("ses_1", None, None, 1_000, 1_000);
@@ -1093,8 +824,8 @@ async fn opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals(
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
     let (running_key, waiting_key, revisions_before) = {
         let mut runtime = shared.lock();
-        assert!(admit_route(&mut runtime, "ses_1", &running, false));
-        assert!(admit_route(&mut runtime, "ses_2", &waiting, false));
+        assert!(admit_route(&mut runtime, "ses_1", &running));
+        assert!(admit_route(&mut runtime, "ses_2", &waiting));
         let running_key = runtime.mapper.key_for_native("ses_1").expect("bound route");
         let waiting_key = runtime.mapper.key_for_native("ses_2").expect("bound route");
 
@@ -1191,16 +922,11 @@ async fn opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals(
          happens after them, with no further input"
     );
 
-    let checker = tokio::spawn(run_divergence_checker(
-        Arc::clone(&client),
-        Arc::clone(&shared),
-    ));
     let permission = tokio::spawn(run_permission_reconcile_loop(
         Arc::clone(&client),
         Arc::clone(&shared),
         tx.clone(),
     ));
-    shared.initial_resync_done.send_replace(true);
 
     // Two former heartbeat intervals on the virtual clock. The permission
     // lane's first pass runs at spawn, and its 60-second sleep is only armed
@@ -1255,7 +981,6 @@ async fn opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals(
     drop(runtime);
 
     shared.stop.send_replace(true);
-    checker.abort();
     permission.abort();
     server.abort();
 }
@@ -1440,8 +1165,7 @@ async fn permission_reconcile_loop_discovers_gate_for_tracked_session() {
         assert!(admit_route(
             &mut runtime,
             "ses_1",
-            &info("ses_1", None, None, 1, 1),
-            false
+            &info("ses_1", None, None, 1, 1)
         ));
     }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
@@ -1750,8 +1474,8 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
     {
         let mut runtime = shared.lock();
-        assert!(admit_route(&mut runtime, "good", &healthy, false));
-        assert!(admit_route(&mut runtime, "bad", &failed, false));
+        assert!(admit_route(&mut runtime, "good", &healthy));
+        assert!(admit_route(&mut runtime, "bad", &failed));
         for (native_id, session) in [("good", &healthy), ("bad", &failed)] {
             let output = runtime.mapper.resync_session(
                 native_id,
@@ -1841,7 +1565,7 @@ async fn selective_reconnect_failure_retries_after_recovery() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
     {
         let mut runtime = shared.lock();
-        assert!(admit_route(&mut runtime, "bad", &failed, false));
+        assert!(admit_route(&mut runtime, "bad", &failed));
         let output = runtime.mapper.resync_session(
             "bad",
             &failed,
@@ -1910,7 +1634,7 @@ async fn delayed_selective_retry_cannot_overwrite_newer_resync() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
     {
         let mut runtime = shared.lock();
-        assert!(admit_route(&mut runtime, "bad", &failed, false));
+        assert!(admit_route(&mut runtime, "bad", &failed));
         let output = runtime.mapper.resync_session(
             "bad",
             &failed,
@@ -1956,553 +1680,5 @@ async fn delayed_selective_retry_cannot_overwrite_newer_resync() {
     );
     shared.stop.send_replace(true);
     retry_handle.abort();
-    server.abort();
-}
-
-#[test]
-fn divergence_classification_keeps_all_five_classes_distinct() {
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Finished,
-            CheckerRestObservation::Running,
-            false,
-        ),
-        DivergenceClass::UnderReport
-    );
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Running,
-            CheckerRestObservation::Finished,
-            false,
-        ),
-        DivergenceClass::OverReport
-    );
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Finished,
-            CheckerRestObservation::Unavailable("transport"),
-            false,
-        ),
-        DivergenceClass::Incomparable
-    );
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Unknown,
-            CheckerRestObservation::Running,
-            false,
-        ),
-        DivergenceClass::Unresolved
-    );
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Unknown,
-            CheckerRestObservation::Finished,
-            true,
-        ),
-        DivergenceClass::Superseded
-    );
-    // T13d acceptance 3: the directional classes stay reachable only from
-    // attested REST evidence — an attested-open reading blocks deletion for
-    // both Absent and Finished maintained turns, and agrees with Running;
-    // attested-finished agrees with Absent/Finished and flags Running.
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Absent,
-            CheckerRestObservation::Running,
-            false,
-        ),
-        DivergenceClass::UnderReport
-    );
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Running,
-            CheckerRestObservation::Running,
-            false,
-        ),
-        DivergenceClass::Agree
-    );
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Absent,
-            CheckerRestObservation::Finished,
-            false,
-        ),
-        DivergenceClass::Agree
-    );
-    assert_eq!(
-        classify_divergence(
-            MaintainedTurn::Finished,
-            CheckerRestObservation::Finished,
-            false,
-        ),
-        DivergenceClass::Agree
-    );
-}
-
-/// T13d acceptance 2: unattested REST evidence yields `INCOMPARABLE` (or
-/// `SUPERSEDED` when raced) for every maintained turn, and no path from it to
-/// `UNDER-REPORT`, `OVER-REPORT`, `AGREE` or `UNRESOLVED`.
-#[test]
-fn divergence_classification_unattested_evidence_never_attests() {
-    for maintained in [
-        MaintainedTurn::Absent,
-        MaintainedTurn::Finished,
-        MaintainedTurn::Running,
-        MaintainedTurn::Unknown,
-    ] {
-        for superseded in [false, true] {
-            let class = classify_divergence(
-                maintained,
-                CheckerRestObservation::Unavailable("probe unattested"),
-                superseded,
-            );
-            let expected = if superseded {
-                DivergenceClass::Superseded
-            } else {
-                DivergenceClass::Incomparable
-            };
-            assert_eq!(
-                class, expected,
-                "maintained={maintained:?} superseded={superseded}"
-            );
-        }
-    }
-}
-
-#[test]
-fn divergence_coverage_tracks_persistent_unknown_samples() {
-    let mut coverage = CheckerCoverage::default();
-    coverage.begin_pass();
-    coverage.record(
-        "unknown",
-        DivergenceClass::Unresolved,
-        Instant::now() - FAILED_RESYNC_RETRY_MAX_BACKOFF - Duration::from_secs(1),
-    );
-    coverage.finish_pass();
-    assert_eq!(coverage.unresolved, 1);
-    assert_eq!(coverage.unresolved_since.len(), 1);
-    assert!(coverage
-        .unresolved_since
-        .values()
-        .any(|since| Instant::now().saturating_duration_since(*since)
-            > FAILED_RESYNC_RETRY_MAX_BACKOFF));
-}
-
-#[tokio::test]
-async fn divergence_checker_is_read_only_and_counts_both_directions() {
-    let idle = info("idle", Some("success"), Some(1), 3, 1);
-    let running = info("running", None, None, 4, 2);
-    let mut routes = HashMap::new();
-    routes.insert(
-        "/api/session?limit=500".to_string(),
-        serde_json::json!({"data": [wire_info(&idle), wire_info(&running)]}),
-    );
-    routes.insert(
-        "/api/session/idle/message?limit=1".to_string(),
-        // T13d: only an attested-open REST reading blocks deletion, so the
-        // maintained-finished route must be compared against the wire's own
-        // open-turn reading (an unattested probe would be INCOMPARABLE).
-        serde_json::json!({"data": wire_messages(&unfinished_messages())}),
-    );
-    routes.insert(
-        "/api/session/running/message?limit=1".to_string(),
-        serde_json::json!({"data": wire_messages(&finished_messages("done"))}),
-    );
-    let (base_url, server) = static_json_server(routes).await;
-    let client = checker_client(&base_url);
-    let shared = Arc::new(Shared::new());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-    seed_checker_route(
-        &shared,
-        "idle",
-        &idle,
-        MessageFetch::Succeeded(finished_messages("idle")),
-        &tx,
-    );
-    seed_checker_route(
-        &shared,
-        "running",
-        &running,
-        // T19 v3 Rule 1: the maintained running turn must rest on the one
-        // reading that attests it, or the route would seed as unknown and the
-        // comparison would be UNRESOLVED rather than OVER-REPORT.
-        MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
-        &tx,
-    );
-    while rx.try_recv().is_ok() {}
-
-    let (health, _claude, health_rx) = health_channel();
-    let before_health = *health_rx.borrow();
-    let before_stop = *shared.stop.subscribe().borrow();
-    let before_sse_ready = *shared.sse_ready.subscribe().borrow();
-    let before_retry_wake = *shared.retry_wake.subscribe().borrow();
-    let before_initial_resync_done = *shared.initial_resync_done.subscribe().borrow();
-    let (
-        idle_key,
-        running_key,
-        before_samples,
-        before_idle_projection,
-        before_running_projection,
-        before_failed,
-        before_len,
-    ) = {
-        let runtime = shared.lock();
-        let idle_key = runtime.mapper.key_for_native("idle").expect("idle route");
-        let running_key = runtime
-            .mapper
-            .key_for_native("running")
-            .expect("running route");
-        (
-            idle_key,
-            running_key,
-            maintained_samples(&runtime),
-            runtime.registry.cached_projection(idle_key).cloned(),
-            runtime.registry.cached_projection(running_key).cloned(),
-            runtime.failed_resyncs.len(),
-            runtime.registry.len(),
-        )
-    };
-    let mut coverage = CheckerCoverage::default();
-    let mut log = Vec::new();
-    assert!(!run_divergence_check_once_to(&client, &shared, &mut coverage, &mut log).await);
-    let log = String::from_utf8(log).expect("checker log is UTF-8");
-    assert!(log.contains("class=UNDER-REPORT"), "log: {log}");
-    assert!(log.contains("class=OVER-REPORT"), "log: {log}");
-    assert!(
-        log.contains("opencode divergence summary: successful_comparisons=2"),
-        "log: {log}"
-    );
-    assert_eq!(coverage.successful_comparisons, 2);
-    assert_eq!(coverage.under_report, 1);
-    assert_eq!(coverage.over_report, 1);
-    assert_eq!(coverage.incomparable, 0);
-    assert_eq!(coverage.superseded, 0);
-    assert_eq!(coverage.unresolved, 0);
-    assert_eq!(health_rx.borrow().clone(), before_health);
-    assert_eq!(*shared.stop.subscribe().borrow(), before_stop);
-    assert_eq!(*shared.retry_wake.subscribe().borrow(), before_retry_wake);
-    assert_eq!(*shared.sse_ready.subscribe().borrow(), before_sse_ready);
-    assert_eq!(
-        *shared.initial_resync_done.subscribe().borrow(),
-        before_initial_resync_done
-    );
-    assert!(
-        rx.try_recv().is_err(),
-        "checker must write no stdout/display-channel events"
-    );
-
-    let runtime = shared.lock();
-    assert_eq!(maintained_samples(&runtime), before_samples);
-    assert_eq!(
-        runtime.mapper.detail_snapshot("idle"),
-        before_samples["idle"].generation
-    );
-    assert_eq!(
-        runtime.mapper.detail_snapshot("running"),
-        before_samples["running"].generation
-    );
-    assert_eq!(
-        runtime.registry.cached_projection(idle_key),
-        before_idle_projection.as_ref()
-    );
-    assert_eq!(
-        runtime.registry.cached_projection(running_key),
-        before_running_projection.as_ref()
-    );
-    assert_eq!(runtime.failed_resyncs.len(), before_failed);
-    assert_eq!(runtime.registry.len(), before_len);
-    drop(runtime);
-    drop(health);
-    server.abort();
-}
-
-#[tokio::test]
-async fn divergence_checker_supersedes_a_raced_sse_turn_boundary() {
-    let session = info("race", Some("success"), Some(1), 3, 1);
-    let (base_url, reached, release, server) =
-        blocked_checker_fixture(session.clone(), finished_messages("before")).await;
-    let client = checker_client(&base_url);
-    let shared = Arc::new(Shared::new());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-    seed_checker_route(
-        &shared,
-        "race",
-        &session,
-        MessageFetch::Succeeded(finished_messages("before")),
-        &tx,
-    );
-    while rx.try_recv().is_ok() {}
-
-    let checker_shared = Arc::clone(&shared);
-    let checker_client = Arc::clone(&client);
-    let checker = tokio::spawn(async move {
-        let mut coverage = CheckerCoverage::default();
-        let stopped =
-            run_divergence_check_once(&checker_client, &checker_shared, &mut coverage).await;
-        (stopped, coverage)
-    });
-    tokio::time::timeout(Duration::from_secs(2), reached)
-        .await
-        .expect("checker did not reach blocked REST probe")
-        .expect("checker fixture dropped");
-
-    {
-        let mut runtime = shared.lock();
-        let output = runtime.mapper.map_sse_fragment(
-            &event("race", 1, "session.execution.started"),
-            Timestamp::now(),
-        );
-        assert!(!commit_and_signal(&shared, &mut runtime, &output, &tx));
-    }
-    release.send(()).expect("release checker REST probe");
-    let (stopped, coverage) = checker.await.expect("checker task panicked");
-    assert!(!stopped);
-    assert_eq!(coverage.superseded, 1);
-    assert_eq!(coverage.under_report, 0);
-    assert_eq!(coverage.over_report, 0);
-    assert_eq!(coverage.successful_comparisons, 0);
-    server.abort();
-}
-
-#[tokio::test]
-async fn divergence_checker_logs_unknown_for_running_and_finished_rest() {
-    let unknown_running = info("unknown-running", Some("success"), Some(1), 3, 1);
-    let unknown_finished = info("unknown-finished", Some("success"), Some(1), 4, 2);
-    let mut routes = HashMap::new();
-    routes.insert(
-        "/api/session?limit=500".to_string(),
-        serde_json::json!({
-            "data": [wire_info(&unknown_running), wire_info(&unknown_finished)]
-        }),
-    );
-    routes.insert(
-        "/api/session/unknown-running/message?limit=1".to_string(),
-        // T13d: an attested-open reading is required for this sample to reach
-        // UNRESOLVED; an empty history now yields INCOMPARABLE instead.
-        serde_json::json!({"data": wire_messages(&unfinished_messages())}),
-    );
-    routes.insert(
-        "/api/session/unknown-finished/message?limit=1".to_string(),
-        serde_json::json!({"data": wire_messages(&finished_messages("done"))}),
-    );
-    let (base_url, server) = static_json_server(routes).await;
-    let client = checker_client(&base_url);
-    let shared = Arc::new(Shared::new());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-    for (native_id, session) in [
-        ("unknown-running", &unknown_running),
-        ("unknown-finished", &unknown_finished),
-    ] {
-        seed_checker_route(
-            &shared,
-            native_id,
-            session,
-            MessageFetch::Succeeded(finished_messages("prior")),
-            &tx,
-        );
-        mark_checker_unknown(&shared, native_id, &tx);
-    }
-    while rx.try_recv().is_ok() {}
-
-    let mut coverage = CheckerCoverage::default();
-    assert!(!run_divergence_check_once(&client, &shared, &mut coverage).await);
-    assert_eq!(coverage.unresolved, 2);
-    assert_eq!(coverage.successful_comparisons, 0);
-    assert_eq!(coverage.under_report, 0);
-    assert_eq!(coverage.over_report, 0);
-    server.abort();
-}
-
-/// T13d acceptance 1 and 4: each of the four typed readings is proven through
-/// the classification the checker actually logs, and coverage distinguishes
-/// attested from unattested samples with each `basis` naming its provenance.
-#[tokio::test]
-async fn divergence_checker_probes_each_typed_reading_through_the_log() {
-    let finished = info("finished", Some("success"), Some(1), 3, 1);
-    let open = info("open", Some("success"), Some(1), 4, 2);
-    let non_assistant = info("non-assistant", Some("success"), Some(1), 5, 3);
-    let absent = info("absent", Some("success"), Some(1), 6, 4);
-    let mut routes = HashMap::new();
-    routes.insert(
-        "/api/session?limit=500".to_string(),
-        serde_json::json!({
-            "data": [
-                wire_info(&finished),
-                wire_info(&open),
-                wire_info(&non_assistant),
-                wire_info(&absent),
-            ]
-        }),
-    );
-    routes.insert(
-        "/api/session/finished/message?limit=1".to_string(),
-        serde_json::json!({"data": wire_messages(&finished_messages("done"))}),
-    );
-    routes.insert(
-        "/api/session/open/message?limit=1".to_string(),
-        serde_json::json!({"data": wire_messages(&unfinished_messages())}),
-    );
-    routes.insert(
-        "/api/session/non-assistant/message?limit=1".to_string(),
-        serde_json::json!({"data": wire_messages(&user_only_messages())}),
-    );
-    routes.insert(
-        "/api/session/absent/message?limit=1".to_string(),
-        serde_json::json!({"data": []}),
-    );
-    let (base_url, server) = static_json_server(routes).await;
-    let client = checker_client(&base_url);
-    let shared = Arc::new(Shared::new());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-    for (native_id, session) in [
-        ("finished", &finished),
-        ("open", &open),
-        ("non-assistant", &non_assistant),
-        ("absent", &absent),
-    ] {
-        seed_checker_route(
-            &shared,
-            native_id,
-            session,
-            MessageFetch::Succeeded(finished_messages("prior")),
-            &tx,
-        );
-        mark_checker_unknown(&shared, native_id, &tx);
-    }
-    while rx.try_recv().is_ok() {}
-
-    let mut coverage = CheckerCoverage::default();
-    let mut log = Vec::new();
-    assert!(!run_divergence_check_once_to(&client, &shared, &mut coverage, &mut log).await);
-    let log = String::from_utf8(log).expect("checker log is UTF-8");
-    // FinishedAssistant -> Finished and UnfinishedAssistant -> Running: both
-    // attested, both compared as UNRESOLVED against the unknown maintained side.
-    assert!(
-        log.contains(
-            "native_session_id=finished class=UNRESOLVED maintained=unknown \
-             rest=finished basis=latest-message probe succeeded"
-        ),
-        "log: {log}"
-    );
-    assert!(
-        log.contains(
-            "native_session_id=open class=UNRESOLVED maintained=unknown \
-             rest=running basis=latest-message probe succeeded"
-        ),
-        "log: {log}"
-    );
-    // NonAssistantMessage and Absent -> unattested Unavailable, never Running.
-    assert!(
-        log.contains(
-            "native_session_id=non-assistant class=INCOMPARABLE maintained=unknown \
-             rest=unavailable basis=latest-message probe: newest message is not an assistant message"
-        ),
-        "log: {log}"
-    );
-    assert!(
-        log.contains(
-            "native_session_id=absent class=INCOMPARABLE maintained=unknown \
-             rest=unavailable basis=latest-message probe: empty history"
-        ),
-        "log: {log}"
-    );
-    assert_eq!(coverage.unresolved, 2);
-    assert_eq!(coverage.incomparable, 2);
-    assert_eq!(coverage.successful_comparisons, 0);
-    assert_eq!(coverage.under_report, 0);
-    assert_eq!(coverage.over_report, 0);
-    server.abort();
-}
-
-#[tokio::test]
-async fn divergence_checker_waits_for_initial_resync_baseline() {
-    let (base_url, calls, server) = checker_gate_fixture().await;
-    let client = checker_client(&base_url);
-    let shared = Arc::new(Shared::new());
-    let checker = tokio::spawn(run_divergence_checker(
-        Arc::clone(&client),
-        Arc::clone(&shared),
-    ));
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        0,
-        "checker issued REST before the initial baseline was established"
-    );
-    shared.initial_resync_done.send_replace(true);
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while calls.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("checker did not start after the initial baseline gate");
-    shared.stop.send_replace(true);
-    checker.abort();
-    server.abort();
-}
-#[tokio::test]
-async fn checker_first_pass_after_baseline_has_no_phantom_under_report() {
-    let session = info("baseline", None, None, 3, 1);
-    let mut routes = HashMap::new();
-    routes.insert(
-        "/api/session?limit=500".to_string(),
-        serde_json::json!({"data": [wire_info(&session)]}),
-    );
-    routes.insert(
-        "/api/session/baseline/message?limit=1".to_string(),
-        // T13d: an attested-open probe is what a first pass compares against a
-        // maintained open turn; an empty history is unattested (INCOMPARABLE),
-        // not a phantom agreement.
-        serde_json::json!({"data": wire_messages(&unfinished_messages())}),
-    );
-    let (base_url, server) = static_json_server(routes).await;
-    let client = checker_client(&base_url);
-    let shared = Arc::new(Shared::new());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-    seed_checker_route(
-        &shared,
-        "baseline",
-        &session,
-        // T19 v3 Rule 1: seed the one reading that attests a maintained open
-        // turn, so the first pass compares agree-vs-running as the test's
-        // claim requires (an unattested seed would compare as UNRESOLVED).
-        MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
-        &tx,
-    );
-    while rx.try_recv().is_ok() {}
-    shared.initial_resync_done.send_replace(true);
-
-    let mut coverage = CheckerCoverage::default();
-    assert!(!run_divergence_check_once(&client, &shared, &mut coverage).await);
-    assert_eq!(coverage.successful_comparisons, 1);
-    assert_eq!(coverage.under_report, 0);
-    assert_eq!(coverage.over_report, 0);
-    server.abort();
-}
-
-#[tokio::test]
-async fn divergence_checker_counts_unavailable_list_as_incomparable() {
-    let session = info("unavailable", Some("success"), Some(1), 3, 1);
-    let (base_url, server) = failed_list_fixture().await;
-    let client = checker_client(&base_url);
-    let shared = Arc::new(Shared::new());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-    seed_checker_route(
-        &shared,
-        "unavailable",
-        &session,
-        MessageFetch::Succeeded(finished_messages("prior")),
-        &tx,
-    );
-    while rx.try_recv().is_ok() {}
-
-    let mut coverage = CheckerCoverage::default();
-    assert!(!run_divergence_check_once(&client, &shared, &mut coverage).await);
-    assert_eq!(coverage.incomparable, 1);
-    assert_eq!(coverage.successful_comparisons, 0);
-    assert_eq!(coverage.under_report, 0);
-    assert_eq!(coverage.over_report, 0);
     server.abort();
 }

@@ -316,11 +316,9 @@ final on-screen form.
   completion lasts until its terminal arrives, even if that terminal is lost,
   while a turn only ever seen open by a point-in-time REST reading lasts while
   that reading is inside `W` — afterwards the session is shown as unknown, not
-  assumed still current (R4). The opencode adapter's former 60-second REST reconcile sweep is now a
-  temporary non-mutating divergence checker (R4): it observes and logs whether
-  reactive state agrees with REST but never repairs, admits, or publishes.
-  A dropped SSE connection self-corrects through the reconnect-triggered
-  resync (idle-timeout-driven, typically within 60s), not through that checker.
+  assumed still current (R4). The opencode adapter runs no periodic session
+  reconciliation: a dropped SSE connection self-corrects through the
+  reconnect-triggered resync (idle-timeout-driven, typically within 60s).
   The opt-in Claude hook adapter is push-only: it has no REST to reconcile
   against, so this rule is what keeps its sessions from freezing on a missed
   message forever. The core's active-window reclassification (R3)
@@ -354,9 +352,7 @@ final on-screen form.
 
   [REVIEW: OPEN, see requirements doc — the exact staleness threshold and
   its on-screen treatment (dimmed? a distinct status? dropped from view
-  entirely?) are not decided. T05 owns the final policy and its evidence.
-  The opencode divergence checker is diagnostic only and does not repair stale
-  state; this becomes load-bearing once the opt-in Claude adapter is enabled.]
+  entirely?) are not decided. T05 owns the final policy and its evidence.]
 
   Cross-reference: `visuals.md` R6.8's naming-claim scheme depends on
   whatever this rule eventually decides — both claim layers there (project→
@@ -454,18 +450,9 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
 
 - **R4** — The opencode adapter fetches sessions via one
   `GET /api/session?limit=500` request (no cursor pagination is implemented)
-  and per-session details on zoom, then keeps them live via `GET
-  /api/event` SSE plus a fixed 60-second **non-mutating divergence checker**.
-  The checker repeats enumeration and newest-message probes, compares each
-  REST observation with the maintained projection, and logs
-  `UNDER-REPORT`, `OVER-REPORT`, `INCOMPARABLE`, `SUPERSEDED`, and
-  `UNRESOLVED` samples plus cumulative coverage to stderr. It never admits a
-  route, publishes a snapshot, changes observation markers, updates health, or
-  advances a fence/generation. A sample whose existing reactive
-  `input_watermark`/detail snapshot changes during the REST observation is
-  `SUPERSEDED` and emits no directional finding. An unavailable probe is
-  `INCOMPARABLE`, never agreement or divergence; a successful REST observation
-  against maintained `Unknown` is `UNRESOLVED`.
+  and per-session details on zoom, then keeps them live via `GET /api/event`
+  SSE plus a full session-list resync on every connect — cold start and
+  reconnect alike — with no periodic reconciliation sweep.
   On every SSE reconnect (T11:
   `tasks/2026-09-19-invariant-rebuild-completion/contracts/
   T11-reconnect-resync-mechanism.md`), the adapter tears down the old
@@ -480,27 +467,19 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   replacement SSE subscription opens; those retries never delay or recycle
   the global subscription. REST and SSE phases of the reconnect itself never
   run concurrently.
-  Correctness comes from the reactive SSE and reconnect-resync paths; the
-  checker is a temporary falsification instrument, not a repair mechanism.
-  This diagnostic exists only because opencode exposes a pollable REST API — a
-  push-only adapter (e.g. a hook-based harness) has no equivalent and relies
-  on R1.7's staleness rule instead.
   Every accepted SSE input, detail request, and reconnect resync participates
   in one adapter-owned local monotonic operation order. A newer SSE input for
   a session invalidates an older detail response; a newer detail request
   invalidates its predecessor; and reconnect resync advances the existing
   response watermark. Acceptance and snapshot publication occur on one
   serialized adapter commit path. A failed, malformed, or superseded
-  response changes nothing and emits no snapshot or gone message. The
-  checker reads the existing detail snapshot (including the SSE-advanced
-  `input_watermark`) before and after its observation and never mints a
-  competing ordering token.
+  response changes nothing and emits no snapshot or gone message.
 
   A list response may prove absence only in the reactive reconnect path when
   it is the newest valid, complete resync and no newer per-session SSE/detail
   input supersedes it. A response at the current 500-record limit is treated
   as potentially capped: listed sessions may update, but absence produces no
-  gone message. The checker does not infer absence from an unlisted route.
+  gone message.
   After a valid gone message, late SSE alone cannot recreate the session; a
   current successful REST detail response proving existence can re-admit it.
   REST observations can update descriptor and turn facts but never fabricate a
@@ -771,6 +750,6 @@ The marker is not a turn claim: consumers must not display the session as
 `Running` or ordinary `Idle` while it is set. A successful newer observation
 that establishes the current turn clears it; metadata and permission events
 that do not establish turn truth do not. A late failed response rejected by
-the adapter's existing detail/sweep fence cannot re-set a marker over newer
+the adapter's existing detail fence cannot re-set a marker over newer
 truth. This per-session marker is distinct from the global harness health
 state.
