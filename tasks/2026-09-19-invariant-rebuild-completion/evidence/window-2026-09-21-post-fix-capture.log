@@ -1,0 +1,639 @@
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=492 incomparable=8 superseded=0 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=984 incomparable=16 superseded=0 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=1476 incomparable=24 superseded=0 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=1968 incomparable=32 superseded=0 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=2460 incomparable=40 superseded=0 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7bae8176ffeIBc2W6P3J4gps7 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7bb47e13ffeSWSrhDNGSD2vfr class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7bb98fedffek7p9WVTcKsVe3P class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7bbda622ffeh9YesEa1ql7IXK class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7bc0c929ffe15Ey6f7wBCZWpB class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7bc2ffb2ffeodtGGMsjka9Mbo class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7bc85339ffeWHAud8K94JwFBE class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7bd19ca5ffedd76YQnZYH3h7Q class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7bff2b2affeo708wzR5XmMX0r class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c01d747ffeV0jGAXBDrqslDr class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c0496e9ffedNg3KKuw1h6qO8 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c0a08d3ffeyLzsS91a2bcN0A class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c0d9a98ffeKFp5MahHEohfId class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c126cd5ffenNErXnQU2Esys2 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c187c17ffe9xZ5X2V7Q5EUkj class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c1ce972ffeVuPddyM6aTyB5W class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c262af2ffeCfZ8vpSlIiGNED class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c29c07cffeWmyt1hXaomONQA class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c2c0ff7ffersTvxZmvqhmOXQ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c33649cffe88WP08J1ztQ6lS class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c2f260effem61F4PdaOVGPvy class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c332296ffelQjiu1WOQhGOaA class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c34abcdffegWiRatpSw25MXZ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d82933effeqyqngPJIk0Ct8C class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c8c7376ffe2DLewRuUl6cjOm class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7c955e83ffe1QejUrp8BzEPHO class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ce11b5dffeTfAdUU9NZCBZlW class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ccb6aa2ffevn3dW3O97YvOVx class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d8498e5ffeQLlroW7oVqyZS1 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7cf48d7dffeBS6UNVlDRizp9V class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d028198ffeJTfdKSYgHGtLSG class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d7c5a60ffe7M1USaS02hheao class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d2530c7ffegXoi8U68kErJqA class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d2530c6ffehzu2rTEXkrm8j7 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d6f8447ffeMzVZuPVgwN7JUp class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d409818ffe4AqLVVHr1kByap class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d40981affe2l0ip8npJjqMr7 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d5ced21ffe5ylKjdRRig6Bob class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dd1b5b6ffekaZxSN86s8IK3B class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d7488a7ffeuUMFdOLgdMwMAs class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dc61fb4ffev3NVmBR4no1d3Y class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d67fd57ffeok7AsuNAIFg37H class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d6e086cffemgU3A4aDlu0M7k class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d78d3c4ffe6oGpg9RxNyde4X class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d7c5ac7ffelCT1aDCeXjgTMy class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d81a8faffedGwPb5LGUU29LO class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d81a919ffeok7gzWoaul4Gqy class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d8292c1ffeWkZP5VNqZuw5ty class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d9e2117ffencR4KF6jtMURz9 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d8e25ffffeb9bMCAxok3wyaj class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d92f67effe2n42Zb2F8WWIOk class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7d985ef0ffeRPqpreqOhhyr9f class=SUPERSEDED maintained=running rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7da5bc63ffej47QobMokYjvnU class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dad4b1affe6gaQKxsobG51Pm class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dad4b1bffebpTbCYKGfvAhJo class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dad4b11ffe72gvb9eWb3350R class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7db76076ffe7jKV7ZCvKvDi2a class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7db804edffe5F7WKZ9cLZUMT4 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dca4c50ffePdSV7XDFXeEnbs class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dca4c53ffeSplUpvdHxSxTCB class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dd0a8a6ffelEG363K3BPaSai class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7dd3047affe11aEfY5GkqLZ8U class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e512a0dffeOybpFVrpOiKqUs class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7df30975ffeS8v1M9vIZHOQeK class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e501fe7ffeC66wvfErNrefKB class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e0301c0ffeGo7tVaoxauYwy7 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e04dd21ffe5J2QzojXjDZpgd class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e06a32dffenSWldGwjZOx5uy class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e06f2acffev1CHhcTMzQceSN class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e071710ffeEVKmhXMw5ykaCP class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e35d73cffeskIq5ayPnidIGL class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f854779ffe8ir4agqt3isGDm class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e2a1788ffeAC1RGzYT0D8G6i class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e2da912ffe3JNTmsJ3OonpUK class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e528e7bffeOGiO1z1RxjSsH7 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e7adb0bffeFy28eyVaL6YJLD class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e55486effeW97QREIKoMShY7 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e655a8cffe5ysmMuTZTQ6KPD class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=SUPERSEDED maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f7e76408bffeo65Huj1hQ3YUtw class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e6b506affe2n6BfIJgkfmjc8 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e79aed4ffe8U6OnnH8pIQYtq class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e771f61ffelgA2PbJRs8eo34 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f6a1b14ffevwWew5FVEFsHJ9 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7edad22cffeKYI3efTRs6YFcF class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ea93b68ffe1CCUkbMAPJALw5 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ea93b77fferSi0u14W9FNTlp class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ec783e9ffeRZyB7BgSCuIcTM class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ec78423ffeBItjJri73mi1s6 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7fc415e2ffeTKvEnI7UiK1OOZ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ef80e43ffeBNB5QpGnH3x2sp class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ef8f0ffffe5GgGP71abtjUv9 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ee1b3b5ffef2F3cs58torHA1 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ee42196ffexBdkU4RmeXIMkb class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ee7e70bffen7M388Z21dxdIL class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ef341a1ffe7rc6bNI8A9tDKx class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ef7ca05ffepev164115mt8nN class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ef7fd2affePXg0cz7WeRi3BJ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f0740b6ffe2lE2IShzU2fwH4 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f08ec30ffeOz708YljAgTC0M class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f0da7ceffehIEkhSFfcg7u0S class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f0da7cfffeNzXhA2VLvQIobK class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f191a91ffe2BxEvkrhzZVAvx class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f38c5e6ffehoO7rHaeNwAyUH class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f458700ffeu5nAI2Y1WS63G7 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f4586feffeVGWWCL2eEqTGt6 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f4586ffffeCSFwqmawqlUT3e class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f80a750ffewQ0zFdFmY30mQ5 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7fa06a1effeA3FtAUfpuUqXUA class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f71e207ffeqYFIvvkuG1FgFp class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f72f2cfffeq1bd2coSgNKPhX class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f72f411ffeK1GYtPmFzvewae class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f78d9b8ffeEaaKVXrX8iLJjQ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f7f0c9cffeKX1DEzVWvBXuAN class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f84dbacffeLFPfeHAR5s2PMJ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f84dbc3ffeHug1Fu6XLDD2z3 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f84dbc2ffekrW1ty1Qeyse3c class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f8db9d0ffew34qSYsSSQgBeF class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7f9e4bd0ffew2beGOXwUCF2fH class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7fc09b77ffezjbIFv3mrYiGQp class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7fc29c62ffePVfUXSRSiAYVJI class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7fbd976effevvmPbjHYwQ7YyJ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f80757eb8ffeLZc3c00Q0NJo2p class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f803ff71cffe9rkfkZx3Wx2Vrr class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8034f7bfffenMKnslITWMEDGF class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7fdb2f9affe3btIv3Yb1g1B1B class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7ff229aaffe4LBh920ksTc2Cg class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8007e928ffeCmzCcaaOUPPjdG class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8007e927ffejCz0H93M9zcrKa class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f801a2ad6ffe6Dz0CXkGRzgQTZ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f80301d1bffe8ulbEeqfU9QOvk class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f806f8db4ffezSqC27lUL3bdBG class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f803281a0ffe37rYgX5LuI53er class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8034f737ffdN0IKBMQ4KxeTzM class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8034f737ffeVwN8Ej4e7RqJKq class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8034f7bfffdAEzm4CbPydDWDR class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f803539afffeSRsWloMKlcR2Ar class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f805e462bffe1tPjwkTYZKbaj3 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8038b42dffebepQi4bZSksNc4 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f803e4ab8ffe5lLuaOAmWmZ5cG class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f805c8b4fffedN00mDTYjfqQmA class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8140e05dffeMtdNXJFpF2qKjO class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f82e264f4ffeyB8iHpjvKzLmoz class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f82bbf3a1ffeHOAH4Gw49XvwGs class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f828dbfbfffe275Q323EC28DmR class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8296d7f4ffeQZydr9lkczPFNc class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8298a182ffePRGQXB66xsO2Pm class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f829e2e4bffe58Al897UpHsSm1 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f82a175cbffetJ2Mb60Ase9GtE class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f82b8d366ffeGepC9HOqN4WCwi class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f82af4d34ffegUdy5Vf0THKwex class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f82b414bfffe0Ff7WkGaBL321N class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f83c5b622ffePmVVvwquF7boM2 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f83d4b938ffeV5JY50IkfTMfrL class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f840448f0ffeFwe91y09cmtcHe class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f843e10f5ffeJrfONKdy1wKibW class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f851d7d25ffesaFdDhgeUbTjVM class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8456dc70ffesIEWCtWQXtI4x0 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f84d1df2bffep6xTP1ssG7qqwu class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f851cdfbdffeWUBkopc5xMcFS1 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f84dd3899ffecbWi7H9R1nQHRA class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f84d33825ffey5srW22hNFvU5e class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f84d92ec2ffehYz4harBzhIOha class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f84e09781ffejoT0QrybBecS1W class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f84eae5ebffehxPk1mNhZNrSld class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85152c38ffefUJAWsIaAtDxYc class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f851a021bffeE9Or2AWHWyCzZS class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f851833c9ffe2kJJlwrHq4i819 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f84fb11ffffeqTCUZbtxxUPlmz class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8519d1a8ffewNQRp3Z95coKd6 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f851c3d16ffemvY5if0uHy9Q5q class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f9f30c723ffeA2ovLS0DvkMTST class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85909e78ffepEj3YtF4jH1PS1 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f87a36122ffea1rjU2x06WIPRD class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8e5dba46ffeIaUHLMa33nPXiJ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f94b5355dffedjOisIv6qjRnDq class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f94d2b2ceffeD9XJn5Rx1ZyOjW class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f94f272c5ffeosenorEQ014LbC class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f953d84a2ffeEzciBGSXgYhrzZ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f998ae03effeCv6FirYrtOUYtl class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f852457fbffetWpUo9RMkNSDch class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f854ce5a7ffeOHLXijBHAMR2fy class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f854c0d65ffe6xFVp1JNd02eCp class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85ab4e57ffehwlwfak7a61INX class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85b8908bffe575odC1TROhIqZ class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8579769affecHyBeClKRvW8cH class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f855c0594ffe7TYB5x9D4OJuaG class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85a1ddebffe8llO4e7qN6GNEA class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f856e7f09ffef4hTLOq8YixLR2 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8579160cffeLKfS65jLNPLZQ9 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85796192ffe14UTn0iIbydacj class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f857b3dfeffeWgWfjfUq653YX8 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8586a689ffejrtj4HDAshdz51 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85849a5affeCLVgYE2C7LwEpV class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8588647bffeEa1FPFrZaDyzkd class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8598d3f9ffeYCagPoeHHvsPF3 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f859ebd8dffekOGgTonUUA72MW class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f859c70d0ffeBEuDaiQ7P5F3BG class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f859c70cbffeWw4hiVXgSJTeBk class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85a7bb70ffebS3MLy1xAD06MI class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8603b90dffeDcUSWKUsjEJeBK class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f85cc9b25ffe1kAAFHSF6Pj551 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f880d2485ffeHNbg4crKbdJqOD class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f88170f23ffeH1Pzrf5JWl09k5 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f880794f4ffegL2TbhBj2mnSXi class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f87846e83ffeRhjWYmDVnH0Zhn class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f8798deadffeIf9X0ofvk5O0zU class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f87ade097ffe0Kih2mIOUYydaw class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f87d8b1b1ffeeCM7Mh2WqmEu3S class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f87c48fc4ffeD2AGU3ueeaCcR3 class=SUPERSEDED maintained=finished rest=finished basis=latest-message probe succeeded
+[dashboard] opencode divergence summary: successful_comparisons=2743 incomparable=47 superseded=210 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=3235 incomparable=55 superseded=210 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=3727 incomparable=63 superseded=210 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=4219 incomparable=71 superseded=210 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: newest message is not an assistant message
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=INCOMPARABLE maintained=unknown rest=unavailable basis=latest-message probe: empty history
+[dashboard] opencode divergence summary: successful_comparisons=4711 incomparable=79 superseded=210 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
