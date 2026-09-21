@@ -1,20 +1,35 @@
 # T17 — Remove Claude's lease and synthetic heartbeat; PID probing becomes the reaper (Milestone 4b, step two)
 
-**Contract version** — 1 (sealed)
+**Contract version** — 2 (sealed). **v1→v2, decomposition correction (advisor ruling,
+2026-09-21):** v1 was written on a false premise — that Claude was the heartbeat's only
+caller — inherited from T15's correct finding that Claude is the only `Some(lease)`
+caller. **Those are different inventories.** The 30-second synthetic heartbeat lane has a
+**live OpenCode caller** today (`opencode/mod.rs:460` spawns `run_heartbeat_loop`, listed
+in that module's doc at `:426-430`), so v1's criterion-6 escape ("delete the heartbeat
+scheduler unless the inventory shows a named caller") would have let the implementer
+retain the shared scheduler and leave Invariant 4 open. v2 corrects this: an
+OpenCode heartbeat-removal task (**T19**, Milestone 4a) is now a **prerequisite**, any
+remaining runtime caller of the shared machinery is an **escalation/blocker** rather than
+permission to retain, and T17 still must not touch the OpenCode adapter. Root cause of the
+miss, recorded in `decisions.md`: T15's lease-caller inventory was generalized to
+ownership of the shared heartbeat scheduler.
 
-**Review Frame (advisor, v1)** — Context: T17 replaces Claude's only death safety
-net; PID probing must become authoritative without turning process existence into
-attention or leaving unverifiable routes falsely current. Expectations: convert
-checker scheduling into an identity-safe reaper; delete lease comparison/logging;
-define exact Gone, tombstone, and reincarnation ordering; surface incomparable
-identity as per-session Unknown; keep alive probes publication-silent while
-preserving open-turn visibility; delete every lease/heartbeat component without a
-current owner. Depth: full — probe races, late envelopes, active-window
-semantics, one-shot retirement, dead-code ownership, render/JSON/spec cutover,
-and rollback tests are load-bearing.
+**Review Frame (advisor, v2 — reissued with the v1→v2 decomposition correction)** — Context:
+T17 replaces Claude's death safety net after T19 has removed OpenCode's heartbeat caller;
+the shared scheduler may be deleted only after a fresh inventory proves it ownerless.
+Expectations: convert the checker into an identity-safe reaper; delete lease comparison/logging
+and all shared heartbeat machinery; treat any surviving caller as a decomposition blocker;
+define exact Gone, tombstone and reincarnation ordering; surface incomparable identity as
+Unknown; keep live probes publication-silent while preserving verified open-turn visibility.
+Depth: full—caller inventory, probe races, late envelopes, active-window semantics, one-shot
+retirement, dead-code ownership, render/JSON/spec cutover and rollback tests are load-bearing.
 
 **Preconditions** — T16 landed (98150f1): process identity crosses the hook
-boundary and the read-only PID checker is proven zero-write. Ajeesh's observation
+boundary and the read-only PID checker is proven zero-write. **T19 landed
+(OpenCode heartbeat removal, Milestone 4a)**: the shared heartbeat scheduler and
+its corrective publication must have no remaining runtime caller before this task
+deletes them; a caller still present at dispatch time is an escalation/blocker,
+not a licence to retain. Ajeesh's observation
 window must show **adequate comparable coverage and zero findings of either
 blocking class** — `PID_DEAD_WHILE_ATTENTION_BEARING` or
 `RECYCLED_PID_WHILE_ATTENTION_BEARING` — per T16's window permission condition.
@@ -90,12 +105,17 @@ Required behavior:
    active-window/render eligibility, but must not advance `last_updated`, emit a
    snapshot, open a turn, or change `Idle`/`NeedsYou`.
 6. **Clean cutover of the shared machinery.** A hypothetical future adapter is not
-   an owner. T15 established Claude as the only current `Some(lease)` caller and
-   OpenCode as opted out: delete `MAX_LIFETIME_MILLIS`, the lease
-   category/eligibility code, the heartbeat scheduler and its corrective
-   publication, their APIs and their tests — unless the implementation's
-   current-caller inventory shows a **named, existing** runtime caller, which is
-   then stated in the code. "Another adapter could opt in one day" keeps nothing.
+   an owner, and neither is a caller that T19 was created to remove. T15
+   established Claude as the only current `Some(lease)` caller and OpenCode as
+   opted out — that is a **lease-caller** inventory, and it is **not** an ownership
+   inventory of the shared heartbeat scheduler (v1's error). With T19 landed, the
+   current-caller inventory for this task must show **no remaining runtime caller**
+   of the 30-second heartbeat scheduler or its corrective publication: delete
+   `MAX_LIFETIME_MILLIS`, the lease category/eligibility code, the heartbeat
+   scheduler and its corrective publication, their APIs and their tests. **A
+   discovered remaining caller is an escalation/blocker** — it means this run's
+   decomposition is incomplete, not that the machinery may be retained. The
+   OpenCode adapter stays untouched by this task.
 7. **Tests replaced, not dropped.** Lease/heartbeat tests are replaced by
    process-liveness behavior; no test is left pinning a removed timer.
 
@@ -133,10 +153,12 @@ stderr, `make build && make test && make clippy && make fmt` clean.
    cross-product/coverage accounting and its routine comparison logging are
    deleted; the probe lane survives as the reaper and logs transitions/errors
    only.
-7. **No ownerless machinery remains.** Every lease/heartbeat component without a
-   current runtime caller is deleted, with any retained piece naming its existing
-   caller in the code (criterion checked against an explicit current-caller
-   inventory in the gate report).
+7. **No ownerless machinery remains.** The gate report carries the explicit
+   current-caller inventory, and it must conclude **no remaining runtime caller**
+   for the heartbeat scheduler or the corrective publication. Every lease/heartbeat
+   component without a current runtime caller is deleted; any component retained
+   names its existing caller in the code. A non-empty heartbeat-caller inventory is
+   the escalation in criterion 6, not a retention verdict.
 8. **Specs** updated: `client.md` R1.7, `overview.md` R3.4, `claude.md` R17,
    `visuals.md` R6.9, the governing JSON contract if the state enumeration
    changed, and no dangling reference to the lease as Claude's liveness.
@@ -144,6 +166,9 @@ stderr, `make build && make test && make clippy && make fmt` clean.
 
 **Gate** — report-only (refine-loop) — safety-net removal, no review-skipping.
 
-**Dependencies** — after T16 (gated) and after Ajeesh's observation window permits
-it; before Milestone 6 (final spec sync). T14 (the opencode sweep deletion) is
-independent and may land before or after, each on its own window evidence.
+**Dependencies** — after T16 (gated), **after T19 (OpenCode heartbeat removal —
+the shared heartbeat scheduler must have no remaining runtime caller)**, and after
+Ajeesh's observation window permits it; before Milestone 6 (final spec sync). T14
+(the opencode sweep deletion) is independent of this task and may land before or
+after. **T19, T14 and T17 serialize on the OpenCode runtime and the shared
+`session_state` machinery — never concurrent.**
