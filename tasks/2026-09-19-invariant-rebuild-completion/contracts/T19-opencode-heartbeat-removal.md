@@ -111,8 +111,11 @@ fallback/default constructor, no JSON wire field.
   resync are **not** in scope (T14 owns the checker's deletion), and `is_running`/admission are
   untouched.
 - `crates/dashboard/src/opencode/mapper.rs` — remove the `heartbeat_tick` handoff (`:1126`) and
-  anything existing only to serve it; `CONTRACT` block + `DESIGN.md` in the same change.
-  `publish_output`, the observation helpers and `map_sweep`'s fences are not in scope.
+  anything existing only to serve it; the module `CONTRACT` block in the same change. (Editorial
+  correction, 2026-09-21: the sealed text named a module `DESIGN.md` here, but the `opencode/`
+  module has none — only `claude/`, `logging/` and the crate root do — so this is a
+  `CONTRACT`-block-only obligation, not a design-doc edit.) `publish_output`, the observation
+  helpers and `map_sweep`'s fences are not in scope.
 - `crates/dashboard/src/opencode/{mapper_tests,mod_tests}.rs` — replace the heartbeat tests and
   the removed lane's doc claims with behaviour tests; no test may pin the removed timer.
 - `crates/dashboard/src/json_stream/change_detect.rs` — **test fixtures only**, where an existing
