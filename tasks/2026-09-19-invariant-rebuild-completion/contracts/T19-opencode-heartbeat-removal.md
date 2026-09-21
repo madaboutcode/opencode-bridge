@@ -1,8 +1,20 @@
 # T19 — Remove OpenCode's synthetic heartbeat; attention-bearing turns carry their liveness (Milestone 4a, blocking)
 
-**Contract version** — 3 (**sealed**; supersedes v2, which is implementation-complete at `9feda68`
-but whose premise is falsified). **v2→v3 (advisor ruling, 2026-09-21, on Ajeesh's live report):
-core model/source-truth gap, correct now — fix forward, not a new task and not a revert.** v2's
+**Contract version** — 4 (**sealed**; supersedes v3, which is in implementation). **v3→v4 (advisor
+ruling, 2026-09-21, on runtime evidence): add Rule 3 — attestation-aware rollup.** Instrumenting two
+throwaway worktrees (pre-T19 and `9feda68`) against Ajeesh's live server closed the causal chain and
+showed the display bug is produced by **three** consumers of one bad assertion, not two: 11 of the 16
+stale rows are seeded by Rule 1's door (22 `NotRequested → running=true` observations in 1000; the
+seeds' newest message is a **user** message or their history is empty), and the other **5 are their
+parents**, promoted to `Running` by `shell/reclassify.rs`'s R6 stage, which copies a running child's
+`turn_started` and **live liveness basis** onto a parent whose own observations were `ClosedNow` —
+applied, published as `needs_you`, and then overwritten. The epoch guard was proven innocent
+(**0 `StaleTurnEpoch` drops**) and keys are stable (500 distinct ids, one key each). So Rules 1–2 fix
+the seeds but not the 5 promoted parents: promotion treats "the child has an open turn" as a fact
+when, under Rule 2, it may only be an uncertain one. Rule 3 makes the rollup consume the child's
+**post-attestation effective classification** instead. Full evidence in
+`escalation-T19-old-sessions-running.md`. **v2→v3 (advisor ruling, 2026-09-21, on Ajeesh's live
+report): core model/source-truth gap, correct now — fix forward, not a new task and not a revert.** v2's
 implementation satisfied its own acceptance, but its `W`-arm exemption rests on a premise that is
 false: a REST observation that could not establish closure was being read as evidence that a turn
 is **still open**. Measured live on the v2 build: 500 sessions, **16 `running` and visible**, ages
@@ -30,10 +42,38 @@ provenance through the shared model; keep loss-detecting event-attested OpenCode
 invent activity, add a threshold, or branch on harness name; preserve active waits, closed-verdict
 demotion, reconnect outcomes and JSON/TUI agreement; prove the live historical-session case. Depth:
 full—wire-evidence taxonomy, admission/unknown policy, turn-basis migration, `W` boundary, both
-projections, cold-start genuine-running positive control, reconnect/selective-failure paths, specs and
-both false-state directions are load-bearing.
+projections, cold-start genuine-running positive control, reconnect/selective-failure paths,
+hierarchical rollup and multi-child precedence, specs and both false-state directions are
+load-bearing. (v4 adds the rollup/precedence clause on the advisor's instruction; the rest of the
+frame is unchanged.)
 
-## The two rules v3 adds
+**Rule 3 — attestation-aware rollup (v4).** R6 parent promotion must consume each child's
+**post-attestation effective classification**, never the child's raw structural open turn or a
+copied liveness basis:
+- a child may promote its parent to `Running` **only when that child is currently and truthfully
+  `Running`** after Rules 1–2;
+- a child whose open assertion has expired to visible `Unknown` may roll up **at most visible
+  `Unknown`** — it must never be upgraded back to `Running` at the parent;
+- if **any** child is currently attested `Running`, the existing R6 `Running` promotion stands;
+  if none is `Running` but at least one is `Unknown`, the parent may inherit `Unknown` under R6's
+  rollup semantics; if neither, no promotion occurs;
+- an `Unknown` rollup **must not overwrite a parent's own current, directly-evidenced attention**
+  (`NeedsYou` or otherwise stronger);
+- beyond that, R6's existing precedence among truthfully classified states is retained — this is
+  not a licence to redesign hierarchy priority without a spec brief.
+
+**The invariant is monotonic evidence: aggregation may preserve or weaken a child's certainty,
+never strengthen `Unknown` into `Running`.**
+
+**Rule 1 restatement (v4).** A newest **user** message is `Unknown` **at any age** when it is the
+only state evidence — the wire says nothing about whether a turn is running for it. `NotRequested`
+is a **fetch-control outcome, not a liveness fact**, and must not flow through any `is_running`
+default (`true` or otherwise). Empty history and a failed probe are likewise Unknown/unavailable. An
+explicitly **unfinished assistant** message may provide an observation-open assertion, which Rule 2
+still bounds by `W`; past `W` with no newer evidence it is visible `Unknown`. **The mapper contract
+must name these cases individually rather than retain a boolean `finished`/`not-finished` collapse.**
+
+## The rules v3/v4 add
 
 **Rule 1 — source truth: an inconclusive probe never asserts openness.** The REST turn decision must
 stop collapsing to a default-true boolean and instead produce **explicit outcomes**. A newest
@@ -169,9 +209,11 @@ fallback/default constructor, no JSON wire field.
 - `crates/dashboard/src/session_state/machine.rs` — attention/turn construction only, to populate
   that provenance (and the `FirstObservedOpen` vs event-attested distinction); reducers, freshness
   semantics, lease/eligibility and `heartbeat_eligible*` remain out of scope.
-- `crates/dashboard/src/shell/reclassify.rs` — the `W` arm: defer age-demotion only while the open
+- `crates/dashboard/src/shell/reclassify.rs` — the `W` arm (defer age-demotion only while the open
   assertion is **currently attested**; past `W` with no newer attestation, an observation-only open
-  becomes the visible `Unknown` state. Module doc/guarantees in sync.
+  becomes the visible `Unknown` state) **and the R6 promotion stage** (consume each child's
+  post-attestation effective classification per Rule 3; the promoted parent carries the child's
+  *effective* state, never a raw open turn or copied basis). Module doc/guarantees in sync.
 - `crates/dashboard/src/shell/{reclassify_tests,reclassify_lease_tests}.rs`, `opencode/{mapper_tests,mod_tests}.rs`,
   `session_state/machine_tests.rs`, and the JSON-projection tests — behaviour tests for Rules 1–2 and
   every preserved v2 direction, on both projections.
@@ -247,6 +289,16 @@ Required behavior:
     bound), no harness-name branch in the classifier, no fabricated activity or publication; v2's
     active-human-wait `NeedsYou` rule, its closed-verdict demotion, its three resync outcomes and its
     unchanged JSON wire shape all still hold.
+15. **The REST turn decision names its cases (Rule 1, v4).** The mapper's contract enumerates them
+    individually — unfinished-assistant (observation-open, bounded by Rule 2), user-newest (Unknown
+    at any age), absent/empty (Unknown), probe failure (Unknown/unavailable), fetch-control
+    (`NotRequested`, carrying **no** liveness claim) — with no boolean `finished`/`not-finished`
+    collapse surviving anywhere on the path.
+16. **The rollup consumes effective classification (Rule 3).** The R6 promotion stage reads each
+    child's **post-attestation** state: `Running` only from a currently, truthfully `Running` child;
+    `Unknown` at most from an expired/uncertain child; any truthfully `Running` child wins; no child
+    uncertainty overwrites a parent's own current directly-evidenced attention; no promotion from
+    closed/`Idle` children; R6's precedence among truthful states otherwise unchanged.
 
 **Conventions** — repo `CLAUDE.md`: logs to stderr; the adapter owns harness interpretation;
 `CONTRACT` blocks stay in sync with their `DESIGN.md`; spec R-numbers are stable — cite, never
@@ -298,6 +350,17 @@ renumber; no new deps without justification.
     `Running` past `W` until a terminal event or a disconnect-triggered resync closes it; and every
     v2 direction still passes (active-wait `NeedsYou` past `W`, closed-verdict demotion, the three
     resync outcomes, JSON/TUI agreement, unchanged wire shape).
+14. **Rollup precedence tests (Rule 3), all five directions, on both projections:**
+    (a) an event-attested — or freshly observation-attested — `Running` child promotes its parent to
+    `Running`; (b) a stale observation-only child becomes `Unknown` and promotes the parent to **at
+    most `Unknown`**; (c) with mixed children, any truthfully `Running` child wins, otherwise
+    `Unknown` if any is present; (d) no child uncertainty overwrites a parent's own current
+    directly-evidenced attention; (e) no promotion from closed/`Idle` children.
+15. **Live proof, per record and per relationship.** `evidence/T19-v3-cold-start-proof.md` (same
+    file, extended for v4) must show on Ajeesh's own server: the **11 seed children** are no longer
+    current `Running`; the **5 parents** are not re-upgraded to `Running` solely by those children;
+    and any genuinely current, attested session is still visible. Assert per record **and** per
+    parent/child relationship — never a bare total of zero.
 
 **Rollback trigger (binding)** — a single instance of a genuinely running session, or a live
 attention-bearing wait, being hidden or demoted by the amended rule reverts this commit; one

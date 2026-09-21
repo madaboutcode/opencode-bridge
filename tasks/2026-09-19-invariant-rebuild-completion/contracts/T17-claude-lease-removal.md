@@ -84,10 +84,12 @@ identical. A new authoritative hook re-establishes the concrete evidenced state;
 `PID_DEAD`/`RECYCLED_PID` produces exactly one retirement; `INCOMPARABLE` is `Unknown` immediately.
 No timer-driven publication and no refreshed freshness, in any case.
 
-**Consume, do not duplicate:** the authority/provenance fact is **T19 v3's shared open-assertion
-model** (which kind of evidence attests an open turn, and whether that authority is loss-detecting).
-T17 populates it for Claude's producers and reads it; it must not add a second predicate, a
-harness-name branch, or a Claude-specific visibility rule. If T19 v3's surface cannot express
+**Consume, do not duplicate:** the authority/provenance fact is **T19 v4's shared open-assertion
+model** (which kind of evidence attests an open turn, whether that authority is loss-detecting, and
+how a child's effective classification rolls up to a parent). T17 populates it for Claude's
+producers and reads it; it must not add a second predicate, a harness-name branch, a
+Claude-specific visibility rule, **or a second promotion rule** — Claude subagent hierarchies
+consume T19 v4's attestation-aware R6 rollup unchanged. If T19's surface cannot express
 "loss-blind authority" for this case, that is an **escalation**, not a local widening.
 
 **Attention is the exception, and it is load-bearing:** an active human wait remains `NeedsYou` and

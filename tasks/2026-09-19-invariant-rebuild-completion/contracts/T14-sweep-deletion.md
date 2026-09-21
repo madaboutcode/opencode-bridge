@@ -13,11 +13,12 @@ backstop unchanged; eliminate periodic-sweep specs now. Depth: focused but full 
 ownership and negative diff — trace every deletion to its sole owner and rerun
 reactive behavior; reject behavior changes and dead scaffolding.
 
-**Preconditions** — **T19 v3 landed and gated**: T14 deletes machinery while retaining the
-attestation-aware classifier T19 v3 establishes, and the advisor ruled that T14 stays
-**undispatched** until v3 gates. T14's gate report must confirm that T19 v3's regressions
+**Preconditions** — **T19 v4 landed and gated**: T14 deletes machinery while retaining the
+attestation-aware classifier T19 v4 establishes, and the advisor ruled that T14 stays
+**undispatched** until it gates. T14's gate report must confirm that T19 v4's regressions
 (open-assertion provenance/expiry, visible `Unknown` for stale observation-only opens, the
-active-wait rule) are **unchanged** by the deletion — T14 does not redesign that classifier.
+active-wait rule, and the **attestation-aware R6 rollup**) are **unchanged** by the deletion — T14
+preserves that rollup and does not redesign it.
 T13 landed (8408434): the sweep is read-only, waits for the
 initial resync's baseline, classifies five ways and accounts for coverage.
 Ajeesh's window must show **zero `UNDER-REPORT` divergence, at least some
