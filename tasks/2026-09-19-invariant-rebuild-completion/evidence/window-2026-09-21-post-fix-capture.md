@@ -12,8 +12,9 @@ day (`evidence/window-2026-09-21-pre-fix-capture.md`) grants nothing and is supe
 - Command: `DASHBOARD_DISABLE_QUOTA=all agentgrid --json > /tmp/ag-window-postfix.ndjson
   2> /tmp/ag-window-postfix.err`, read-only against Ajeesh's own opencode2 server, run by the
   conductor under his standing authorization.
-- Raw stderr: `evidence/window-2026-09-21-post-fix-capture.log` (639 lines, verbatim; 10 divergence
-  summaries, 20 Claude summaries).
+- Raw stderr: `evidence/window-2026-09-21-post-fix-capture.log` (2,312 lines, verbatim; 40 divergence
+  summaries, 80 Claude summaries). The JSON stream is archived beside it as
+  `evidence/window-2026-09-21-post-fix-capture.ndjson`.
 
 ## Opencode divergence checker — every pass
 
@@ -27,15 +28,19 @@ day (`evidence/window-2026-09-21-pre-fix-capture.md`) grants nothing and is supe
 | 6 | 3727 | 63 | 210 | 0 | 0 | 0 |
 | 7 | 4219 | 71 | 210 | 0 | 0 | 0 |
 | 8 | 4711 | 79 | 210 | 0 | 0 | 0 |
-(two further passes repeat the last row; 10 summaries total)
+| 40 (last, after ~40 min) | **19088** | **315** | **597** | 0 | 0 | 0 |
+
+Forty passes in total, all of them zero on every blocking class. Per-session lines in the capture:
+315 `INCOMPARABLE` and 597 `SUPERSEDED`, and no `UNDER-REPORT`, `OVER-REPORT` or `UNRESOLVED` line at
+all.
 
 Zero `UNDER-REPORT` and zero `OVER-REPORT` lines in the whole capture; zero `UNRESOLVED` lines; the
 previous eight persistent offenders now appear as `INCOMPARABLE` with unattested bases, and
 `unresolved_persisting_ids` is empty in every pass. Coverage is stated as attested vs unattested
 (`successful_comparisons` vs `incomparable`), so "zero blockers" is distinguishable from "nothing
-attested" — 4711 attested comparisons at the last pass.
+attested" — 19,088 attested comparisons at the last pass.
 
-## Claude PID-vs-lease checker — 20 passes, no coverage
+## Claude PID-vs-lease checker — 80 passes, no coverage
 
 Every summary: `PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0
 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0`, with **every cell `count=0`**. No comparable Claude session

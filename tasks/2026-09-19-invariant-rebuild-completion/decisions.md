@@ -333,3 +333,15 @@ T19 gated PASS at f8fd0ae (v4: source truth, attestation expiry, attestation-awa
 - Why: it is new product behaviour and the advisor ruled he must approve the concrete presentation before implementation even though the acceptable form stays inside the approved posture.
 - Limitations: the rejected candidate basis is recorded — `GET /api/session/active` is the server's in-flight-generation map, so absence is not negative evidence of idleness and would hide attention-bearing sessions; the dashboard does not call it anywhere, and the reconnect path is a full `list_sessions()` resync, not an active handshake.
 - Reversal: any presentation task is a small sealed UI/spec task with its own Review Frame; option (3) suppression would additionally need the six records the advisor named (exact rule and boundary, accepted risk, the superseded T13c/T19 decisions, a reversal trigger, affected tasks, and same-change profile/spec amendments).
+## Milestone 4a deletion: NotRequested retained, owner named (2026-09-21)
+- Considered: the T14 reviewer's pass-1 finding that `MessageFetch::NotRequested` is ownerless sweep-omission scaffolding and should be deleted with the rest.
+- Chosen: retained, contested and accepted on the record — its owner is T19 v4 Rule 1's REST-evidence taxonomy, which by design forbids a production producer for that variant, and the T14 contract requires T19 v4's provenance unchanged.
+- Why: the contract's own rule is that shared items with another owner stay, with that owner named; "no production producer" here is a designed property, not debris.
+- Limitations: the variant stays without a production producer until a later task gives it one or removes it; T14's gate report records it in the retained-with-owner list.
+- Reversal: n/a — a later task that re-owns the taxonomy supersedes this.
+## Milestone 4a sign-off and its live trigger (2026-09-21)
+- Considered: closing 4a on the T14 gate alone versus holding it open until 4b closes; and whether the deletion needs a standing condition attached.
+- Chosen: 4a closes now with 4b parked; the post-deletion rollback trigger is recorded as operationally live and unconditional.
+- Why: 4a and 4b were deliberately split — different mechanisms, evidence and failure modes; holding the completed OpenCode milestone open would erase that boundary, and both deletions' permission conditions are independently evidenced.
+- Limitations: with the checker deleted there is no longer an instrument that can compare the reactive path against REST, so the trigger can only be observed in ordinary use; this is inherent to the two-step deletion, not a gap.
+- Reversal: one observed genuinely running session shown Idle or vanished reverts `7a265c0` before any forward diagnosis.
