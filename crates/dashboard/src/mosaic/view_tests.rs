@@ -239,18 +239,12 @@ fn question_and_plain_needs_you_map_to_distinct_states() {
     let question = base_snapshot(
         sid("q"),
         pid("/tmp/proj"),
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Question,
-            turn_ended: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::needs_you_at(NeedsKind::Question, Timestamp::from_epoch_millis(0)),
     );
     let plain = base_snapshot(
         sid("p"),
         pid("/tmp/proj"),
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let projects = build_projects(&[question, plain], &naming, now, &no_activity());
     assert_eq!(projects[0].sessions[0].state, State::Question);
@@ -267,10 +261,7 @@ fn permission_needs_kind_maps_to_its_own_distinct_state() {
     let permission = base_snapshot(
         sid("perm"),
         pid("/tmp/proj"),
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Permission,
-            turn_ended: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::needs_you_at(NeedsKind::Permission, Timestamp::from_epoch_millis(0)),
     );
     let projects = build_projects(&[permission], &naming, now, &no_activity());
     assert_eq!(projects[0].sessions[0].state, State::Permission);

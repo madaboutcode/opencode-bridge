@@ -97,7 +97,6 @@ use crate::health::{health_channel, OpencodeReporter};
 use crate::project_identity::{DirResolver, GitDirResolver, ProjectIdentityCache};
 use crate::session_state::{
     Descriptor, PublicationOutput, PublicationShell, PublicationSink, SessionRegistry, SinkClosed,
-    HEARTBEAT_INTERVAL,
 };
 use crate::snapshot::{
     AttentionState, HarnessKind, ObservationStatus, ProjectId, SessionId, Timestamp,
@@ -150,7 +149,7 @@ impl PublicationSink for NullSink {
 
 /// The one serialized runtime state T08 acceptance §2 requires: one mapper,
 /// one registry, one publication shell, one project-identity cache. Every
-/// sweep/SSE/detail/heartbeat commit locks this once for its whole
+/// checker/SSE/detail/permission/retry commit locks this once for its whole
 /// map-then-publish step — no `.await` happens while holding the lock, so no
 /// two commits ever interleave.
 struct Runtime {
@@ -353,7 +352,7 @@ impl CheckerCoverage {
     }
 }
 
-/// Shared handle the checker/SSE/heartbeat/retry tasks all hold. `stop` is a
+/// Shared handle the checker/SSE/permission/retry tasks all hold. `stop` is a
 /// `watch` (not a `Notify`) deliberately: a watch value is always observable
 /// regardless of timing, so a task that only checks it occasionally (e.g.
 /// between SSE frames, or once per checker pass) can never miss the transition —
@@ -424,10 +423,17 @@ impl HarnessAdapter for OpencodeAdapter {
     }
 
     /// Starts the temporary divergence checker, permission backstop, SSE
-    /// listener, failed-session retry lane, and heartbeat lane as independent
-    /// tasks sharing one [`Shared`] runtime. None depends on another's health
-    /// for liveness, but all stop cooperatively the moment any one observes
-    /// the sink close (`Shared::stop`).
+    /// listener, and failed-session retry lane as independent tasks sharing
+    /// one [`Shared`] runtime. None depends on another's health for liveness,
+    /// but all stop cooperatively the moment any one observes the sink close
+    /// (`Shared::stop`).
+    ///
+    /// T19: the adapter has no synthetic-heartbeat lane. Every publication on
+    /// this path is input-driven (an SSE frame, a REST observation, a
+    /// reconnect resync), and a genuinely open turn stays on screen because
+    /// its own `LivenessBasis` still reads `Running` — `shell::reclassify`'s
+    /// `W` arm defers age-demotion for exactly that case (`overview.md`
+    /// R3.4), with no republished snapshot and no freshness write.
     ///
     /// Known scope limit, not required by any T08/T09 acceptance criterion:
     /// `GET /api/session` pagination (R4 says "paginated") isn't looped —
@@ -457,15 +463,8 @@ impl HarnessAdapter for OpencodeAdapter {
             ));
             let sse_handle =
                 tokio::spawn(run_sse_loop(client, shared.clone(), sink.clone(), health));
-            let heartbeat_handle = tokio::spawn(run_heartbeat_loop(shared, sink));
 
-            let _ = tokio::join!(
-                checker_handle,
-                permission_handle,
-                retry_handle,
-                sse_handle,
-                heartbeat_handle
-            );
+            let _ = tokio::join!(checker_handle, permission_handle, retry_handle, sse_handle);
         })
     }
 }
@@ -1335,52 +1334,6 @@ async fn fetch_and_commit_detail(
         }
     }
     false
-}
-
-async fn run_heartbeat_loop(shared: Arc<Shared>, sink: UnboundedSender<SessionEvent>) {
-    let mut stop_rx = shared.stop.subscribe();
-    let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The first tick fires immediately; nothing is eligible yet, so it's a
-    // harmless no-op — skip it anyway for clarity.
-    interval.tick().await;
-
-    loop {
-        tokio::select! {
-            _ = stop_rx.changed() => return,
-            _ = interval.tick() => {}
-        }
-
-        let mut runtime = shared.lock();
-        if runtime.stopped {
-            return;
-        }
-        let Runtime {
-            mapper,
-            registry,
-            shell,
-            ..
-        } = &mut *runtime;
-        let mut enqueue = |event: SessionEvent| sink.send(event).map_err(|_| SinkClosed);
-        match mapper.heartbeat_tick(
-            registry,
-            shell,
-            Instant::now(),
-            Timestamp::now(),
-            &mut enqueue,
-        ) {
-            Ok(_) => {}
-            Err(HandoffError::Sink(SinkClosed)) => {
-                log_category("stopped (sink closed)");
-                runtime.stopped = true;
-                shared.stop.send_replace(true);
-                return;
-            }
-            Err(HandoffError::Identity(_)) => {
-                log_category("dropped (unresolved identity)");
-            }
-        }
-    }
 }
 
 /// Publishes `output`'s canonical events and absence tombstones through the

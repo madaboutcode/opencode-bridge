@@ -113,16 +113,28 @@ impl ProjectId {
 /// Storing the timestamp (not a rendered "Nm ago" string) is what lets a
 /// redraw compute fresh elapsed time every frame without the adapter re-emitting
 /// anything.
-/// `Running` additionally carries a [`LivenessBasis`] (T01c,
-/// `tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`):
+/// **The liveness invariant (T19,
+/// `tasks/2026-09-19-invariant-rebuild-completion/contracts/
+/// T19-opencode-heartbeat-removal.md`):** every attention state that can be
+/// age-demoted while masking an open turn retains the adapter-asserted
+/// liveness basis, so presentation precedence can never erase it. `Running`
+/// and `NeedsYou` are exactly that set — `NeedsYou` masks an open, still
+/// current turn whenever a human wait outranks it on the badge — and both
+/// therefore carry a [`LivenessBasis`]. `Idle` is a demotion result, and the
+/// render-time-only `Stale` already carries the basis it was demoted from,
+/// so neither closes the invariant.
+///
+/// That [`LivenessBasis`] (T01c,
+/// `tasks/2026-09-10-liveness-lease/contracts/T01c-attention-honesty.md`) is
 /// opaque evidence that `shell::reclassify`'s render-time pass consults,
-/// through [`LivenessBasis::category`] alone, to demote an expired `Running`
-/// badge — to `Stale` when the lease expired with no honest close evidence,
-/// to `Idle` when it did (see [`Category`]'s own doc comment; superseding the
-/// original Stale-renders-as-Idle decision — Stale is now a distinct,
-/// visible display state, not folded into `Idle`). `turn_started` stays the
-/// display-elapsed-time basis, unchanged in meaning; `liveness` is never
-/// read directly outside `LivenessBasis`'s own methods — see that type's doc
+/// through [`LivenessBasis::category`] alone, to demote an expired badge — to
+/// `Stale` when the lease expired with no honest close evidence, to `Idle`
+/// when it did (see [`Category`]'s own doc comment; superseding the original
+/// Stale-renders-as-Idle decision — Stale is now a distinct, visible display
+/// state, not folded into `Idle`) — and to leave a badge alone while its
+/// basis still categorizes it live. `turn_started` stays the
+/// display-elapsed-time basis, unchanged in meaning; `liveness` is never read
+/// directly outside `LivenessBasis`'s own methods — see that type's doc
 /// comment for why its fields are private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AttentionState {
@@ -155,9 +167,18 @@ pub enum AttentionState {
         liveness: LivenessBasis,
         turn_start_is_exact: bool,
     },
+    /// A human wait outranks the turn on the badge (`machine.attention()`'s
+    /// precedence chain). `liveness` is that same turn's basis, carried
+    /// verbatim so the wait cannot erase it: a wait on an open turn/tool
+    /// keeps a basis that still categorizes `Running`, and a wait that is
+    /// merely a closed turn's terminal verdict carries a basis with nothing
+    /// open. Both producers are in
+    /// `session_state::machine::SessionState::attention`; it is never
+    /// constructed without one.
     NeedsYou {
         kind: NeedsKind,
         turn_ended: Timestamp,
+        liveness: LivenessBasis,
     },
     Idle {
         last_update: Timestamp,
@@ -200,6 +221,22 @@ impl AttentionState {
             turn_started,
             liveness: LivenessBasis::new(true, turn_started, None, false, None),
             turn_start_is_exact: false,
+        }
+    }
+
+    /// Fixture/test convenience mirroring [`Self::running_at`]: a `NeedsYou`
+    /// whose basis is the *closed-verdict* shape — nothing open, honest close
+    /// evidence — so [`LivenessBasis::category`] never reads `Running` for it
+    /// and `W` demotes it exactly as it always has. That is the shape
+    /// `session_state::machine`'s second `NeedsYou` producer builds. A
+    /// `NeedsYou` that masks a live open turn must come from that machine's
+    /// own `attention()`, never from here: constructing one by hand would be
+    /// exactly the discarded-basis defect the variant's own doc forbids.
+    pub(crate) fn needs_you_at(kind: NeedsKind, turn_ended: Timestamp) -> Self {
+        AttentionState::NeedsYou {
+            kind,
+            turn_ended,
+            liveness: LivenessBasis::new(false, turn_ended, None, true, None),
         }
     }
 }

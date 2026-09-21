@@ -1,14 +1,18 @@
 //! Shared-machine runtime coverage (T08). These tests drive the real
-//! runtime helpers (`admit_route`, `commit_and_signal`, `run_heartbeat_loop`)
-//! against the sealed T06 `OpenCodeIngressMapper` and shared
-//! `session_state` registry/publication seam. The detail-refresh regression
-//! below also drives `handle_sse_frame_inner` through a controlled local HTTP
-//! fixture, so the real Client and REST ordering are covered without an
-//! external OpenCode service.
+//! runtime helpers (`admit_route`, `commit_and_signal`, the resync path,
+//! the divergence checker and the permission backstop) against the sealed
+//! T06 `OpenCodeIngressMapper` and shared `session_state`
+//! registry/publication seam. The detail-refresh regression below also
+//! drives `handle_sse_frame_inner` through a controlled local HTTP fixture,
+//! so the real Client and REST ordering are covered without an external
+//! OpenCode service.
 
 use super::*;
 use crate::health::{derive_opencode, health_channel, OpencodeState};
 use crate::project_identity::{DirResolver, GitDirResolver};
+use crate::session_state::events::{
+    AttentionDetail, CanonicalEvent, CanonicalEventKind, EventCause, ToolBehavior, ToolId,
+};
 use crate::shell::{reclassify::reclassify, window::Window};
 use crate::snapshot::{AttentionState, NeedsKind, ObservationStatus, SessionId};
 use opencode_client::opencode::Tokens;
@@ -185,6 +189,67 @@ async fn static_json_server(
         }
     });
     (format!("http://{address}/api"), task)
+}
+
+/// T19: like `static_json_server`, but counts requests to one exact path and
+/// serves an empty `data` list for every other path. Lets a test assert that
+/// a timer-driven lane really ran (so its silence proves something) without
+/// conflating the requests of the other lanes sharing the same client.
+async fn counting_json_server(
+    routes: HashMap<String, serde_json::Value>,
+    counted_path: &str,
+) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let routes = Arc::new(routes);
+    let counted_path = counted_path.to_string();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let task_calls = Arc::clone(&calls);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&routes);
+            let counted_path = counted_path.clone();
+            let task_calls = Arc::clone(&task_calls);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let Ok(read) = stream.read(&mut buffer).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let path = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                if path == counted_path {
+                    task_calls.fetch_add(1, Ordering::SeqCst);
+                }
+                let body = routes
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({"data": []}));
+                let body = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{address}/api"), calls, task)
 }
 
 async fn blocked_checker_fixture(
@@ -846,8 +911,16 @@ async fn admit_route_then_sweep_observation_publishes_first_snapshot() {
         Window::Minutes(15),
     );
     assert!(
-        matches!(classified[0].attention, AttentionState::Idle { .. }),
-        "an old session must be outside W immediately after cold-start reconciliation"
+        matches!(classified[0].attention, AttentionState::Running { .. }),
+        "a REST-observed open turn is the adapter's own assertion that the \
+         turn is current, so since T19 (`overview.md` R3.4) `W` defers to it \
+         instead of age-demoting it — got {:?}",
+        classified[0].attention
+    );
+    assert_eq!(
+        classified[0].last_updated,
+        Timestamp::from_epoch_millis(running.time.updated),
+        "and surviving `W` did not refresh its recorded activity time"
     );
 }
 
@@ -934,43 +1007,331 @@ fn admit_route_completes_a_rest_proven_re_admission_with_a_fresh_key() {
     assert_ne!(old_key, new_key, "re-admission must bind a fresh key");
 }
 
-/// A REST-only open observation is not proof that an old incomplete session
-/// is executing now. It publishes with source freshness but acquires no
-/// synthetic heartbeat lease; otherwise the first heartbeat would resurrect
-/// it forever after W correctly hid the cold-start snapshot.
-#[tokio::test]
-async fn rest_observed_open_turn_does_not_acquire_a_heartbeat_lease() {
-    let shared = Shared::new();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-
+/// T19 acceptance 1 / required behavior 1 — no OpenCode synthetic publication.
+///
+/// The deleted 30-second lane was this adapter's only clock-driven publisher.
+/// The lanes left here are the divergence checker and the permission reconcile
+/// backstop (the SSE and retry lanes are transport- and input-driven). This
+/// drives both across **two full former heartbeat intervals** — the span in
+/// which the deleted lane fired twice — with two eligible sessions: a
+/// badge-`Running` open turn, and the `NeedsYou` badge that masks an open tool
+/// (the population v1's rule lost). It asserts the sink stays silent, both
+/// badges and their carried liveness survive untouched, and `activity_revision`
+/// does not move.
+///
+/// Deterministic by construction: the clock is tokio's virtual clock
+/// (`start_paused` plus `time::advance`), never a wall-clock wait. The fixture
+/// counts the permission lane's REST passes, so the silence asserted below
+/// cannot pass vacuously by that lane never waking.
+#[tokio::test(start_paused = true)]
+async fn opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals() {
     let running = info("ses_1", None, None, 1_000, 1_000);
-    let observed_at = Timestamp::now();
-    {
-        let mut runtime = shared.lock();
-        assert!(admit_route(&mut runtime, "ses_1", &running, false));
-        let token = runtime.mapper.begin_sweep();
-        let output = runtime.mapper.map_rest_observation(RestObservation::Sweep {
-            token,
-            sessions: Ok(vec![running.clone()]),
-            messages: HashMap::new(),
-            observed_at,
-            limit: 500,
-            cursor: None,
-        });
-        assert!(!commit_and_signal(&shared, &mut runtime, &output, &tx));
-        let key = runtime.mapper.key_for_native("ses_1").expect("bound route");
-        assert!(
-            !runtime.registry.heartbeat_eligible(key),
-            "OpenNow from REST must not create an event-evidenced lease"
+    let waiting = info("ses_2", None, None, 1_000, 1_000);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/session?limit=500".to_string(),
+        serde_json::json!({"data": []}),
+    );
+    for id in ["ses_1", "ses_2"] {
+        routes.insert(
+            format!("/api/session/{id}/permission"),
+            serde_json::json!({"data": []}),
         );
     }
-    let first = rx.recv().await.expect("first observation publishes");
-    let SessionEvent::Snapshot(snapshot) = first else {
-        panic!("expected a heartbeat snapshot");
+    let (base_url, permission_passes, server) =
+        counting_json_server(routes, "/api/session/ses_2/permission").await;
+    let client = checker_client(&base_url);
+
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    let (running_key, waiting_key, revisions_before) = {
+        let mut runtime = shared.lock();
+        assert!(admit_route(&mut runtime, "ses_1", &running, false));
+        assert!(admit_route(&mut runtime, "ses_2", &waiting, false));
+        let running_key = runtime.mapper.key_for_native("ses_1").expect("bound route");
+        let waiting_key = runtime.mapper.key_for_native("ses_2").expect("bound route");
+
+        // A real start event: an event-evidenced open turn, badge `Running`.
+        let started = MapperOutput {
+            events: vec![CanonicalEvent {
+                target: running_key,
+                observed_at: Timestamp::from_epoch_millis(1_000),
+                cause: EventCause::ExternalEvent,
+                kind: CanonicalEventKind::TurnStarted,
+                turn_epoch: 0,
+            }],
+            ..MapperOutput::default()
+        };
+        assert!(!commit_and_signal(&shared, &mut runtime, &started, &tx));
+
+        // An open tool plus the matching permission wait: the same kind of open
+        // turn, but the badge is `NeedsYou` — the population the v1 rule lost,
+        // whose liveness the deleted lane kept fresh by republishing it.
+        let waited = MapperOutput {
+            events: vec![
+                CanonicalEvent {
+                    target: waiting_key,
+                    observed_at: Timestamp::from_epoch_millis(1_000),
+                    cause: EventCause::ExternalEvent,
+                    kind: CanonicalEventKind::ToolStarted {
+                        id: ToolId::new("call_1"),
+                        behavior: ToolBehavior::Ordinary,
+                        action: None,
+                        file: None,
+                    },
+                    turn_epoch: 0,
+                },
+                CanonicalEvent {
+                    target: waiting_key,
+                    observed_at: Timestamp::from_epoch_millis(1_001),
+                    cause: EventCause::ExternalEvent,
+                    kind: CanonicalEventKind::HumanAttentionRequested {
+                        kind: NeedsKind::Permission,
+                        related_tool: Some(ToolId::new("call_1")),
+                        text: None,
+                        detail: AttentionDetail::Primary,
+                    },
+                    turn_epoch: 0,
+                },
+            ],
+            ..MapperOutput::default()
+        };
+        assert!(!commit_and_signal(&shared, &mut runtime, &waited, &tx));
+
+        for key in [running_key, waiting_key] {
+            assert!(
+                runtime.registry.heartbeat_eligible(key),
+                "both sessions must be ones the deleted lane would have republished"
+            );
+        }
+        assert!(matches!(
+            runtime
+                .registry
+                .cached_projection(running_key)
+                .expect("running projection")
+                .attention,
+            AttentionState::Running { .. }
+        ));
+        assert!(matches!(
+            runtime
+                .registry
+                .cached_projection(waiting_key)
+                .expect("waiting projection")
+                .attention,
+            AttentionState::NeedsYou { .. }
+        ));
+        let revisions = [
+            runtime
+                .registry
+                .cached_projection(running_key)
+                .expect("running projection")
+                .activity_revision,
+            runtime
+                .registry
+                .cached_projection(waiting_key)
+                .expect("waiting projection")
+                .activity_revision,
+        ];
+        (running_key, waiting_key, revisions)
     };
+    let mut published = 0usize;
+    while rx.try_recv().is_ok() {
+        published += 1;
+    }
+    assert!(
+        published >= 2,
+        "the seeded input events publish — the assertion below is about what \
+         happens after them, with no further input"
+    );
+
+    let checker = tokio::spawn(run_divergence_checker(
+        Arc::clone(&client),
+        Arc::clone(&shared),
+    ));
+    let permission = tokio::spawn(run_permission_reconcile_loop(
+        Arc::clone(&client),
+        Arc::clone(&shared),
+        tx.clone(),
+    ));
+    shared.initial_resync_done.send_replace(true);
+
+    // Two former heartbeat intervals on the virtual clock. The permission
+    // lane's first pass runs at spawn, and its 60-second sleep is only armed
+    // once that pass's request has completed — so advance a full interval at a
+    // time and stop as soon as the lane has demonstrably woken twice.
+    let mut rounds = 0;
+    while permission_passes.load(Ordering::SeqCst) < 2 && rounds < 8 {
+        tokio::time::advance(crate::session_state::HEARTBEAT_INTERVAL).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        rounds += 1;
+    }
+
+    assert!(
+        permission_passes.load(Ordering::SeqCst) >= 2,
+        "the permission lane must have woken at least twice for the silence \
+         below to mean anything"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "an eligible open turn — badge `Running` or masked by a live wait — \
+         must produce no publication from the clock alone"
+    );
+
+    let runtime = shared.lock();
+    let running_projection = runtime
+        .registry
+        .cached_projection(running_key)
+        .expect("running projection");
+    let waiting_projection = runtime
+        .registry
+        .cached_projection(waiting_key)
+        .expect("waiting projection");
+    assert!(matches!(
+        running_projection.attention,
+        AttentionState::Running { .. }
+    ));
+    assert!(matches!(
+        waiting_projection.attention,
+        AttentionState::NeedsYou { .. }
+    ));
+    assert_eq!(
+        [
+            running_projection.activity_revision,
+            waiting_projection.activity_revision,
+        ],
+        revisions_before,
+        "a clock-driven publication would have been the only thing that could \
+         advance activity revision here, and none happened"
+    );
+    drop(runtime);
+
+    shared.stop.send_replace(true);
+    checker.abort();
+    permission.abort();
+    server.abort();
+}
+
+/// T19 acceptance 4, outcome "resync says open ⇒ remains visible".
+///
+/// The fact it rests on: the reconnect resync's message-level completion check
+/// maps an unfinished/absent message observation to `ObservedTurn::OpenNow`
+/// (`mapper::is_running`), which the machine reduces to
+/// `AttentionState::Running` on the untimed basis this adapter admits with
+/// (`admit_route` passes `None` — a trusted transport). That basis reads
+/// `Category::Running` at any age, so `shell::reclassify`'s `W` arm leaves the
+/// snapshot completely untouched — no demotion, no field rewritten.
+#[tokio::test]
+async fn resync_says_open_keeps_the_turn_visible_past_the_window() {
+    let session = info("ses_1", None, None, 1_000, 1_000);
+    let shared = Shared::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    seed_checker_route(&shared, "ses_1", &session, MessageFetch::NotRequested, &tx);
+
+    let SessionEvent::Snapshot(snapshot) = rx.recv().await.expect("the resync publishes") else {
+        panic!("expected a snapshot");
+    };
+    assert!(matches!(snapshot.attention, AttentionState::Running { .. }));
     assert_eq!(
         snapshot.last_updated,
-        Timestamp::from_epoch_millis(running.time.updated)
+        Timestamp::from_epoch_millis(session.time.updated),
+        "an observation's freshness is the source's own activity time"
+    );
+
+    // 16 minutes of silence against a 15-minute window: past `W`, and with no
+    // input of any kind since the resync.
+    let now = Timestamp::from_epoch_millis(session.time.updated + 16 * 60_000);
+    let out = reclassify(vec![(*snapshot).clone()], now, Window::Minutes(15));
+    assert_eq!(
+        out[0], *snapshot,
+        "an authoritative open turn must survive `W` untouched"
+    );
+    assert_eq!(
+        crate::json_stream::dto::from_observation(out[0].observation, &out[0].attention).0,
+        crate::json_stream::dto::SessionState::Running,
+        "and the `--json` projection classifies it `running`"
+    );
+}
+
+/// T19 acceptance 4, outcome "resync says closed ⇒ close/demote".
+///
+/// The fact it rests on: a `Succeeded` message observation whose newest
+/// message is finished makes `mapper::is_running` false, so the resync maps
+/// `ObservedTurn::ClosedNow` and the published snapshot is not `Running`; the
+/// ordinary `W` age demotion then applies exactly as it did before T19.
+#[tokio::test]
+async fn resync_says_closed_demotes_and_is_not_visible() {
+    let session = info("ses_1", Some("success"), Some(900), 1_000, 1_000);
+    let shared = Shared::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    seed_checker_route(
+        &shared,
+        "ses_1",
+        &session,
+        MessageFetch::Succeeded(finished_messages("done")),
+        &tx,
+    );
+
+    let SessionEvent::Snapshot(snapshot) = rx.recv().await.expect("the resync publishes") else {
+        panic!("expected a snapshot");
+    };
+    assert!(
+        !matches!(snapshot.attention, AttentionState::Running { .. }),
+        "a turn that finished during the disconnect must not resync as running"
+    );
+
+    let now = Timestamp::from_epoch_millis(session.time.updated + 16 * 60_000);
+    let out = reclassify(vec![(*snapshot).clone()], now, Window::Minutes(15));
+    assert!(matches!(out[0].attention, AttentionState::Idle { .. }));
+    assert_eq!(
+        crate::json_stream::dto::from_observation(out[0].observation, &out[0].attention).0,
+        crate::json_stream::dto::SessionState::Idle,
+        "and the `--json` projection classifies it `idle`, i.e. not visible"
+    );
+}
+
+/// T19 acceptance 4, outcome "resync cannot observe ⇒ the established
+/// per-session `Unknown`/unavailable outcome, never `Gone`".
+///
+/// The fact it rests on: a failed message fetch for an already-tracked route
+/// maps `MessageFetch::Failed` to `SessionObservationUnavailable`
+/// (`mapper::observation_kind`), which the machine publishes as
+/// `ObservationStatus::Unavailable` — T13c's marker. `shell::reclassify`
+/// leaves such a snapshot untouched, and the `--json` projection reports
+/// `unknown`; nothing on this path fabricates a close or a `Gone`.
+#[tokio::test]
+async fn resync_unobservable_turn_is_unknown_and_never_gone() {
+    let session = info("ses_1", None, None, 1_000, 1_000);
+    let shared = Shared::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    seed_checker_route(
+        &shared,
+        "ses_1",
+        &session,
+        MessageFetch::Failed(RestFailure::Transport),
+        &tx,
+    );
+
+    let mut published = None;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            SessionEvent::Gone(id) => panic!(
+                "an unobservable observation must never publish a fabricated \
+                 close, got Gone({id:?})"
+            ),
+            SessionEvent::Snapshot(snapshot) => published = Some(snapshot),
+        }
+    }
+    let snapshot = published.expect("the unobservable observation still publishes its state");
+    assert_eq!(snapshot.observation, ObservationStatus::Unavailable);
+
+    let now = Timestamp::from_epoch_millis(session.time.updated + 16 * 60_000);
+    let out = reclassify(vec![(*snapshot).clone()], now, Window::Minutes(15));
+    assert_eq!(
+        crate::json_stream::dto::from_observation(out[0].observation, &out[0].attention).0,
+        crate::json_stream::dto::SessionState::Unknown,
+        "an unobservable session reads `unknown`, not `idle` and not gone"
     );
 }
 

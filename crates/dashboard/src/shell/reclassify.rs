@@ -7,7 +7,25 @@
 //! stale `Running`/`NeedsYou` session into `Idle`, based on
 //! `SessionSnapshot::last_updated` — never `attention`'s own timestamp
 //! basis (turn-start/turn-end). Adapters populate that field from their
-//! authoritative source activity or an eligible synthetic heartbeat.
+//! authoritative source activity, or — for a harness that cannot report
+//! completion on its own channel — an eligible synthetic heartbeat.
+//!
+//! T19 (`tasks/2026-09-19-invariant-rebuild-completion/contracts/
+//! T19-opencode-heartbeat-removal.md`, `overview.md` R3.4): the `W` arm
+//! defers age-demotion for any attention whose carried [`LivenessBasis`]
+//! still reads [`Category::Running`] at this frame's `now` — both the
+//! `Running` badge and the `NeedsYou` badge that a human wait masks, since
+//! both carry that same basis (`snapshot.rs`'s `AttentionState` doc states
+//! the invariant they must uphold). That reading *is* the adapter's
+//! assertion of current liveness — for a trusted transport, an open
+//! turn/tool on an untimed basis — and it is the whole reason the OpenCode
+//! adapter no longer needs a synthetic 30-second republish to keep such a
+//! turn on screen. A closed-verdict `NeedsYou` carries a basis with nothing
+//! open, so it ages out exactly as before: this rule never keeps a
+//! historical badge current. Like every other pass in this module it is a
+//! projection-time judgment only — no publication, no freshness write,
+//! displayed age still advancing truthfully — and nothing else exempts a
+//! session from `W`.
 //!
 //! T01c (`tasks/2026-09-10-liveness-lease/contracts/T01c-attention-
 //! honesty.md`) adds a second, independent time-derived demotion here,
@@ -48,7 +66,11 @@ use crate::snapshot::{
 /// age — nothing is reclassified. Under `Window::Minutes(w)`, a session
 /// becomes `Idle` when its *effective* last-updated time is more than `w`
 /// minutes older than `now`; everything else (including a session already
-/// inside the window) is returned unchanged.
+/// inside the window) is returned unchanged. One class is never age-demoted
+/// however old it is: a session whose attention carries a `LivenessBasis`
+/// still reading `Category::Running` at `now` — the adapter is still
+/// asserting that turn is current. Both `Running` and a live human wait's
+/// `NeedsYou` carry such a basis (T19/R3.4, see the module doc).
 ///
 /// For a top-level session, "effective" is the newer of its own
 /// `last_updated` and its freshest subagent's `last_updated` — not just its
@@ -141,6 +163,33 @@ pub fn reclassify(
                 .into_iter()
                 .map(|mut s| {
                     if s.observation == ObservationStatus::Unavailable {
+                        return s;
+                    }
+                    // T19/R3.4: activity age must not erase attention whose
+                    // adapter is still asserting current liveness. The
+                    // invariant (`snapshot.rs`'s `AttentionState` doc) is
+                    // that every attention state which can mask an open turn
+                    // carries that turn's basis — `Running`, and `NeedsYou`
+                    // when a human wait outranks it on the badge. A basis
+                    // still reading `Category::Running` at this frame's
+                    // `now` *is* that assertion: for OpenCode, an open
+                    // turn/tool on the untimed (trusted-transport) basis.
+                    // This is a projection-time judgment only — no
+                    // publication, no freshness write, `activity_revision`
+                    // untouched; the displayed age keeps advancing
+                    // truthfully, and only the visibility decision stops
+                    // depending on it. `Stale`/`Idle` carry no live claim
+                    // (`Stale` is this pipeline's own demotion result), and a
+                    // closed-verdict `NeedsYou`'s basis reports nothing open,
+                    // so both still age out below.
+                    let still_live = match &s.attention {
+                        AttentionState::Running { liveness, .. }
+                        | AttentionState::NeedsYou { liveness, .. } => {
+                            liveness.category(now) == Category::Running
+                        }
+                        AttentionState::Stale { .. } | AttentionState::Idle { .. } => false,
+                    };
+                    if still_live {
                         return s;
                     }
                     let effective_updated = freshest_child

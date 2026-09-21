@@ -193,6 +193,18 @@
 //!     `LivenessBasis::category` at a real, later wall-clock `now`, using the
 //!     basis this module captured at publish time, and never publish
 //!     anything themselves.
+//!   - T19 liveness invariant (`tasks/2026-09-19-invariant-rebuild-
+//!     completion/contracts/T19-opencode-heartbeat-removal.md`): **both**
+//!     `NeedsYou` producers in `attention()` carry the machine's current
+//!     `liveness_basis()` verbatim, because `NeedsYou` can mask an open turn
+//!     — a human wait outranks it on the badge — and presentation precedence
+//!     must not erase adapter-asserted liveness. An active wait therefore
+//!     carries a basis that may still categorize `Running` (an open
+//!     turn/tool behind the wait); a closed-verdict `NeedsYou` carries the
+//!     same basis with nothing open, so it never does. `shell::reclassify`'s
+//!     `W` arm consumes that one judgment for both variants; nothing here
+//!     decides visibility, and no producer may construct a `NeedsYou` (or a
+//!     `Running`) without a basis.
 //!
 //! EXPECTS:
 //!   - Serialized canonical events (one `apply` call per event, in receipt
@@ -1474,14 +1486,23 @@ impl SessionMachine {
     /// but no turn open" fallback for `turn_started` is gone — tools only
     /// exist inside `Phase::Running`, which always carries its own
     /// `turn_basis`.
+    ///
+    /// T19's liveness invariant: **both** `NeedsYou` producers below carry
+    /// the machine's current basis verbatim, so a human wait — which
+    /// outranks the turn on the badge — can never discard what the adapter
+    /// still asserts about that turn. The active-wait branch carries a basis
+    /// that may still categorize `Running` (an open turn/tool behind the
+    /// wait); the closed-verdict branch carries the same basis, which
+    /// reports no open turn and therefore never does.
     fn attention(&self, now: Timestamp) -> AttentionState {
+        let liveness = self.state.liveness_basis();
         if let Some(wait) = &self.state.active_human_wait {
             return AttentionState::NeedsYou {
                 kind: wait.kind,
                 turn_ended: wait.since,
+                liveness,
             };
         }
-        let liveness = self.state.liveness_basis();
         if let Phase::Running { turn_basis, .. } = &self.state.phase {
             if self.state.category(now) == Category::Running {
                 return AttentionState::Running {
@@ -1495,7 +1516,11 @@ impl SessionMachine {
             verdict: Some((kind, turn_ended)),
         } = self.state.phase
         {
-            return AttentionState::NeedsYou { kind, turn_ended };
+            return AttentionState::NeedsYou {
+                kind,
+                turn_ended,
+                liveness,
+            };
         }
         AttentionState::Idle {
             last_update: self.state.last_semantic_change_at,

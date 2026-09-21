@@ -195,7 +195,9 @@ fn resolve_state(
             turn_start_is_exact,
             ..
         } => (State::Stale, turn_started, None, turn_start_is_exact),
-        AttentionState::NeedsYou { kind, turn_ended } => {
+        AttentionState::NeedsYou {
+            kind, turn_ended, ..
+        } => {
             let state = match kind {
                 NeedsKind::Question => State::Question,
                 NeedsKind::Permission => State::Permission,

@@ -513,12 +513,19 @@ fn overlapping_human_tool_keeps_its_binding_but_preserves_the_first_wait() {
     let Publication::Snapshot(projection) = second_terminal.publication else {
         panic!("expected second question terminal snapshot");
     };
+    // T19: this assertion is about the badge identity; the carried liveness
+    // basis is `AttentionState`'s (its doc states the invariant) and is
+    // pinned by the machine's own attention tests.
+    let crate::snapshot::AttentionState::NeedsYou {
+        kind, turn_ended, ..
+    } = projection.attention
+    else {
+        panic!("expected a needs-you badge, got {:?}", projection.attention);
+    };
+    assert_eq!(kind, NeedsKind::Question);
     assert_eq!(
-        projection.attention,
-        crate::snapshot::AttentionState::NeedsYou {
-            kind: NeedsKind::Question,
-            turn_ended: crate::snapshot::Timestamp::from_epoch_millis(10),
-        }
+        turn_ended,
+        crate::snapshot::Timestamp::from_epoch_millis(10)
     );
     assert_eq!(mapper.binding_count(), 1);
 
@@ -627,12 +634,19 @@ fn failed_question_terminal_does_not_emit_success_or_clear_wait() {
     let Publication::Snapshot(projection) = transition.publication else {
         panic!("expected failed terminal snapshot");
     };
+    // T19: this assertion is about the badge identity; the carried liveness
+    // basis is `AttentionState`'s (its doc states the invariant) and is
+    // pinned by the machine's own attention tests.
+    let crate::snapshot::AttentionState::NeedsYou {
+        kind, turn_ended, ..
+    } = projection.attention
+    else {
+        panic!("expected a needs-you badge, got {:?}", projection.attention);
+    };
+    assert_eq!(kind, NeedsKind::Question);
     assert_eq!(
-        projection.attention,
-        crate::snapshot::AttentionState::NeedsYou {
-            kind: NeedsKind::Question,
-            turn_ended: crate::snapshot::Timestamp::from_epoch_millis(10),
-        }
+        turn_ended,
+        crate::snapshot::Timestamp::from_epoch_millis(10)
     );
     assert_eq!(mapper.binding_count(), 0);
 }

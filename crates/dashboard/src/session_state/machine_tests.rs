@@ -493,12 +493,24 @@ fn new_correlated_request_supersedes_existing_uncorrelated_wait() {
     );
     assert!(t.semantic_change);
     let p = expect_snapshot(t.publication);
+    // T19: badge identity, with the invariant asserted in the direction this
+    // case is about — a correlated wait on an open tool must carry a basis
+    // that is still live at publish time, or `W` would later erase a
+    // genuinely blocked session.
+    let AttentionState::NeedsYou {
+        kind,
+        turn_ended,
+        liveness,
+    } = p.attention
+    else {
+        panic!("expected a needs-you badge, got {:?}", p.attention);
+    };
+    assert_eq!(kind, NeedsKind::Permission);
+    assert_eq!(turn_ended, ts(3));
     assert_eq!(
-        p.attention,
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Permission,
-            turn_ended: ts(3)
-        }
+        liveness.category(ts(3)),
+        Category::Running,
+        "a wait masking an open turn must retain a live liveness basis"
     );
 }
 
@@ -2486,6 +2498,7 @@ fn fallback_nudge_does_not_override_terminal_question() {
             AttentionState::NeedsYou {
                 kind: NeedsKind::Question,
                 turn_ended,
+                ..
             } if turn_ended == ts(1000)
         ),
         "Fallback Nudge must not downgrade a terminal Question or restart its clock -- got {:?}",
@@ -2533,6 +2546,7 @@ fn fallback_nudge_does_not_override_terminal_nudge() {
             AttentionState::NeedsYou {
                 kind: NeedsKind::Nudge,
                 turn_ended,
+                ..
             } if turn_ended == ts(1000)
         ),
         "equal-rank Fallback Nudge must not restart the terminal Nudge's clock -- got {:?}",
@@ -3053,4 +3067,48 @@ fn stale_turn_epoch_is_rejected_at_ingress() {
     assert_eq!(same_epoch.diagnostic, None);
     assert!(same_epoch.semantic_change);
     assert!(m.state.active_human_wait.is_some());
+}
+
+/// T19: the second `NeedsYou` producer — a closed turn's terminal verdict —
+/// carries the same machine basis as the live-wait producer, and because
+/// nothing is open that basis never categorizes it live. That asymmetry is
+/// what lets `shell::reclassify`'s `W` arm keep a live wait visible while
+/// still demoting a historical badge.
+#[test]
+fn closed_verdict_needs_you_carries_a_non_live_basis() {
+    let now = Instant::now();
+    let mut m = fresh_machine();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let ended = m.apply(
+        ev(
+            CanonicalEventKind::TurnEnded {
+                outcome: Some(TurnOutcome::Succeeded),
+                attention: Some(NeedsKind::Nudge),
+                text: None,
+            },
+            5,
+        ),
+        now,
+    );
+    let p = expect_snapshot(ended.publication);
+    let AttentionState::NeedsYou {
+        kind,
+        turn_ended,
+        liveness,
+    } = p.attention
+    else {
+        panic!("expected a verdict needs-you badge, got {:?}", p.attention);
+    };
+    assert_eq!(kind, NeedsKind::Nudge);
+    assert_eq!(turn_ended, ts(5));
+    assert_ne!(
+        liveness.category(ts(5)),
+        Category::Running,
+        "a closed verdict must never carry a live basis"
+    );
+    assert_ne!(
+        liveness.category(ts(MAX_LIFETIME_MILLIS * 100)),
+        Category::Running,
+        "and no later frame may make it live: a fixed basis never returns to Running"
+    );
 }

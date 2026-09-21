@@ -65,3 +65,21 @@
   **Must be called out at Milestone 6.** Deliberately **not** fixed in T19 (the advisor ruled the
   lifecycle correction out of scope — option 1 preserves the old heartbeat eligibility semantics).
   **Source:** T19 escalation, `escalation-T19.md`; inventory `evidence/T19-needsyou-inventory.md` §D.
+
+## T19 `Failed`-tool wait is not resolved — lifecycle follow-up
+
+- **Scenario:** A correlated human-wait's tool finishes `Failed` while the wait
+  and/or the turn persist — `session_state::machine.rs`'s `on_tool_finished`
+  clears the active wait only on `ToolOutcome::Succeeded`
+  (`crates/dashboard/src/session_state/machine.rs:1249`), so the `NeedsYou`
+  badge can outlive the request that produced it. **Consequence:** a possibly
+  stale `NeedsYou` can remain, and since T19's amended `W` rule keeps a
+  `NeedsYou` visible for as long as its carried liveness basis still
+  categorizes it live, a *live* open turn behind a doomed wait stays on screen
+  where `W` would previously have aged it out. **Assumption:** a failed tool
+  does not prove the human request resolved — treating the failure as a
+  resolution would risk losing attention, which is why the advisor ruled the
+  lifecycle correction must not be folded into T19. **Promotion trigger:**
+  spec or harness evidence that a failure terminates the request, or a live
+  stale-permission observation. Must be called out at Milestone 6; it does not
+  block T19. **Source task:** T19.

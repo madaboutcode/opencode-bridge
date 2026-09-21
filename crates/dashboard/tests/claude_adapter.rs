@@ -270,13 +270,20 @@ async fn feature_real_socket_delivery_reaches_adapter_snapshot_and_gone() {
     let SessionEvent::Snapshot(second_snapshot) = &second else {
         panic!("expected snapshot, got {second:?}");
     };
-    assert_eq!(
-        second_snapshot.attention,
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: ts(R2)
-        }
-    );
+    // T19: badge identity. The carried liveness basis is not constructible
+    // from outside the crate (and never should be); the black-box proof that
+    // a live wait keeps a live basis lives in the crate's own tests.
+    let AttentionState::NeedsYou {
+        kind, turn_ended, ..
+    } = second_snapshot.attention
+    else {
+        panic!(
+            "expected a needs-you badge, got {:?}",
+            second_snapshot.attention
+        );
+    };
+    assert_eq!(kind, NeedsKind::Nudge);
+    assert_eq!(turn_ended, ts(R2));
     assert_eq!(
         second_snapshot.created_at,
         ts(R1),

@@ -135,8 +135,10 @@ final on-screen form.
   incremental events.
 
   A complete snapshot may be published because a real harness event was
-  accepted, an external observation changed session semantics, or the fixed
-  30-second open-turn/open-tool heartbeat in `overview.md` R3.4 became due.
+  accepted, an external observation changed session semantics, or — for the
+  Claude lane, the adapter that keeps a turn's vouching alive this way — the
+  fixed 30-second open-turn/open-tool heartbeat in `overview.md` R3.4 became
+  due.
   Every snapshot carries both active-window freshness (`last_updated`) and a
   monotonic per-session `activity_revision`. Real accepted harness events
   always advance the revision. Here “accepted” means a valid normalized event
@@ -146,9 +148,9 @@ final on-screen form.
   valid current event that reaches the machine advances it exactly once even
   when its semantic effect is a no-op or is refused by a safety bound. An external observation advances it only when
   the observation changes semantic or lifecycle state. A synthetic heartbeat
-  and an unchanged observation do not advance it. This distinction lets the
-  core apply `W` to evidenced freshness while preserving dismissal across
-  unchanged publications (`interactions.md` R7.2).
+  (the Claude lane's) and an unchanged observation do not advance it. This
+  distinction lets the core apply `W` to evidenced freshness while preserving
+  dismissal across unchanged publications (`interactions.md` R7.2).
 
   For a real event, freshness is its local receipt time. For an external state
   observation, freshness is the source-authoritative update time represented by
@@ -157,7 +159,8 @@ final on-screen form.
   that same source activity time — receipt time never replaces it. A companion
   observation whose source provides no activity evidence does not advance
   freshness at all, though its metadata facts are still delivered. An eligible
-  synthetic heartbeat uses its firing time. Enqueue time itself is not session
+  synthetic heartbeat (the Claude lane's) uses its firing time. Enqueue time
+  itself is not session
   activity. If enqueue fails, the adapter stops rather than recording output
   the core never received; already-accepted harness semantics are not rolled
   back. The next heartbeat deadline is still based on successful enqueue time.
@@ -182,7 +185,8 @@ final on-screen form.
   channel — not a "tool finished" event that the core would need to fold
   into some state it's tracking itself.
 
-  Scenario: Given an open tool's snapshot has activity revision 12, when its
+  Scenario: Given an adapter that keeps a turn's vouching alive by periodic
+  updates and an open tool's snapshot has activity revision 12, when its
   30-second heartbeat is published, then the core receives a complete
   replacement snapshot with a newer `last_updated` and revision 12 — never a
   heartbeat event or incremental patch.
@@ -298,14 +302,16 @@ final on-screen form.
 
 ## Staleness
 
-- **R1.7** — A session that is not eligible for R3.4's state-derived heartbeat
+- **R1.7** — A session whose adapter is not keeping an open turn/tool alive
+  (the Claude lane's heartbeat is the mechanism that does that; see R3.4)
   may not go silently stale forever because a push-only adapter missed a
   message. The core requirement, independent of any adapter's transport:
   track time-since-last-snapshot per session, and treat one that has gone quiet
   past a threshold as stale rather than assuming it is still accurate forever.
   An evidenced open turn/tool is the explicit exception described below: it
-  remains publication-fresh until its own terminal, even if that terminal is
-  lost. The opencode adapter's former 60-second REST reconcile sweep is now a
+  stays visible until its own terminal, even if that terminal is lost, and
+  since T19 it needs no periodic publication to do so — `overview.md` R3.4
+  keeps it on screen from the liveness its attention carries. The opencode adapter's former 60-second REST reconcile sweep is now a
   temporary non-mutating divergence checker (R4): it observes and logs whether
   reactive state agrees with REST but never repairs, admits, or publishes.
   A dropped SSE connection self-corrects through the reconnect-triggered
@@ -327,11 +333,16 @@ final on-screen form.
   for the later deletion step, while recycled or alive processes in other
   lease categories remain recorded evidence only.
 
-  Synthetic freshness is not proof of new harness activity. Under R3.4, a turn
-  evidenced by a real start event, or an open tool, can generate synthetic complete snapshots until
+  Synthetic freshness is not proof of new harness activity. Under R3.4, an
+  adapter that keeps a turn's vouching alive by periodic updates (the Claude
+  lane) can generate synthetic complete
+  snapshots for a turn evidenced by a real start event, or an open tool, until
   its own terminal is received. If that terminal is dropped, those snapshots
   can continue indefinitely; agentgrid does not infer a terminal or expire the
-  adapter-owned lifecycle. The user can dismiss the tile without affecting the
+  adapter-owned lifecycle. A session whose adapter vouches for an open turn
+  without any publication at all is visible on the same terms — it too stays
+  until an authoritative fact closes it. The user can dismiss the tile without
+  affecting the
   session, and heartbeats do not reopen that dismissal (`interactions.md`
   R7.2). This deliberate behavior does not settle the separate long-term
   stale-session removal policy below.
@@ -568,12 +579,14 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   unanswered, the session's `outcome`/`idle` fields keep reporting the turn
   as still running, indefinitely — the tool holds the turn open on the wire
   for as long as it waits. That wire claim is not a screen-presence claim:
-  agentgrid renders the session as `NeedsYou { Question }`, a badge the
-  window `W` governs like any other (`overview.md` R3.4). Because the
-  correlated question tool remains open, its state-derived heartbeat keeps
-  publishing that complete `NeedsYou` snapshot until the matching tool success
-  arrives. This refreshes the timestamp `W` evaluates; it does not exempt the
-  badge from `W`. The
+  agentgrid renders the session as `NeedsYou { Question }`, a badge whose
+  presence the window `W` decides through the still-open turn it masks
+  (`overview.md` R3.4). Because the correlated question tool remains open,
+  that badge carries the turn's current liveness, so the session stays
+  visible as needing the user for as long as the tool waits — with no
+  republished snapshot and no refreshed timestamp; once the matching tool
+  success (or any other authoritative close) arrives, ordinary `W` demotion
+  applies again. The
   tool name is itself a harness-reported fact
   the adapter can see directly, so it overrides the running/idle read rather
   than falling through to it. [REVIEW: the general mechanism this overrides

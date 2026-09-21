@@ -99,8 +99,8 @@
 //! EXPECTS:
 //!   - The caller has admitted a session in T04 and binds its native ID to the
 //!     returned opaque `SessionKey` before canonical events are consumed.
-//!   - The runtime supplies the identified enqueue callback to `publish_output`
-//!     and `heartbeat_tick`; callers do not resolve generic outputs separately.
+//!   - The runtime supplies the identified enqueue callback to `publish_output`;
+//!     callers do not resolve generic outputs separately.
 //!   - OpenCode's captured split event shape uses `input.started` for the
 //!     tool name and `called`/`progress`/`success` for the actual call ID.
 //!   - REST responses have already crossed the client's transport boundary as
@@ -1121,27 +1121,6 @@ impl OpenCodeIngressMapper {
             enqueue(event).map_err(HandoffError::Sink)
         };
         shell.apply_and_publish_with(registry, event, now, &mut identified_enqueue)
-    }
-
-    pub(crate) fn heartbeat_tick<S, F>(
-        &self,
-        registry: &crate::session_state::SessionRegistry,
-        shell: &mut crate::session_state::PublicationShell<S>,
-        now: std::time::Instant,
-        heartbeat_at: Timestamp,
-        enqueue: &mut F,
-    ) -> Result<Vec<SessionKey>, HandoffError>
-    where
-        S: PublicationSink,
-        F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
-    {
-        let identities = &self.fence.identities;
-        let mut identified_enqueue = |output: PublicationOutput| -> Result<(), HandoffError> {
-            let event =
-                materialize_publication(identities, &output).map_err(HandoffError::Identity)?;
-            enqueue(event).map_err(HandoffError::Sink)
-        };
-        shell.heartbeat_tick_with(registry, now, heartbeat_at, &mut identified_enqueue)
     }
 
     /// Materializes and publishes one absence tombstone as a single handoff.

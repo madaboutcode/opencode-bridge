@@ -748,10 +748,10 @@ mod tests {
                 "question-1",
                 "/tmp/proj-b",
                 None,
-                AttentionState::NeedsYou {
-                    kind: NeedsKind::Question,
-                    turn_ended: Timestamp::from_epoch_millis(940_000),
-                },
+                AttentionState::needs_you_at(
+                    NeedsKind::Question,
+                    Timestamp::from_epoch_millis(940_000),
+                ),
                 900_000,
                 940_000,
             ),
@@ -760,10 +760,10 @@ mod tests {
                 "permission-1",
                 "/tmp/proj-b",
                 None,
-                AttentionState::NeedsYou {
-                    kind: NeedsKind::Permission,
-                    turn_ended: Timestamp::from_epoch_millis(945_000),
-                },
+                AttentionState::needs_you_at(
+                    NeedsKind::Permission,
+                    Timestamp::from_epoch_millis(945_000),
+                ),
                 905_000,
                 945_000,
             ),

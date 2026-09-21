@@ -330,13 +330,16 @@ async fn top_level_lifecycle_reaches_the_shared_machine() {
     );
 
     let stopped = snapshot_of(&event_rx.recv().await.unwrap()).clone();
-    assert_eq!(
-        stopped.attention,
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: Timestamp::from_epoch_millis(R5 as i64),
-        }
-    );
+    // T19: badge identity; the carried liveness basis is pinned by the
+    // machine's own attention tests (see `AttentionState`'s doc).
+    let AttentionState::NeedsYou {
+        kind, turn_ended, ..
+    } = stopped.attention
+    else {
+        panic!("expected a needs-you badge, got {:?}", stopped.attention);
+    };
+    assert_eq!(kind, NeedsKind::Nudge);
+    assert_eq!(turn_ended, Timestamp::from_epoch_millis(R5 as i64));
     assert_eq!(
         stopped.final_assistant_text.as_deref(),
         Some("All tests passed.")
@@ -432,13 +435,16 @@ async fn ask_user_question_start_then_answer_round_trips_through_needs_you() {
     let _prompted = event_rx.recv().await.unwrap();
 
     let asked = snapshot_of(&event_rx.recv().await.unwrap()).clone();
-    assert_eq!(
-        asked.attention,
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Question,
-            turn_ended: Timestamp::from_epoch_millis(R3 as i64),
-        }
-    );
+    // T19: badge identity; the carried liveness basis is pinned by the
+    // machine's own attention tests (see `AttentionState`'s doc).
+    let AttentionState::NeedsYou {
+        kind, turn_ended, ..
+    } = asked.attention
+    else {
+        panic!("expected a needs-you badge, got {:?}", asked.attention);
+    };
+    assert_eq!(kind, NeedsKind::Question);
+    assert_eq!(turn_ended, Timestamp::from_epoch_millis(R3 as i64));
 
     let answered = snapshot_of(&event_rx.recv().await.unwrap()).clone();
     assert_running_at(

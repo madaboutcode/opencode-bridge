@@ -325,10 +325,10 @@ mod tests {
                 "c",
                 "/tmp/proj",
                 None,
-                AttentionState::NeedsYou {
-                    kind: NeedsKind::Question,
-                    turn_ended: Timestamp::from_epoch_millis(940_000),
-                },
+                AttentionState::needs_you_at(
+                    NeedsKind::Question,
+                    Timestamp::from_epoch_millis(940_000),
+                ),
                 900_000,
                 940_000,
             ),
@@ -493,12 +493,16 @@ mod tests {
     #[test]
     fn r34_session_crossing_window_boundary_triggers_emit() {
         let last_updated = Timestamp::from_epoch_millis(1_000_000);
+        // T19 (`overview.md` R3.4) deliberately stopped `W` from age-demoting
+        // a turn whose adapter still asserts current liveness, so the fixture
+        // this emission claim is stated over is a session `W` still demotes —
+        // a completed turn awaiting attention, not an open one.
         let sessions = vec![session(
             OPENCODE,
             "a",
             "/tmp/proj",
             None,
-            AttentionState::running_at(last_updated),
+            AttentionState::needs_you_at(NeedsKind::Nudge, last_updated),
             900_000,
             1_000_000,
         )];
@@ -553,10 +557,7 @@ mod tests {
                 "historical",
                 "/tmp/proj",
                 None,
-                AttentionState::NeedsYou {
-                    kind: NeedsKind::Nudge,
-                    turn_ended: old_activity,
-                },
+                AttentionState::needs_you_at(NeedsKind::Nudge, old_activity),
                 100,
                 old_activity.epoch_millis(),
             ),
@@ -565,10 +566,7 @@ mod tests {
                 "recent",
                 "/tmp/proj",
                 None,
-                AttentionState::NeedsYou {
-                    kind: NeedsKind::Nudge,
-                    turn_ended: recent_activity,
-                },
+                AttentionState::needs_you_at(NeedsKind::Nudge, recent_activity),
                 100,
                 recent_activity.epoch_millis(),
             ),
@@ -582,10 +580,7 @@ mod tests {
                 "child",
                 "/tmp/proj",
                 Some("recent"),
-                AttentionState::NeedsYou {
-                    kind: NeedsKind::Nudge,
-                    turn_ended: recent_activity,
-                },
+                AttentionState::needs_you_at(NeedsKind::Nudge, recent_activity),
                 100,
                 recent_activity.epoch_millis(),
             ),
@@ -669,12 +664,15 @@ mod tests {
         // 20 minutes stale relative to `now` — outside a 15-minute window,
         // inside a 30-minute one.
         let last_updated = Timestamp::from_epoch_millis(10_000_000 - 20 * 60_000);
+        // T19 (`overview.md` R3.4): an open turn with current liveness is no
+        // longer age-demoted, so the window-width claim is stated over a
+        // session `W` still demotes.
         let sessions = vec![session(
             OPENCODE,
             "a",
             "/tmp/proj",
             None,
-            AttentionState::running_at(last_updated),
+            AttentionState::needs_you_at(NeedsKind::Nudge, last_updated),
             900_000,
             last_updated.epoch_millis(),
         )];

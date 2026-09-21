@@ -24,20 +24,24 @@
 //! claude_inv3_fresh_machine_reports_unknown_at_any_time`.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::reclassify;
+use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
+use crate::json_stream::comparable::build_snapshot_core;
+use crate::json_stream::dto::SessionState;
+use crate::naming::{LiveSession, NamingClaimMap};
 use crate::session_state::events::Descriptor;
 use crate::session_state::events::{
-    CanonicalEvent, CanonicalEventKind, ContentObservation, DescriptorObservation, EventCause,
-    ObservedField, ObservedTurn, ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
+    AttentionDetail, CanonicalEvent, CanonicalEventKind, ContentObservation, DescriptorObservation,
+    EventCause, ObservedField, ObservedTurn, ToolBehavior, ToolId, ToolOutcome, TurnOutcome,
 };
 use crate::session_state::machine::{
     Publication, SessionKey, SessionMachine, SessionProjection, MAX_LIFETIME_MILLIS,
 };
 use crate::shell::window::Window;
 use crate::snapshot::{
-    AttentionState, Category, HarnessKind, ObservationStatus, ProjectId, SessionId,
+    AttentionState, Category, HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId,
     SessionSnapshot, Timestamp,
 };
 
@@ -323,5 +327,316 @@ fn claude_inv2_running_to_idle_via_idle_via_event_is_reachable_through_reclassif
         "through the real reclassify path, the expired lease must demote to the honest Idle \
          display, not Stale -- got {:?}",
         out[0].attention
+    );
+}
+
+/// T19 required behavior 6: the new `W`-arm exemption is unreachable for a
+/// lease-governed (Claude) session, so its demotion is unchanged before T17
+/// replaces the lease with the probe lane.
+///
+/// Two facts make it unreachable, both checked here. (1) The lease pass runs
+/// *before* the `W` arm and demotes a `Running` whose basis no longer reads
+/// `Running` — so by the time the `W` arm could exempt anything, an expired
+/// lease has already produced `Stale`, not `Running`. (2) A lease-governed
+/// session that is *still* `Running` is by construction inside the lease
+/// (`MAX_LIFETIME_MILLIS`, 10 minutes), which is shorter than the product's
+/// default `W` (15 minutes) — the inequality asserted at the end.
+#[test]
+fn claude_lease_expiry_still_demotes_under_the_new_w_arm_rule() {
+    let now = Instant::now();
+    let mut machine = fresh_machine();
+    let opened = expect_snapshot(
+        machine
+            .apply(ev(CanonicalEventKind::TurnStarted, 0), now)
+            .publication,
+    );
+
+    // Twenty minutes of silence against a 15-minute window: past `W`, and well
+    // past the lease. Had the lease pass left it `Running`, the new `W`-arm
+    // exemption would have kept it on screen — it must instead be demoted.
+    let frame_now = ts(20 * 60_000);
+    let snapshot = snapshot_from(opened, ts(0));
+    let out = reclassify(vec![snapshot], frame_now, Window::Minutes(15));
+    assert!(
+        !matches!(out[0].attention, AttentionState::Running { .. }),
+        "a lease-expired Claude turn must demote, got {:?}",
+        out[0].attention
+    );
+
+    // The lease pass's own verdict, read a frame *inside* `W` but past the
+    // lease: `Stale` — the same demotion T01c shipped, reached by the lease
+    // rather than by `W`, and therefore never exempt.
+    let mut machine = fresh_machine();
+    let opened = expect_snapshot(
+        machine
+            .apply(ev(CanonicalEventKind::TurnStarted, 0), now)
+            .publication,
+    );
+    let lease_frame = ts(MAX_LIFETIME_MILLIS + 1);
+    let out = reclassify(
+        vec![snapshot_from(opened, ts(0))],
+        lease_frame,
+        Window::Minutes(15),
+    );
+    assert!(
+        matches!(out[0].attention, AttentionState::Stale { .. }),
+        "a lease-expired Claude turn inside `W` must read `Stale` as before, got {:?}",
+        out[0].attention
+    );
+
+    // The inequality the unreachability rests on (default `W` = 15 minutes):
+    // a lease-governed session still reading `Running` is by construction
+    // younger than `W`. Asserted at compile time so it cannot silently drift.
+    const _: () = assert!(MAX_LIFETIME_MILLIS < 15 * 60_000);
+}
+
+// --- T19 (`overview.md` R3.4): the amended `W` rule, proven through the real
+// machine for the case v1 missed, on the one classifier both projections
+// share. Every attention value below is produced by a real `SessionMachine`
+// at publish time — never hand-built — because the invariant under test is
+// precisely that the producers forward the basis.
+
+/// An OpenCode-shaped machine: admitted with `None`, because its persistent
+/// SSE stream is trusted to report every completion
+/// (`session_state::registry`'s admission contract) — so an open turn/tool
+/// never expires on time alone.
+fn opencode_machine() -> SessionMachine {
+    SessionMachine::new(key(), Descriptor::default(), ts(0), None)
+}
+
+/// The wait v1 lost: an open tool plus the matching
+/// `HumanAttentionRequested`, i.e. a genuinely blocked turn whose badge is
+/// `NeedsYou` (the wait outranks the turn in `attention()`'s precedence
+/// chain). Returns the projection published for the wait.
+fn tool_then_permission_wait(machine: &mut SessionMachine, now: Instant) -> SessionProjection {
+    machine.apply(ev(ordinary_tool("t1"), 1), now);
+    expect_snapshot(
+        machine
+            .apply(
+                ev(
+                    CanonicalEventKind::HumanAttentionRequested {
+                        kind: NeedsKind::Permission,
+                        related_tool: Some(ToolId::new("t1")),
+                        text: None,
+                        detail: AttentionDetail::Primary,
+                    },
+                    2,
+                ),
+                now,
+            )
+            .publication,
+    )
+}
+
+/// A closed turn that leaves a terminal verdict behind — the *other*
+/// `NeedsYou` producer, whose basis is the same machine basis with nothing
+/// open.
+fn turn_then_verdict(machine: &mut SessionMachine, now: Instant) -> SessionProjection {
+    machine.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    expect_snapshot(
+        machine
+            .apply(
+                ev(
+                    CanonicalEventKind::TurnEnded {
+                        outcome: Some(TurnOutcome::Succeeded),
+                        attention: Some(NeedsKind::Nudge),
+                        text: None,
+                    },
+                    5,
+                ),
+                now,
+            )
+            .publication,
+    )
+}
+
+/// Every session claimed, as `build_snapshot_core` expects.
+fn naming_for(sessions: &[SessionSnapshot]) -> NamingClaimMap {
+    let mut naming = NamingClaimMap::new();
+    naming.claim_batch(
+        sessions
+            .iter()
+            .map(|s| LiveSession {
+                project_id: s.project_id.clone(),
+                session_id: s.session_id.clone(),
+                created_at: s.created_at,
+            })
+            .collect(),
+    );
+    naming
+}
+
+/// The steady-state health fixture these projection checks don't care about.
+fn healthy() -> HealthSnapshot {
+    HealthSnapshot {
+        opencode_state: OpencodeState::SseLive,
+        claude_state: ClaudeState::Listening,
+        frame_age: Some(Duration::from_secs(3)),
+        claude_envelope_age: None,
+    }
+}
+
+/// The `--json` classification and the TUI model's tiled set for one
+/// snapshot, both built from the single shared pass.
+fn projections(
+    snapshot: SessionSnapshot,
+    now: Timestamp,
+) -> (crate::json_stream::dto::ClassificationDto, Vec<String>) {
+    let sessions = vec![snapshot];
+    let naming = naming_for(&sessions);
+    let core = build_snapshot_core(
+        sessions,
+        &naming,
+        Window::Minutes(15),
+        &healthy(),
+        now,
+        "0.1.0-test",
+    );
+    let classification = core
+        .inventory
+        .sessions
+        .iter()
+        .find(|entry| entry.id == "test:s1")
+        .expect("inventory record for the fixture session")
+        .classification;
+    let tiled = core
+        .layout
+        .projects
+        .iter()
+        .flat_map(|project| project.sessions.iter())
+        .map(|session| session.id.clone())
+        .collect();
+    (classification, tiled)
+}
+
+/// T19 acceptance 2 — the v1 falsifier, now the primary positive control.
+///
+/// An untimed (trusted-transport) session with an open tool and the matching
+/// permission wait is, after twenty minutes of silence, still `NeedsYou` and
+/// still visible in the TUI model's rendered set and in the `--json`
+/// projection, with its recorded activity time still the wait's own. The
+/// `heartbeat_eligible` precondition records that the deleted lane would
+/// have republished this session every 30 seconds — so the visibility it
+/// preserved is exactly the visibility the amended rule must reproduce.
+#[test]
+fn untimed_active_wait_stays_needs_you_past_the_window_on_both_projections() {
+    let now = Instant::now();
+    let mut machine = opencode_machine();
+    let projection = tool_then_permission_wait(&mut machine, now);
+
+    let AttentionState::NeedsYou { liveness, .. } = projection.attention else {
+        panic!(
+            "expected the wait to win the badge, got {:?}",
+            projection.attention
+        );
+    };
+    assert_eq!(
+        liveness.category(ts(20 * 60_000)),
+        Category::Running,
+        "a wait masking an open turn carries a basis that is still live"
+    );
+    assert!(
+        machine.heartbeat_eligible_now(ts(20 * 60_000)),
+        "precondition: the deleted 30-second lane would have republished this session"
+    );
+
+    let snapshot = snapshot_from(projection, ts(2));
+    let frame = ts(20 * 60_000);
+    let out = reclassify(vec![snapshot.clone()], frame, Window::Minutes(15));
+    assert_eq!(
+        out[0], snapshot,
+        "a live wait must survive `W` completely untouched"
+    );
+
+    let (classification, tiled) = projections(snapshot, frame);
+    assert_eq!(classification.state, SessionState::NeedsYou);
+    assert!(
+        classification.visible,
+        "and it must stay visible in the `--json` projection"
+    );
+    assert!(
+        tiled.contains(&"test:s1".to_string()),
+        "and keep its tile in the TUI model: {tiled:?}"
+    );
+}
+
+/// T19 acceptance 3 — the no-false-positive direction. A `NeedsYou` that is
+/// only a closed turn's terminal verdict carries the same machine basis,
+/// which reports nothing open, so `W` demotes it exactly as before: a
+/// historical badge may not be kept current on either projection.
+#[test]
+fn closed_verdict_needs_you_demotes_past_the_window_on_both_projections() {
+    let now = Instant::now();
+    let mut machine = opencode_machine();
+    let projection = turn_then_verdict(&mut machine, now);
+
+    let AttentionState::NeedsYou { liveness, .. } = projection.attention else {
+        panic!(
+            "expected the verdict to win the badge, got {:?}",
+            projection.attention
+        );
+    };
+    assert_ne!(
+        liveness.category(ts(20 * 60_000)),
+        Category::Running,
+        "a closed verdict carries a basis with nothing open"
+    );
+
+    let snapshot = snapshot_from(projection, ts(5));
+    let frame = ts(20 * 60_000);
+    let out = reclassify(vec![snapshot.clone()], frame, Window::Minutes(15));
+    assert!(
+        matches!(out[0].attention, AttentionState::Idle { .. }),
+        "a closed verdict must still be demoted by `W`, got {:?}",
+        out[0].attention
+    );
+
+    let (classification, tiled) = projections(snapshot, frame);
+    assert_eq!(classification.state, SessionState::Idle);
+    assert!(
+        !classification.visible,
+        "and it must not stay visible in the `--json` projection"
+    );
+    assert!(
+        !tiled.contains(&"test:s1".to_string()),
+        "nor keep a tile in the TUI model: {tiled:?}"
+    );
+}
+
+/// T19 acceptance 4 — the timed direction, on both sides of the lease.
+///
+/// A lease-bound active wait (a Claude-shaped admission) is exempt while its
+/// basis still categorizes it live — proven against a deliberately narrow
+/// 5-minute window so the exemption, not the window, is what keeps it on
+/// screen — and demotes again the moment the lease stops vouching for it.
+/// The lease keeps its authority over what it governs; the rule only stops
+/// the window from erasing a live assertion.
+#[test]
+fn lease_bound_active_wait_stays_visible_inside_its_lease_and_demotes_after_expiry() {
+    let now = Instant::now();
+    let mut machine = fresh_machine();
+    let projection = tool_then_permission_wait(&mut machine, now);
+    let snapshot = snapshot_from(projection, ts(2));
+
+    // Six minutes of silence: past a five-minute window, still inside the
+    // ten-minute lease.
+    let inside_lease = reclassify(vec![snapshot.clone()], ts(6 * 60_000), Window::Minutes(5));
+    assert!(
+        matches!(inside_lease[0].attention, AttentionState::NeedsYou { .. }),
+        "inside its lease the adapter still vouches for the wait, got {:?}",
+        inside_lease[0].attention
+    );
+
+    // Past the lease: the basis stops reading `Running`, so the ordinary
+    // window demotion applies again.
+    let past_lease = reclassify(
+        vec![snapshot],
+        ts(MAX_LIFETIME_MILLIS + 60_000),
+        Window::Minutes(5),
+    );
+    assert!(
+        matches!(past_lease[0].attention, AttentionState::Idle { .. }),
+        "once the lease stops vouching, `W` demotes again, got {:?}",
+        past_lease[0].attention
     );
 }

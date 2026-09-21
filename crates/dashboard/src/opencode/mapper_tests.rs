@@ -400,61 +400,6 @@ fn failed_partial_gone_retry_skips_successful_events_and_retains_identity() {
 }
 
 #[test]
-fn opencode_heartbeat_uses_the_bound_core_identity() {
-    let mut mapper = OpenCodeIngressMapper::new();
-    let key = key(1);
-    bind(&mut mapper, "ses_a", 1);
-    let mut registry = SessionRegistry::new();
-    registry
-        .admit_with_key(key, Descriptor::default(), time(0), None)
-        .unwrap();
-    assert!(mapper.bind_identity(
-        key,
-        SessionId::new(HarnessKind("opencode"), "ses_a"),
-        Some(SessionId::new(HarnessKind("opencode"), "parent")),
-        ProjectId::from_canonical(PathBuf::from("/project")),
-    ));
-    let mut shell = PublicationShell::new(GenericSink);
-    let mut event_sink = EventSink::default();
-    let now = Instant::now();
-    mapper
-        .publish_output(
-            &mut registry,
-            &mut shell,
-            super::MapperOutput {
-                events: vec![super::CanonicalEvent {
-                    target: key,
-                    observed_at: time(1),
-                    cause: super::EventCause::ExternalEvent,
-                    kind: CanonicalEventKind::TurnStarted,
-                    turn_epoch: 0,
-                }],
-                ..super::MapperOutput::default()
-            },
-            now,
-            &mut |event| event_sink.enqueue(event),
-        )
-        .unwrap();
-    mapper
-        .heartbeat_tick(
-            &registry,
-            &mut shell,
-            now + crate::session_state::HEARTBEAT_INTERVAL,
-            time(2),
-            &mut |event| event_sink.enqueue(event),
-        )
-        .unwrap();
-    let crate::adapter::SessionEvent::Snapshot(snapshot) =
-        event_sink.events.last().unwrap().clone()
-    else {
-        panic!("expected heartbeat snapshot");
-    };
-    assert_eq!(snapshot.session_id.native_id, "ses_a");
-    assert_eq!(snapshot.parent_id.unwrap().native_id, "parent");
-    assert_eq!(snapshot.project_id.as_path(), PathBuf::from("/project"));
-}
-
-#[test]
 fn successful_gone_retires_opencode_key_and_fresh_binding_succeeds() {
     let mut mapper = OpenCodeIngressMapper::new();
     let old = key(1);

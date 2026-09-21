@@ -110,8 +110,10 @@ pointers below for detail this file doesn't carry.
   time for a real harness event, or firing time for an eligible synthetic
   heartbeat. Merely listing, reconciling, or enqueueing an old session is not
   activity and does not refresh it. A session is active if that freshness is
-  within a configurable window, `W`. Every surface that reports a session's
-  current classification or counts applies this same freshness window.
+  within a configurable window, `W` — or while its adapter is still vouching
+  for it (R3.4), which keeps a session active however old its last real
+  update is. Every surface that reports a session's current classification or
+  counts applies this same freshness window.
 
   Scenario: Given a session's last update arrived 5 minutes ago and `W` is
   10 minutes, when agentgrid evaluates that session for the TUI and JSON
@@ -159,40 +161,59 @@ pointers below for detail this file doesn't carry.
   idle — because its subagent's update counts as an update to it; the
   top-level session's own displayed age still reads 88 minutes, not 3.
 
-- **R3.4** — `W` is the sole screen-presence and current-classification
-  authority, and no attention state overrides it. A session's attention —
-  `Running`, `NeedsYou` of any kind, or `Idle` — is a badge the adapter
-  proposes, never a claim on screen presence or current counts: a session
-  renders as a tile and is reported as current only while a snapshot update
-  for it (or, R3.3, for one of its subagents) is younger than `W`,
-  regardless of what its latest badge says. Nothing an adapter reports
-  exempts a session from `W`; JSON classification, visibility, and aggregate
-  counts use the same post-window result as the TUI.
+- **R3.4** — `W` is the screen-presence and current-classification authority
+  for any session its adapter is no longer vouching for. A session's
+  attention — `Running`, `NeedsYou` of any kind, or `Idle` — is a badge the
+  adapter proposes, never a claim on screen presence or current counts: a
+  session renders as a tile and is reported as current only while a snapshot
+  update for it (or, R3.3, for one of its subagents) is younger than `W`,
+  except for the one fact below. That exception is the adapter's own current
+  liveness judgement over an open turn or open tool call: a live claim about
+  the present outranks a rule about the past. Such a session stays
+  `Running`/`NeedsYou` and stays visible past `W` with no new activity of any
+  kind, while its displayed age keeps advancing truthfully — visibility never
+  depends on that age. Nothing else an adapter reports exempts a session from
+  `W`, and everything else ages through it exactly as before, including a
+  `NeedsYou` that is only a finished turn's terminal verdict (nothing is open
+  behind it) and a lease-governed session whose lease has stopped vouching.
+  JSON classification, visibility, and aggregate counts use the same
+  post-window result as the TUI.
 
-  While a turn evidenced by a real start event remains open, or while an
-  open tool call exists, agentgrid publishes a complete synthetic
-  snapshot every 30 seconds, at most once per eligible session per interval.
-  The event that first makes the session eligible publishes normally; the
-  first synthetic update is due 30 seconds after that actual publication.
-  Delayed scheduling produces no catch-up burst. These updates are a bounded,
-  state-derived lease, not a claim that the harness emitted new activity or
-  proof that execution continues. They refresh the snapshot timestamp that
-  `W` evaluates; they do not bypass `W`.
+  Scenario: Given a session whose adapter still vouches for an open turn or
+  tool call — including one showing `NeedsYou` because a question or
+  permission prompt is waiting on you — when more than `W` passes with no new
+  activity, then it is still classified `running`/`needs-you` and still
+  visible in the TUI and the JSON output, its recorded activity time is still
+  its last real activity, and its displayed age keeps counting; given instead
+  a session whose adapter has stopped vouching for it and whose last update is
+  older than `W`, then it is `idle` and out of view as before.
 
-  A REST observation that reports a turn open does not by itself establish a
-  heartbeat lease: it preserves the source's own update time until a real
-  turn/tool event arrives. This prevents old incomplete records from becoming
-  perpetually fresh on startup.
+  A REST observation that reports a turn open is itself an adapter
+  observation of an open turn, so it vouches like any other; what it cannot do
+  is fabricate freshness — it preserves the source's own update time until a
+  real turn/tool event arrives, so an old incomplete record never becomes
+  perpetually *fresh* on startup.
+
+  For a session whose adapter keeps that vouching alive by periodic updates,
+  agentgrid republishes a complete synthetic snapshot every 30 seconds, at
+  most once per eligible session per interval. The event that first makes the
+  session eligible publishes normally; the first synthetic update is due 30
+  seconds after that actual publication. Delayed scheduling produces no
+  catch-up burst. These updates are a bounded, state-derived lease, not a
+  claim that the harness emitted new activity or proof that execution
+  continues. They refresh the snapshot timestamp that `W` evaluates; they are
+  one way an adapter keeps vouching, never a bypass of `W`.
 
   A question or permission wait correlated to an open human-blocking tool is
-  still an open tool and receives these updates while showing `NeedsYou`.
-  An uncorrelated notification or permission wait creates no synthetic-update
-  eligibility by itself and therefore ages through `W` when no turn/tool is
-  open. A separate open turn/tool still causes the complete session snapshot,
-  including that wait, to be republished. When the final open turn/tool receives its own
-  terminal, synthetic updates stop. If a terminal is never delivered, the
-  session may remain fresh indefinitely; user dismissal remains available and
-  is not undone by synthetic updates (`interactions.md` R7.2).
+  still an open tool, so it stays vouched-for and visible past `W` while it
+  waits (and, where the adapter uses them, receives those synthetic updates).
+  An uncorrelated notification or permission wait creates no such eligibility
+  by itself and therefore ages through `W` when no turn/tool is open. When the
+  final open turn/tool receives its own terminal, vouching stops and the
+  session ages through `W` like any other quiet session; where no terminal is
+  ever delivered and the adapter keeps vouching, the session may remain
+  visible indefinitely. User dismissal remains available and is not undone by
+  synthetic updates (`interactions.md` R7.2).
 
   Scenario: Given a session has one open tool, when 30 seconds pass after its
   last publication, then agentgrid publishes at most one complete synthetic

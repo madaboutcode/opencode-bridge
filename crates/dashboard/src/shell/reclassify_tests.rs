@@ -1,6 +1,11 @@
 use super::*;
+use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
+use crate::json_stream::comparable::build_snapshot_core;
+use crate::json_stream::dto::SessionState;
+use crate::naming::{LiveSession, NamingClaimMap};
 use crate::snapshot::{HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId};
 use std::path::PathBuf;
+use std::time::Duration;
 
 fn snap(last_updated_ms: i64, attention: AttentionState) -> SessionSnapshot {
     SessionSnapshot {
@@ -33,6 +38,143 @@ fn snap_child(
         parent_id: parent.map(|p| SessionId::new(HarnessKind("test"), p)),
         ..snap(last_updated_ms, attention)
     }
+}
+
+/// Every session claimed, as `build_snapshot_core` expects (`naming` must
+/// already have claimed each one) — mirrors the identical helper in
+/// `json_stream::change_detect`'s tests.
+fn naming_for(sessions: &[SessionSnapshot]) -> NamingClaimMap {
+    let mut naming = NamingClaimMap::new();
+    naming.claim_batch(
+        sessions
+            .iter()
+            .map(|s| LiveSession {
+                project_id: s.project_id.clone(),
+                session_id: s.session_id.clone(),
+                created_at: s.created_at,
+            })
+            .collect(),
+    );
+    naming
+}
+
+/// The steady-state health fixture these projection tests don't care about.
+fn healthy() -> HealthSnapshot {
+    HealthSnapshot {
+        opencode_state: OpencodeState::SseLive,
+        claude_state: ClaudeState::Listening,
+        frame_age: Some(Duration::from_secs(3)),
+        claude_envelope_age: None,
+    }
+}
+
+// --- T19 (`overview.md` R3.4): the `W` arm defers age-demotion to an
+// adapter-asserted current liveness. `AttentionState::running_at` builds
+// exactly that basis — an open turn on an *untimed* lease (a trusted
+// transport), which is what OpenCode admits with (`admit_route` passes
+// `None` for its persistent SSE stream).
+
+/// T19 acceptance 2, at the classifier: a turn whose liveness is still
+/// asserted is not age-demoted, and nothing about its snapshot is rewritten —
+/// no freshness refresh, no `attention` change, no publication.
+#[test]
+fn running_with_current_liveness_is_not_age_demoted() {
+    let s = snap(
+        0,
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
+    );
+    // 20 minutes of silence against a 15-minute window.
+    let now = Timestamp::from_epoch_millis(20 * 60_000);
+    let out = reclassify(vec![s.clone()], now, Window::Minutes(15));
+    assert_eq!(
+        out[0], s,
+        "an open turn with current liveness must be returned untouched"
+    );
+}
+
+/// T19 acceptance 2 and 3, on both surfaces. The TUI model's rendered set and
+/// the `--json` projection are both built from the one shared classifier
+/// (`json_stream::comparable::build_snapshot_core` runs `reclassify` once), so
+/// the exemption and the ordinary demotion must each show up in both — and the
+/// surviving turn's recorded activity time stays the source time it arrived
+/// with, never refreshed to make it survive.
+#[test]
+fn open_turn_survives_the_window_while_a_quiet_session_still_demotes_on_both_projections() {
+    let now = Timestamp::from_epoch_millis(20 * 60_000);
+    let open = snap(
+        0,
+        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
+    );
+    let quiet = SessionSnapshot {
+        session_id: SessionId::new(HarnessKind("test"), "quiet"),
+        attention: AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+        ..snap(
+            0,
+            AttentionState::running_at(Timestamp::from_epoch_millis(0)),
+        )
+    };
+    let sessions = vec![open, quiet];
+    let naming = naming_for(&sessions);
+    let core = build_snapshot_core(
+        sessions,
+        &naming,
+        Window::Minutes(15),
+        &healthy(),
+        now,
+        "0.1.0-test",
+    );
+
+    let inventory = |native_id: &str| {
+        core.inventory
+            .sessions
+            .iter()
+            .find(|entry| entry.id == format!("test:{native_id}"))
+            .unwrap_or_else(|| panic!("no inventory record for {native_id}"))
+    };
+
+    // `--json` projection.
+    let open_json = inventory("s1");
+    assert_eq!(open_json.classification.state, SessionState::Running);
+    assert!(
+        open_json.classification.visible,
+        "an open turn with current liveness stays visible past `W`"
+    );
+    assert_eq!(
+        open_json.last_activity_at,
+        Timestamp::from_epoch_millis(0),
+        "and its activity time is still the source's, not a refreshed one"
+    );
+    let quiet_json = inventory("quiet");
+    assert_eq!(quiet_json.classification.state, SessionState::Idle);
+    assert!(
+        !quiet_json.classification.visible,
+        "a session without current liveness is still demoted past `W`"
+    );
+
+    // The TUI model's rendered set (`mosaic::view::build_projects`, the same
+    // pass the TUI draws its tiles from).
+    let tiled: Vec<&str> = core
+        .layout
+        .projects
+        .iter()
+        .flat_map(|project| project.sessions.iter())
+        .map(|session| session.id.as_str())
+        .collect();
+    assert!(
+        tiled.contains(&"test:s1"),
+        "the open turn keeps a tiled row: {tiled:?}"
+    );
+    assert!(
+        !tiled.contains(&"test:quiet"),
+        "the demoted session has no tiled row: {tiled:?}"
+    );
+
+    // Counts agree with the two classifications, each under its own
+    // population (never asserting the two populations are equal).
+    assert_eq!(core.inventory.counts.running, 1);
+    assert_eq!(core.inventory.counts.idle, 1);
+    assert_eq!(core.layout.counts.running, 1);
+    assert_eq!(core.layout.counts.idle, 1);
 }
 
 #[test]
@@ -77,17 +219,20 @@ fn a_parent_with_only_stale_children_still_goes_idle() {
     // update is this old (e.g. one that crashed without a matching `Stop`)
     // must not keep promoting its parent forever.
     let now = Timestamp::from_epoch_millis(90 * 60_000);
+    // T19 (R3.4): `W` no longer age-demotes a turn whose adapter still asserts
+    // current liveness, so "an old session goes Idle" is stated over an
+    // attention `W` still demotes — a completed turn awaiting attention.
     let parent = snap_child(
         "parent",
         None,
         2 * 60_000, // 88 minutes ago
-        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let child = snap_child(
         "child",
         Some("parent"),
         2 * 60_000, // also 88 minutes ago — no fresh child to rescue it
-        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let out = reclassify(vec![parent, child], now, Window::Minutes(15));
     let parent_out = out
@@ -103,17 +248,19 @@ fn a_childs_own_classification_ignores_its_parents_freshness() {
     // widening from this mechanism — only immediate children rescue a
     // parent, never the reverse (R10: no nesting beyond one level).
     let now = Timestamp::from_epoch_millis(90 * 60_000);
+    // T19 (R3.4): see `a_parent_with_only_stale_children_still_goes_idle` —
+    // the demoted side of this pair must be an attention `W` still demotes.
     let parent = snap_child(
         "parent",
         None,
         87 * 60_000, // fresh: 3 minutes ago
-        AttentionState::running_at(Timestamp::from_epoch_millis(87 * 60_000)),
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(87 * 60_000)),
     );
     let child = snap_child(
         "child",
         Some("parent"),
         2 * 60_000, // stale: 88 minutes ago
-        AttentionState::running_at(Timestamp::from_epoch_millis(0)),
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let out = reclassify(vec![parent, child], now, Window::Minutes(15));
     let child_out = out
@@ -128,10 +275,7 @@ fn session_older_than_window_becomes_idle() {
     let now = Timestamp::from_epoch_millis(20 * 60_000); // 20m mark
     let s = snap(
         0, // last updated at t=0, i.e. 20 minutes ago
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let out = reclassify(vec![s], now, Window::Minutes(10));
     assert!(matches!(out[0].attention, AttentionState::Idle { .. }));
@@ -166,10 +310,7 @@ fn show_all_never_reclassifies_anything_regardless_of_age() {
     let now = Timestamp::from_epoch_millis(10_000 * 60_000);
     let s = snap(
         0,
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let out = reclassify(vec![s], now, Window::All);
     assert!(matches!(out[0].attention, AttentionState::NeedsYou { .. }));
@@ -184,10 +325,7 @@ fn r6_needs_you_parent_with_a_running_child_is_displayed_running() {
         "parent",
         None,
         0,
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let child = snap_child(
         "child",
@@ -213,19 +351,13 @@ fn r6_parent_with_no_running_children_is_unchanged() {
         "parent",
         None,
         0,
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let child_needs_you = snap_child(
         "child1",
         Some("parent"),
         0,
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: Timestamp::from_epoch_millis(0),
-        },
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
     );
     let child_idle = snap_child(
         "child2",
@@ -262,10 +394,7 @@ fn r6_overrides_window_demotion_to_idle() {
         "parent",
         None,
         2 * 60_000, // 88 minutes ago
-        AttentionState::NeedsYou {
-            kind: NeedsKind::Nudge,
-            turn_ended: Timestamp::from_epoch_millis(2 * 60_000),
-        },
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(2 * 60_000)),
     );
     let child = snap_child(
         "child",
