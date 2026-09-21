@@ -1,6 +1,24 @@
 # T17 — Remove Claude's lease and synthetic heartbeat; PID probing becomes the reaper (Milestone 4b, step two)
 
-**Contract version** — 3 (sealed). **v2→v3 (advisor ruling, 2026-09-21, from T19's escalation):**
+**Contract version** — 4 (sealed). **v3→v4 (advisor ruling, 2026-09-21, raised by Ajeesh): material
+contract change, correct now.** Ajeesh asked whether removing Claude's heartbeat is safe given
+Claude's sparse event stream ("while the model is generating output, nothing at all happens in
+terms of events"). Reading the code to answer him established three facts. (i) The heartbeat does
+not cover that case today: `heartbeat_eligible` is `blocking_turn || blocking_tool_exists` and
+`blocking_turn` is itself lease-bounded (`machine.rs:452-460`, `:470-480`), so at ten minutes of
+silence the session stops being eligible, the lease demotes it, and `W` hides it at fifteen — a
+Claude turn generating for more than ten minutes with no hook traffic is *already* hidden while
+its process is alive. (ii) v3 never said what Claude's liveness basis becomes after the lease is
+deleted; the natural reading (plain untimed, as OpenCode uses) is **insufficient**, because …
+(iii) … PID liveness proves the process exists, not that the last turn is still open: a lost
+`Stop` is unobservable on a push-only transport, which is the lease's own documented purpose
+(`registry.rs:210-214`). Plain-untimed Claude would trade a bounded false negative for an
+**unbounded false positive** (a finished session shown running until process exit), failing the
+same no-false-state bar the lease's removal must meet. Transcript-derived terminal evidence was
+rejected as an inadequate replacement (not guaranteed to run after the lost event; risks
+reintroducing polling) and is to stay out unless a separate design proves a reactive authoritative
+trigger. v4 therefore replaces the lease's *truthfulness* function rather than only deleting it:
+see **Liveness authority** below. **v2→v3 (advisor ruling, 2026-09-21, from T19's escalation):**
 behavior 5 was written for an "already-open turn" only and explicitly excluded `Idle`/`NeedsYou`,
 which leaves a permission-waiting Claude session — the primary Claude attention case — unprotected
 once the lease and heartbeat are gone. v3 replaces behavior 5 with the attention-inclusive
@@ -19,20 +37,50 @@ permission to retain, and T17 still must not touch the OpenCode adapter. Root ca
 miss, recorded in `decisions.md`: T15's lease-caller inventory was generalized to
 ownership of the shared heartbeat scheduler.
 
-**Review Frame (advisor, v3 — reissued with the v2→v3 attention amendment)** — Context: T17
-replaces Claude's death safety net after T19 has removed OpenCode's heartbeat caller; the shared
-scheduler may be deleted only after a fresh inventory proves it ownerless, and T17 consumes T19's
-shared `NeedsYou` liveness surface rather than inventing its own. Expectations: convert the
-checker into an identity-safe reaper; delete lease comparison/logging and all shared heartbeat
-machinery; treat any surviving caller as a decomposition blocker; define exact `Gone`, tombstone
-and reincarnation ordering; surface incomparable identity as Unknown; keep live probes
-publication-silent while preserving verified visibility for **every attention backed by an open
-turn/tool, including an active-human-wait `NeedsYou`**, with a closed-verdict `NeedsYou` still
-ageing out. **Attention-bearing waits are load-bearing** — a permission wait is Claude's primary
-attention case, and losing it is the defect this frame exists to prevent. Depth: full—caller
-inventory, probe races, late envelopes, active-window semantics including wait and closed-verdict
-cases, one-shot retirement, dead-code ownership, render/JSON/spec cutover and rollback tests are
-load-bearing. Gate mode unchanged (report-only).
+**Review Frame (advisor, v4 — reissued with the liveness-authority amendment)** — Context: T17
+removes Claude's ten-minute lease and synthetic heartbeat, but PID liveness proves only process
+existence; a lost terminal hook leaves long generation and stale open-turn state observationally
+indistinguishable. Expectations: delete every lease/heartbeat component; make PID death
+authoritative for retirement without treating a live PID as perpetual turn proof; preserve a
+matching-live open turn as `Running` through `W`, then surface prolonged silent ambiguity as
+visible `Unknown` rather than `Idle` or indefinitely `Running`; keep active-human-wait `NeedsYou`
+visible; age out closed verdicts; clear uncertainty only on new harness evidence; preserve
+one-shot identity/tombstone ordering and T19's shared attention surface. Depth: full—process-versus-
+turn evidence, lost-terminal behavior, `W` boundary, both projections, wait/closed-verdict
+distinction, identity races, caller inventory, spec truthfulness and both false-negative/false-
+positive rollback directions are load-bearing.
+
+## Liveness authority — the distinction that must be modelled
+
+Claude and OpenCode are **not** the same kind of authority, and the model must say so
+harness-neutrally (no harness-name branch in `shell/reclassify.rs`):
+
+- **OpenCode:** the SSE transport has loss detection plus a reconnect-authoritative resync, so an
+  untimed open turn is genuinely authoritative — it stays `Running`/visible with no time bound.
+- **Claude:** hooks are push-only, so a matching-live PID is **process evidence, not turn-terminal
+  evidence**. It can prove the route may stay visible; it can never prove the last turn is still
+  open.
+
+Required semantics: after the lease and heartbeat are deleted, a route whose process identity is
+verified live keeps its attention visible, but an **ordinary open `Running`/tool state with no new
+hook evidence past `W`** classifies as the **existing visible `Unknown`/degraded state** — not
+`Idle`/hidden, and not indefinitely `Running`. The uncertainty is *stated*, because long
+generation and a lost `Stop` are observationally identical. A new authoritative hook re-establishes
+the concrete evidenced state; `PID_DEAD`/`RECYCLED_PID` produces exactly one retirement;
+`INCOMPARABLE` is `Unknown` immediately. No timer-driven publication and no refreshed freshness, in
+any case.
+
+**Attention is the exception, and it is load-bearing:** an active human wait remains `NeedsYou` and
+visible while the matching process identity is live, **even past `W`** — the user obligation itself
+is the signal (T19's shared `NeedsYou` basis). A closed-verdict `NeedsYou` still ages out. The
+`W`→`Unknown` ambiguity rule applies to ordinary open `Running`/tool state lacking new hook
+evidence; it is never a route to hiding or downgrading an unresolved permission wait.
+
+T17 owns the necessary shared-model surface for this distinction (the basis must be able to say
+*which kind* of liveness authority it carries). The exact representation is implementation design;
+these semantics are sealed. **If the existing model cannot express them, that is an escalation.**
+
+**Specs must state that PID liveness is process evidence, never turn-terminal evidence.**
 
 **Preconditions** — T16 landed (98150f1): process identity crosses the hook
 boundary and the read-only PID checker is proven zero-write. **T19 landed
@@ -110,12 +158,21 @@ Required behavior:
    clearing it only on verified matching identity or establishing harness
    evidence. Never emit `Gone` for it. This falls under the approved
    unavailable-evidence amendment — no new posture.
-5. **Verified matching liveness preserves visibility for every attention backed by an open
-   turn/tool, including an active-human-wait `NeedsYou`**, without changing the badge, advancing
-   `last_updated`/`activity_revision`, or emitting a snapshot. A closed-verdict `NeedsYou` carries
-   a non-open basis and still ages out. `PID_DEAD`/`RECYCLED_PID` retires; `INCOMPARABLE` becomes
-   Unknown. T17 **consumes T19's shared `NeedsYou` liveness surface** and must not create a second
-   predicate or a harness-specific visibility rule.
+5. **Visibility follows verified liveness; ambiguity is stated, never papered over.** A matching-live
+   probe preserves visibility without changing the badge, advancing `last_updated`/`activity_revision`
+   or emitting a snapshot, per the **Liveness authority** section:
+   - an ordinary open `Running`/tool state with a matching-live process stays `Running`/visible
+     through `W`, and past `W` with no new hook evidence becomes the existing **visible
+     `Unknown`/degraded** state — never `Idle`/hidden and never indefinitely `Running`;
+   - an **active human wait** stays `NeedsYou`/visible while the matching process identity is live,
+     even past `W`; a **closed-verdict `NeedsYou`** (T19's non-live basis) still ages out;
+   - a new authoritative hook clears the uncertainty to its evidenced state;
+   - `PID_DEAD`/`RECYCLED_PID` produces exactly one retirement; `INCOMPARABLE` is `Unknown`
+     immediately;
+   - OpenCode's untimed SSE-backed behaviour is unchanged.
+   T17 **consumes T19's shared attention surface** and must not create a second predicate; it does
+   own the liveness-authority distinction the model needs (see that section, including its
+   escalation clause).
 6. **Clean cutover of the shared machinery.** A hypothetical future adapter is not
    an owner, and neither is a caller that T19 was created to remove. T15
    established Claude as the only current `Some(lease)` caller and OpenCode as
@@ -157,14 +214,22 @@ stderr, `make build && make test && make clippy && make fmt` clean.
 4. **Unverifiable routes are visibly Unknown, never retired.** Model, render and
    JSON tests for the incomparable case; it clears only on verified matching
    identity or establishing harness evidence; no `Gone` is emitted for it.
-5. **Alive probes are silent but preserve verified visibility, attention included.** Tests prove
-   no `last_updated` advance, no snapshot emission, no turn opening and no `Idle`/`NeedsYou` badge
-   change, while the open surfaces keep active-window and render eligibility. Four directions are
-   pinned: a **live permission wait** on an open turn/tool stays visible; a **closed-verdict
-   `NeedsYou`** still ages out; a **pre-cutover expired lease** still demotes; and the
-   **post-cutover PID outcomes** (`PID_ALIVE` silent-and-visible, `PID_DEAD`/`RECYCLED_PID` one
-   retirement, `INCOMPARABLE` → Unknown) hold. Visibility runs on T19's shared `NeedsYou` liveness
-   surface; no second predicate is introduced.
+5. **Verified visibility, attention, and the ambiguity boundary — seven directions pinned.** Tests
+   prove no `last_updated` advance, no snapshot emission, no turn opening and no `Idle`/`NeedsYou`
+   badge change on the live paths, and cover:
+   (1) **Ajeesh's case** — an open turn with a matching-live process and zero events beyond the old
+   ten-minute lease, but inside `W`, stays `Running`/visible with unchanged freshness and no
+   publication;
+   (2) the same case **past `W`** becomes the **visible `Unknown`/degraded** state — never
+   `Idle`/hidden, never indefinitely `Running`;
+   (3) a **new authoritative hook** clears that uncertainty to its evidenced state;
+   (4) an **active human wait** remains `NeedsYou`/visible past `W` while the process identity
+   matches;
+   (5) a **closed-verdict `NeedsYou`** still ages out;
+   (6) `PID_DEAD`/`RECYCLED_PID` retires exactly once and `INCOMPARABLE` is `Unknown` immediately;
+   (7) **OpenCode's** untimed SSE-backed behaviour is unchanged.
+   All seven are deterministic model/render tests with a fake or explicit clock on **both**
+   projections; no additional live observation window is required for the long-generation scenario.
 6. **The evidence instrument is gone.** The lease-comparison checker, its
    cross-product/coverage accounting and its routine comparison logging are
    deleted; the probe lane survives as the reaper and logs transitions/errors
@@ -177,7 +242,10 @@ stderr, `make build && make test && make clippy && make fmt` clean.
    the escalation in criterion 6, not a retention verdict.
 8. **Specs** updated: `client.md` R1.7, `overview.md` R3.4, `claude.md` R17,
    `visuals.md` R6.9, the governing JSON contract if the state enumeration
-   changed, and no dangling reference to the lease as Claude's liveness.
+   changed, and no dangling reference to the lease as Claude's liveness. The specs
+   must additionally state that **PID liveness is process evidence, never
+   turn-terminal evidence**, and document the `W`→visible-`Unknown` ambiguity for an
+   ordinary open turn with no new hook evidence (with the active-wait exception).
 9. `make build && make test && make clippy && make fmt` all clean.
 
 **Gate** — report-only (refine-loop) — safety-net removal, no review-skipping.
