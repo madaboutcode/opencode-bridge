@@ -3,10 +3,18 @@
 **Contract version** — **2** (v1 sealed 2026-09-19; re-cut 2026-09-21 on the advisor's ruling after
 the window exposed a defect in the checker — see Preconditions and "Why this task exists" in
 `T13d-divergence-probe-attestation.md`). Dispatch is gated on (a) T13d gating and (b) a **fresh
-post-fix** observation window permitting it. The Review Frame below is still the v1 text; the
-advisor issues the refreshed v2 frame before dispatch.
+post-fix** observation window permitting it.
 
-**Review Frame (advisor, v1)** — Context: T14 irreversibly removes the last
+**Review Frame (advisor, v2 — operative)** — Context: T14 removes the last OpenCode reconciliation
+instrument after a fresh post-T13d window authorizes deletion; that window validates the
+replacement, not this diff. Expectations: verify attested-coverage permission; delete
+sweep/checker as one unit; trace every removed fence, gate, timer, and test to its sole owner;
+preserve reconnect/cold-start resync, selective retry, permission backstop, Unknown semantics, and
+T19 v4 provenance/expiry and rollup unchanged; remove obsolete specs. Depth: focused but full on
+ownership and negative diff; reject behavior changes, dead scaffolding, or reliance on pre-fix
+evidence.
+
+**Review Frame (advisor, v1 — superseded by v2 above, kept for history)** — Context: T14 irreversibly removes the last
 OpenCode reconciliation instrument after live evidence authorizes deletion; risk
 lies in deleting a surviving owner or disturbing the now-authoritative reactive
 path. Expectations: verify the window permission first; delete checker and sweep
