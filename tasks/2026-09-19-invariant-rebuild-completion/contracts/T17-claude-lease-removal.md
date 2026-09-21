@@ -1,9 +1,14 @@
 # T17 — Remove Claude's lease and synthetic heartbeat; PID probing becomes the reaper (Milestone 4b, step two)
 
-**Contract version** — 2 (sealed). **v1→v2, decomposition correction (advisor ruling,
-2026-09-21):** v1 was written on a false premise — that Claude was the heartbeat's only
-caller — inherited from T15's correct finding that Claude is the only `Some(lease)`
-caller. **Those are different inventories.** The 30-second synthetic heartbeat lane has a
+**Contract version** — 3 (sealed). **v2→v3 (advisor ruling, 2026-09-21, from T19's escalation):**
+behavior 5 was written for an "already-open turn" only and explicitly excluded `Idle`/`NeedsYou`,
+which leaves a permission-waiting Claude session — the primary Claude attention case — unprotected
+once the lease and heartbeat are gone. v3 replaces behavior 5 with the attention-inclusive
+statement below, adds the tests that acceptance requires for it, and names the shared surface this
+task **consumes** from T19 rather than defining a second predicate. **v1→v2, decomposition
+correction (advisor ruling, 2026-09-21):** v1 was written on a false premise — that Claude was the
+heartbeat's only caller — inherited from T15's correct finding that Claude is the only
+`Some(lease)` caller. **Those are different inventories.** The 30-second synthetic heartbeat lane has a
 **live OpenCode caller** today (`opencode/mod.rs:460` spawns `run_heartbeat_loop`, listed
 in that module's doc at `:426-430`), so v1's criterion-6 escape ("delete the heartbeat
 scheduler unless the inventory shows a named caller") would have let the implementer
@@ -14,15 +19,20 @@ permission to retain, and T17 still must not touch the OpenCode adapter. Root ca
 miss, recorded in `decisions.md`: T15's lease-caller inventory was generalized to
 ownership of the shared heartbeat scheduler.
 
-**Review Frame (advisor, v2 — reissued with the v1→v2 decomposition correction)** — Context:
-T17 replaces Claude's death safety net after T19 has removed OpenCode's heartbeat caller;
-the shared scheduler may be deleted only after a fresh inventory proves it ownerless.
-Expectations: convert the checker into an identity-safe reaper; delete lease comparison/logging
-and all shared heartbeat machinery; treat any surviving caller as a decomposition blocker;
-define exact Gone, tombstone and reincarnation ordering; surface incomparable identity as
-Unknown; keep live probes publication-silent while preserving verified open-turn visibility.
-Depth: full—caller inventory, probe races, late envelopes, active-window semantics, one-shot
-retirement, dead-code ownership, render/JSON/spec cutover and rollback tests are load-bearing.
+**Review Frame (advisor, v3 — reissued with the v2→v3 attention amendment)** — Context: T17
+replaces Claude's death safety net after T19 has removed OpenCode's heartbeat caller; the shared
+scheduler may be deleted only after a fresh inventory proves it ownerless, and T17 consumes T19's
+shared `NeedsYou` liveness surface rather than inventing its own. Expectations: convert the
+checker into an identity-safe reaper; delete lease comparison/logging and all shared heartbeat
+machinery; treat any surviving caller as a decomposition blocker; define exact `Gone`, tombstone
+and reincarnation ordering; surface incomparable identity as Unknown; keep live probes
+publication-silent while preserving verified visibility for **every attention backed by an open
+turn/tool, including an active-human-wait `NeedsYou`**, with a closed-verdict `NeedsYou` still
+ageing out. **Attention-bearing waits are load-bearing** — a permission wait is Claude's primary
+attention case, and losing it is the defect this frame exists to prevent. Depth: full—caller
+inventory, probe races, late envelopes, active-window semantics including wait and closed-verdict
+cases, one-shot retirement, dead-code ownership, render/JSON/spec cutover and rollback tests are
+load-bearing. Gate mode unchanged (report-only).
 
 **Preconditions** — T16 landed (98150f1): process identity crosses the hook
 boundary and the read-only PID checker is proven zero-write. **T19 landed
@@ -100,10 +110,12 @@ Required behavior:
    clearing it only on verified matching identity or establishing harness
    evidence. Never emit `Gone` for it. This falls under the approved
    unavailable-evidence amendment — no new posture.
-5. **Alive probes preserve open-turn visibility without fabricating activity.** A
-   matching-live probe may preserve the liveness of an **already-open** turn for
-   active-window/render eligibility, but must not advance `last_updated`, emit a
-   snapshot, open a turn, or change `Idle`/`NeedsYou`.
+5. **Verified matching liveness preserves visibility for every attention backed by an open
+   turn/tool, including an active-human-wait `NeedsYou`**, without changing the badge, advancing
+   `last_updated`/`activity_revision`, or emitting a snapshot. A closed-verdict `NeedsYou` carries
+   a non-open basis and still ages out. `PID_DEAD`/`RECYCLED_PID` retires; `INCOMPARABLE` becomes
+   Unknown. T17 **consumes T19's shared `NeedsYou` liveness surface** and must not create a second
+   predicate or a harness-specific visibility rule.
 6. **Clean cutover of the shared machinery.** A hypothetical future adapter is not
    an owner, and neither is a caller that T19 was created to remove. T15
    established Claude as the only current `Some(lease)` caller and OpenCode as
@@ -145,10 +157,14 @@ stderr, `make build && make test && make clippy && make fmt` clean.
 4. **Unverifiable routes are visibly Unknown, never retired.** Model, render and
    JSON tests for the incomparable case; it clears only on verified matching
    identity or establishing harness evidence; no `Gone` is emitted for it.
-5. **Alive probes are silent but preserve open-turn visibility.** Tests prove no
-   `last_updated` advance, no snapshot emission, no turn opening, and no
-   `Idle`/`NeedsYou` change, while an already-open turn keeps its active-window
-   and render eligibility on the real surfaces.
+5. **Alive probes are silent but preserve verified visibility, attention included.** Tests prove
+   no `last_updated` advance, no snapshot emission, no turn opening and no `Idle`/`NeedsYou` badge
+   change, while the open surfaces keep active-window and render eligibility. Four directions are
+   pinned: a **live permission wait** on an open turn/tool stays visible; a **closed-verdict
+   `NeedsYou`** still ages out; a **pre-cutover expired lease** still demotes; and the
+   **post-cutover PID outcomes** (`PID_ALIVE` silent-and-visible, `PID_DEAD`/`RECYCLED_PID` one
+   retirement, `INCOMPARABLE` → Unknown) hold. Visibility runs on T19's shared `NeedsYou` liveness
+   surface; no second predicate is introduced.
 6. **The evidence instrument is gone.** The lease-comparison checker, its
    cross-product/coverage accounting and its routine comparison logging are
    deleted; the probe lane survives as the reaper and logs transitions/errors

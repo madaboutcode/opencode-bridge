@@ -48,3 +48,20 @@
 ## agentgrid --json startup hang without DASHBOARD_DISABLE_QUOTA — live defect
 
 - **Scenario:** `agentgrid --json` on a non-tty with `DASHBOARD_DISABLE_QUOTA` unset produced **no stdout at all within 12s** on two runs; with `DASHBOARD_DISABLE_QUOTA=all` its first record appeared at ~1.3s on three runs. **Consequence:** a scripted/CI `--json` consumer can hang before the first record; this contradicts the earlier json-state-stream run's deferral note claiming `--json` was moved off the quota poller and is unaffected — `quota/mod.rs:22-26` documents the blocking Keychain read. **Assumption:** unrelated to T18's timestamp truthfulness; the live proof in T18's acceptance sets the env var explicitly. **Promotion trigger:** any consumer hitting the hang without the env var, or the next run that touches `main.rs`'s startup path. **Source task:** T18 (found while reproducing the T18 finding; not in T18's scope).
+
+## A correlated tool finishing `Failed` does not clear its human wait — unresolved truthfulness concern
+
+- **Scenario:** a human wait correlated to a tool (`related_tool`) where that tool finishes with
+  `Failed`. `on_tool_finished` (`session_state/machine.rs:1239-1253`) clears the wait only when
+  `outcome == Succeeded` and the id matches (`:1249-1253`), so the wait and the resulting
+  `NeedsYou` badge persist while the turn stays open — and with an untimed (OpenCode) admission
+  the turn fact never expires. **Consequence:** a `NeedsYou` whose underlying tool is already gone
+  can remain on screen; under T19 v2's amended rule it also inherits the open-turn liveness basis,
+  so `W` will no longer demote it. **Assumption:** failure of the tool does not prove the human
+  request was resolved — the wait may still be genuinely outstanding, and changing the clearing
+  rule could itself lose attention. This is **pre-existing**, not introduced by T19: the removed
+  heartbeat preserved the same behaviour. **Promotion trigger:** spec or harness evidence that a
+  failed correlated tool terminates its human request, or a live stale-permission observation.
+  **Must be called out at Milestone 6.** Deliberately **not** fixed in T19 (the advisor ruled the
+  lifecycle correction out of scope — option 1 preserves the old heartbeat eligibility semantics).
+  **Source:** T19 escalation, `escalation-T19.md`; inventory `evidence/T19-needsyou-inventory.md` §D.
