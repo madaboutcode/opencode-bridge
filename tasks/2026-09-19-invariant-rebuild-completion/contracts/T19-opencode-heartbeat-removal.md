@@ -1,7 +1,67 @@
 # T19 — Remove OpenCode's synthetic heartbeat; attention-bearing turns carry their liveness (Milestone 4a, blocking)
 
-**Contract version** — 2 (**sealed**). **v1→v2 (advisor ruling, 2026-09-21): contract/decomposition
-incomplete, correct now.** v1's sealed rule deferred age-demotion only for
+**Contract version** — 3 (**sealed**; supersedes v2, which is implementation-complete at `9feda68`
+but whose premise is falsified). **v2→v3 (advisor ruling, 2026-09-21, on Ajeesh's live report):
+core model/source-truth gap, correct now — fix forward, not a new task and not a revert.** v2's
+implementation satisfied its own acceptance, but its `W`-arm exemption rests on a premise that is
+false: a REST observation that could not establish closure was being read as evidence that a turn
+is **still open**. Measured live on the v2 build: 500 sessions, **16 `running` and visible**, ages
+1.7 d–12.7 d, 9 rendered rows — against T18's proof of 500/500 `Idle` and zero rows on the same
+server, i.e. pre-existing model state that the old unconditional age demotion was masking.
+Traced: `is_running` defaults **true** for an inconclusive probe (`opencode/mapper.rs:2296-2301`),
+so a session whose newest message is an unanswered **user** message maps to `OpenNow`, opens a
+self-confirming `Phase::Running { TurnBasis::FirstObservedOpen }` that no path re-evaluates
+(`machine.rs:1056-1091`), never expires under OpenCode's untimed admission (`snapshot.rs:311-312`),
+and is now exempted (`shell/reclassify.rs:185-193`). The removed heartbeat never covered this class
+(a `FirstObservedOpen` turn with no open tool is not heartbeat-eligible). v3 therefore fixes **two
+distinct responsibilities** — the source assertion and the assertion's expiry — because either
+alone leaves one false-state direction open. Full case:
+`escalation-T19-old-sessions-running.md`. **T19's inverse rollback trigger is correctly engaged:
+this blocks Milestone 4a's progress, and T14 and T17 stay undispatched until v3 gates.**
+
+**Review Frame (advisor, v3 — reissued with the source-truth and attestation amendments)** — Context:
+T19 v2 removed synthetic freshness but its `W` exemption exposed a pre-existing fabrication:
+inconclusive REST probes default to `OpenNow`, and `FirstObservedOpen` carried no expiry of its
+attestation, so historical sessions became indefinitely `Running`. Expectations: make REST turn
+evidence explicit — unfinished assistant work may attest open, while user/absent/not-requested/failed
+probes become visible `Unknown` unless another authoritative fact exists; carry open-attestation
+provenance through the shared model; keep loss-detecting event-attested OpenCode turns visible beyond
+`W`, but turn stale observation-only openness into visible `Unknown` after `W`; never hide by age,
+invent activity, add a threshold, or branch on harness name; preserve active waits, closed-verdict
+demotion, reconnect outcomes and JSON/TUI agreement; prove the live historical-session case. Depth:
+full—wire-evidence taxonomy, admission/unknown policy, turn-basis migration, `W` boundary, both
+projections, cold-start genuine-running positive control, reconnect/selective-failure paths, specs and
+both false-state directions are load-bearing.
+
+## The two rules v3 adds
+
+**Rule 1 — source truth: an inconclusive probe never asserts openness.** The REST turn decision must
+stop collapsing to a default-true boolean and instead produce **explicit outcomes**. A newest
+**unfinished assistant** message may assert observed-open **only if the wire explicitly identifies it
+as unfinished assistant work**; a newest **user** message, an **absent** message, a `NotRequested`
+probe and a **failed** probe are **Unknown/unavailable at any age** unless another authoritative field
+proves openness. This is an independent source-truth decision: **age can never turn an unsupported
+assertion into evidence.** A *fresh* unanswered-user session is still `Unknown` — visibly
+attention-preserving under the approved unavailable-state posture — and is **not** `Running` merely
+because it is fresh.
+
+**Rule 2 — expiry: an open assertion carries its provenance and expires.** The shared model must carry
+the **provenance/authority** of an open assertion:
+- a REST `FirstObservedOpen` is current **only while its source evidence is inside `W`**; past `W`
+  with no newer attestation it becomes the **visible `Unknown`** state — never `Idle`-hidden, never
+  indefinitely `Running`;
+- an **event-attested** turn on OpenCode's **loss-detecting** SSE path may remain `Running` beyond
+  `W` until a terminal event or a disconnect-triggered authoritative resync changes it.
+
+Expressed as a **harness-neutral authority/basis fact**, not a harness-name branch. **No new
+threshold — `W` is the bound.** v2's active-human-wait rule and closed-verdict demotion are preserved.
+
+**Why both:** the mapper correction stops the fabrication immediately; the attestation expiry handles
+a genuinely conclusive REST-open observation that later goes stale. Either alone leaves one direction
+open, and together they stop any future producer from collapsing "observed open once" into "attested
+open forever" — without hiding old sessions by age.
+
+**v1→v2 record (history).** v1's sealed rule deferred age-demotion only for
 `AttentionState::Running`, and its equivalence argument claimed the removed heartbeat "was doing
 nothing except keeping `last_updated` fresh". Both were falsified by the refine loop's probe: the
 heartbeat's eligibility predicate never inspected the human wait
@@ -90,44 +150,39 @@ fallback/default constructor, no JSON wire field.
 
 ## Boundaries — owns
 
-- `crates/dashboard/src/snapshot.rs` — `AttentionState::NeedsYou` gains the existing
-  `LivenessBasis` field; its doc states the invariant above. Variant size: mind
-  `clippy::large_enum_variant` (currently allowed on `PublicationOutput`, verify here).
-- `crates/dashboard/src/session_state/machine.rs` — **attention construction only**: populate
-  the basis in **both** `NeedsYou` producers (`:1478-1482` from the machine's current liveness
-  basis; `:1493-1499` from the same basis, which reports no open turn), plus the module doc and
-  the attention/`NeedsYou` tests. **Migrate every constructor explicitly** — no default, no
-  `Default` impl, no `..`-style silent fill. Reducers, freshness semantics, lease/eligibility
-  logic and `heartbeat_eligible*` are **not** in scope.
-- `crates/dashboard/src/shell/reclassify.rs` — the `W` arm: defer age-demotion only for attention
-  whose basis still categorizes it live (the `Running` case via its basis, and `NeedsYou` via the
-  basis this task adds). The lease pass (`:88-118`) is otherwise untouched, as is the rest of the
-  file. Module `CONTRACT` block in sync.
-- `crates/dashboard/src/shell/reclassify_tests.rs`, `reclassify_lease_tests.rs` — behaviour tests
-  for the four proofs below.
-- `crates/dashboard/src/opencode/mod.rs` — remove the heartbeat lane: the spawn (`:460`), the
-  `run_heartbeat_loop` body (`:1340`), interval/shutdown wiring, and the module doc's heartbeat
-  entry (`:426-430`). Divergence checker, permission backstop, SSE listener, retry lane and
-  resync are **not** in scope (T14 owns the checker's deletion), and `is_running`/admission are
-  untouched.
-- `crates/dashboard/src/opencode/mapper.rs` — remove the `heartbeat_tick` handoff (`:1126`) and
-  anything existing only to serve it; the module `CONTRACT` block in the same change. (Editorial
-  correction, 2026-09-21: the sealed text named a module `DESIGN.md` here, but the `opencode/`
-  module has none — only `claude/`, `logging/` and the crate root do — so this is a
-  `CONTRACT`-block-only obligation, not a design-doc edit.) `publish_output`, the observation
-  helpers and `map_sweep`'s fences are not in scope.
-- `crates/dashboard/src/opencode/{mapper_tests,mod_tests}.rs` — replace the heartbeat tests and
-  the removed lane's doc claims with behaviour tests; no test may pin the removed timer.
-- `crates/dashboard/src/json_stream/change_detect.rs` — **test fixtures only**, where an existing
-  emission test asserted over a session the amended `W` no longer demotes. Each such edit is
-  justified line by line in the gate report; **no production line, no wire field, no
-  `SCHEMA_VERSION` change**.
-- Specs, in the same change (invoke `writing-specs` first, per `docs/specs/CLAUDE.md`):
-  `docs/specs/dashboard/overview.md` R3.4 — required, it states the contrary rule today — plus
-  R3 (`:108-170`), and whichever of `visuals.md` R6.9 / `client.md` R1.7 the change makes
-  inaccurate. No new R-number, no new threshold.
-- `deferred.md` — append the `Failed`-tool wait item in the advisor's terms (below).
-- Whichever docs/`DESIGN.md` the `NeedsYou` shape change makes inaccurate.
+- `crates/opencode-client/src/opencode.rs` — the typed probe outcome: `latest_message_finished`'s
+  boolean collapse is replaced by an explicit outcome the adapter can map (unfinished-assistant
+  evidence distinguished from user/absent/inconclusive/failed). Keep the client transport-shaped:
+  no dashboard policy in it.
+- `crates/dashboard/src/opencode/mapper.rs` — the REST turn decision (`is_running`,
+  `observation_kind`, the three emission sites) now maps those explicit outcomes to
+  open / closed / unknown per Rule 1, plus `CONTRACT` block. `publish_output`, the observation
+  helpers, `map_sweep`'s fence logic and the dead sweep plumbing are not in scope.
+- `crates/dashboard/src/opencode/mod.rs` — the two probe/fetch gates
+  (`resync_message_fetch`, `fetch_and_commit_detail`) stop emitting `NotRequested` as a proxy for
+  "probably open"; the heartbeat lane's removal from v2 stands. Divergence checker, permission
+  backstop, SSE listener, retry lane and resync are otherwise not in scope.
+- `crates/dashboard/src/snapshot.rs` — the shared basis gains the **open-assertion provenance/
+  authority** fact Rule 2 needs (which kind of evidence attests the open turn, and whether that
+  authority is loss-detecting or not), harness-neutrally. `AttentionState::NeedsYou`'s basis from v2
+  stands.
+- `crates/dashboard/src/session_state/machine.rs` — attention/turn construction only, to populate
+  that provenance (and the `FirstObservedOpen` vs event-attested distinction); reducers, freshness
+  semantics, lease/eligibility and `heartbeat_eligible*` remain out of scope.
+- `crates/dashboard/src/shell/reclassify.rs` — the `W` arm: defer age-demotion only while the open
+  assertion is **currently attested**; past `W` with no newer attestation, an observation-only open
+  becomes the visible `Unknown` state. Module doc/guarantees in sync.
+- `crates/dashboard/src/shell/{reclassify_tests,reclassify_lease_tests}.rs`, `opencode/{mapper_tests,mod_tests}.rs`,
+  `session_state/machine_tests.rs`, and the JSON-projection tests — behaviour tests for Rules 1–2 and
+  every preserved v2 direction, on both projections.
+- `crates/dashboard/src/json_stream/change_detect.rs` — **test fixtures only**, as in v2, each edit
+  justified line by line.
+- Specs and `CONTRACT` blocks, in the same change (invoke `writing-specs` first):
+  `overview.md` R3/R3.4 (the amended rule plus the unknown/open attestation semantics),
+  `client.md` R1.3/R1.7/R4.1 (the OpenCode probe and turn-evidence rule), and whichever of
+  `visuals.md` R6.9 / the JSON requirements the change makes inaccurate. No new R-number, no new
+  threshold.
+- `evidence/T19-v3-cold-start-proof.md` — the post-fix live proof required by acceptance 11.
 
 **must not touch** — the Claude adapter, its lease, its heartbeat lane, `MAX_LIFETIME_MILLIS` or
 T16's identity/probe lane (T17's scope); the shared heartbeat scheduler, its APIs and its tests
@@ -174,6 +229,24 @@ Required behavior:
     failure terminates the request, or a live stale-permission observation. Must be called out at
     Milestone 6; does not block this task. Lifecycle correction is explicitly **not** folded in.
 11. `make build && make test && make clippy && make fmt` all clean.
+12. **Source truth for REST turn evidence (Rule 1).** The REST turn decision produces **explicit
+    outcomes** instead of a default-true boolean: a newest **unfinished assistant** message attests
+    observed-open **only when the wire explicitly identifies it as unfinished assistant work**; a
+    newest **user** message, an **absent** message, a `NotRequested` probe and a **failed** probe
+    yield **Unknown/unavailable at any age** unless another authoritative field proves openness. Age
+    never converts an unsupported assertion into evidence, and a *fresh* unanswered-user session is
+    `Unknown` — visibly attention-preserving under the approved unavailable-state posture — not
+    `Running`.
+13. **Open-assertion provenance and expiry (Rule 2).** The shared model carries the
+    provenance/authority of an open assertion, harness-neutrally: a REST `FirstObservedOpen` is
+    current only while its **source evidence is inside `W`**, and past `W` with no newer attestation
+    it becomes the **visible `Unknown`** state — never `Idle`-hidden, never indefinitely `Running`;
+    an **event-attested** turn on OpenCode's **loss-detecting** SSE path stays `Running` beyond `W`
+    until a terminal event or a disconnect-triggered authoritative resync changes it.
+14. **Nothing is hidden by age, and no second rule is invented.** No new threshold (`W` is the
+    bound), no harness-name branch in the classifier, no fabricated activity or publication; v2's
+    active-human-wait `NeedsYou` rule, its closed-verdict demotion, its three resync outcomes and its
+    unchanged JSON wire shape all still hold.
 
 **Conventions** — repo `CLAUDE.md`: logs to stderr; the adapter owns harness interpretation;
 `CONTRACT` blocks stay in sync with their `DESIGN.md`; spec R-numbers are stable — cite, never
@@ -206,6 +279,25 @@ renumber; no new deps without justification.
    agreement test still passes and both projections agree under the amended rule.
 9. **Spec/`CONTRACT` sync** in the same change; `deferred.md` carries the `Failed`-tool item.
 10. `make build && make test && make clippy && make fmt` all clean.
+11. **Post-fix live proof** (`evidence/T19-v3-cold-start-proof.md`), read-only against Ajeesh's own
+    server with `DASHBOARD_DISABLE_QUOTA=all`, asserting **per record, never per total**: the
+    historical records previously rendered as `running` are **not** current `Running`; an
+    observation-only open whose evidence is older than `W` is **visible `Unknown`** or truthfully
+    closed/`Idle` according to its evidence; any genuinely **event-attested** live turn remains
+    visible. No count-equality assertion (`inventory.counts` vs `layout.counts` populations differ).
+    The recorded pre-fix measurement for contrast: 500 sessions, 16 `running` and visible, ages
+    1.7–12.7 d, 9 rendered rows.
+12. **Source-taxonomy tests.** An unfinished-assistant-attested open turn stays `Running`; a newest
+    **user** message, an **absent** message, a `NotRequested` probe and a **failed** probe each yield
+    the Unknown/unavailable outcome **at any age, including immediately fresh** — and the gate report
+    shows the positive control (a session the server genuinely reports as running) still displaying
+    as running.
+13. **Provenance/expiry tests.** `FirstObservedOpen` inside `W` is visible `Running`; the same
+    assertion past `W` with no newer attestation is visible `Unknown` on **both** projections, never
+    `Idle`-hidden and never `Running`; an event-attested turn on the loss-detecting path stays
+    `Running` past `W` until a terminal event or a disconnect-triggered resync closes it; and every
+    v2 direction still passes (active-wait `NeedsYou` past `W`, closed-verdict demotion, the three
+    resync outcomes, JSON/TUI agreement, unchanged wire shape).
 
 **Rollback trigger (binding)** — a single instance of a genuinely running session, or a live
 attention-bearing wait, being hidden or demoted by the amended rule reverts this commit; one
@@ -213,16 +305,19 @@ instance, not a pattern. The inverse — a closed or historical session renderin
 fabricated close/`Gone` where the truth is unknown, or an attention whose basis was discarded by
 a constructor — blocks the commit.
 
-**Gate** — report-only (refine-loop) — the change alters the shared model variant, the one window
-classifier both projections share, removes a live publication lane, and amends the spec that
-states the classifier's authority; independent review is mandatory, and the v2 pass is a **fresh
-full pass over the complete final candidate** (v1's stopped pass earns no review credit).
+**Gate** — report-only (refine-loop) — the change alters REST turn-evidence semantics, the shared
+model's open-assertion provenance, the one window classifier both projections share, removes a live
+publication lane, and amends the spec that states the classifier's authority; independent review is
+mandatory. **v3 is a fix-forward follow-up commit on top of `9feda68`** (no revert of the landed
+work), and its review is a **fresh full pass over the complete final candidate against v3** — v2's
+passes earn no credit for v3.
 
-**Dependencies** — after T18 (gated, `4976731`). **Before T14 and before T17**: T14's window
-evidence should be gathered on a build with no synthetic heartbeats, and T17 may only delete the
-shared scheduler once this task has removed its last OpenCode caller; T17 additionally **consumes
-this task's shared `NeedsYou` liveness surface and must not create a second predicate**.
-**Serializes with T14 and T17** on the OpenCode runtime and the shared `session_state` machinery
-— never concurrent. It does **not** need Ajeesh's observation window: its falsification is a
+**Dependencies** — after T18 (gated, `4976731`) and after v2's landed commit (`9feda68`). **T19 v3
+gates T14 and T17**: the advisor ruled that both stay undispatched until v3 gates, because T14
+dispatches against this classifier and T17 consumes the same rule; T14's precondition names v3's
+attestation-aware classifier and requires its regressions unchanged (T14 does not redesign it), and
+T17 v5 consumes the same authority/provenance model rather than duplicating it. **Serializes with
+T14 and T17** on the OpenCode runtime and the shared `session_state` machinery. Milestone 4a cannot
+close until v3 gates. It does **not** need Ajeesh's observation window: its falsification is a
 false negative in the render/model path, deterministically testable on both projections. It gates
 Milestone 4a's close.

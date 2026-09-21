@@ -1,6 +1,16 @@
 # T17 — Remove Claude's lease and synthetic heartbeat; PID probing becomes the reaper (Milestone 4b, step two)
 
-**Contract version** — 4 (sealed). **v3→v4 (advisor ruling, 2026-09-21, raised by Ajeesh): material
+**Contract version** — 5 (sealed). **v4→v5 (advisor ruling, 2026-09-21, on the same report that
+produced T19 v3):** T17 must **consume** the authority/provenance model T19 v3 establishes rather
+than duplicate it, and the distinction is sharper than v4 wrote it. Claude's hook stream is
+push-only and **not loss-detecting**, so *even an event-started ordinary turn* with a live PID
+becomes the visible `Unknown` state after `W` without newer hook evidence — a live process is
+process evidence, never proof that the last turn is still open. OpenCode's **loss-detecting** SSE
+keeps an event-attested turn `Running` beyond `W` until a terminal event or a disconnect-triggered
+authoritative resync; that difference lives in the shared basis, not in a harness-name branch.
+Active permission waits stay `NeedsYou` while matching liveness holds; closed verdicts age out.
+**T17 stays undispatched until T19 v3 gates**, and its frame names the shared authority distinction
+as load-bearing. **v3→v4 (advisor ruling, 2026-09-21, raised by Ajeesh): material
 contract change, correct now.** Ajeesh asked whether removing Claude's heartbeat is safe given
 Claude's sparse event stream ("while the model is generating output, nothing at all happens in
 terms of events"). Reading the code to answer him established three facts. (i) The heartbeat does
@@ -37,18 +47,21 @@ permission to retain, and T17 still must not touch the OpenCode adapter. Root ca
 miss, recorded in `decisions.md`: T15's lease-caller inventory was generalized to
 ownership of the shared heartbeat scheduler.
 
-**Review Frame (advisor, v4 — reissued with the liveness-authority amendment)** — Context: T17
-removes Claude's ten-minute lease and synthetic heartbeat, but PID liveness proves only process
-existence; a lost terminal hook leaves long generation and stale open-turn state observationally
-indistinguishable. Expectations: delete every lease/heartbeat component; make PID death
-authoritative for retirement without treating a live PID as perpetual turn proof; preserve a
-matching-live open turn as `Running` through `W`, then surface prolonged silent ambiguity as
-visible `Unknown` rather than `Idle` or indefinitely `Running`; keep active-human-wait `NeedsYou`
-visible; age out closed verdicts; clear uncertainty only on new harness evidence; preserve
-one-shot identity/tombstone ordering and T19's shared attention surface. Depth: full—process-versus-
-turn evidence, lost-terminal behavior, `W` boundary, both projections, wait/closed-verdict
-distinction, identity races, caller inventory, spec truthfulness and both false-negative/false-
-positive rollback directions are load-bearing.
+**Review Frame (advisor, v5 — reissued with the shared authority amendment)** — Context: T17
+removes Claude's ten-minute lease and synthetic heartbeat and must not duplicate the visibility
+model T19 v3 establishes: PID liveness proves only process existence, and Claude's hook stream is
+push-only and **not loss-detecting**, so a live PID can never prove the last turn is still open.
+Expectations: delete every lease/heartbeat component; make PID death authoritative for retirement
+without treating a live PID as perpetual turn proof; consume T19 v3's shared open-assertion
+authority/provenance fact rather than inventing a second predicate; keep a matching-live open turn
+`Running` through `W`, then — **even when the turn was event-started** — surface prolonged silence
+as the visible `Unknown` state rather than `Idle` or indefinitely `Running`, because this authority
+is loss-blind; keep active-human-wait `NeedsYou` visible while liveness holds; age out closed
+verdicts; clear uncertainty only on new harness evidence; preserve one-shot identity/tombstone
+ordering. Depth: full—process-versus-turn evidence, lost-terminal behavior, the loss-detecting
+versus loss-blind authority distinction as a load-bearing shared fact, `W` boundary, both
+projections, wait/closed-verdict distinction, identity races, caller inventory, spec truthfulness
+and both false-negative/false-positive rollback directions are load-bearing.
 
 ## Liveness authority — the distinction that must be modelled
 
@@ -64,11 +77,18 @@ harness-neutrally (no harness-name branch in `shell/reclassify.rs`):
 Required semantics: after the lease and heartbeat are deleted, a route whose process identity is
 verified live keeps its attention visible, but an **ordinary open `Running`/tool state with no new
 hook evidence past `W`** classifies as the **existing visible `Unknown`/degraded state** — not
-`Idle`/hidden, and not indefinitely `Running`. The uncertainty is *stated*, because long
-generation and a lost `Stop` are observationally identical. A new authoritative hook re-establishes
-the concrete evidenced state; `PID_DEAD`/`RECYCLED_PID` produces exactly one retirement;
-`INCOMPARABLE` is `Unknown` immediately. No timer-driven publication and no refreshed freshness, in
-any case.
+`Idle`/hidden, and not indefinitely `Running`. **This applies even when the turn was event-started**:
+Claude's authority is **loss-blind**, so openness cannot be sustained by the absence of a terminal.
+The uncertainty is *stated*, because long generation and a lost `Stop` are observationally
+identical. A new authoritative hook re-establishes the concrete evidenced state;
+`PID_DEAD`/`RECYCLED_PID` produces exactly one retirement; `INCOMPARABLE` is `Unknown` immediately.
+No timer-driven publication and no refreshed freshness, in any case.
+
+**Consume, do not duplicate:** the authority/provenance fact is **T19 v3's shared open-assertion
+model** (which kind of evidence attests an open turn, and whether that authority is loss-detecting).
+T17 populates it for Claude's producers and reads it; it must not add a second predicate, a
+harness-name branch, or a Claude-specific visibility rule. If T19 v3's surface cannot express
+"loss-blind authority" for this case, that is an **escalation**, not a local widening.
 
 **Attention is the exception, and it is load-bearing:** an active human wait remains `NeedsYou` and
 visible while the matching process identity is live, **even past `W`** — the user obligation itself
@@ -163,16 +183,17 @@ Required behavior:
    or emitting a snapshot, per the **Liveness authority** section:
    - an ordinary open `Running`/tool state with a matching-live process stays `Running`/visible
      through `W`, and past `W` with no new hook evidence becomes the existing **visible
-     `Unknown`/degraded** state — never `Idle`/hidden and never indefinitely `Running`;
+     `Unknown`/degraded** state — **even when the turn was event-started**, because Claude's
+     authority is loss-blind — never `Idle`/hidden and never indefinitely `Running`;
    - an **active human wait** stays `NeedsYou`/visible while the matching process identity is live,
      even past `W`; a **closed-verdict `NeedsYou`** (T19's non-live basis) still ages out;
    - a new authoritative hook clears the uncertainty to its evidenced state;
    - `PID_DEAD`/`RECYCLED_PID` produces exactly one retirement; `INCOMPARABLE` is `Unknown`
      immediately;
-   - OpenCode's untimed SSE-backed behaviour is unchanged.
-   T17 **consumes T19's shared attention surface** and must not create a second predicate; it does
-   own the liveness-authority distinction the model needs (see that section, including its
-   escalation clause).
+   - OpenCode's untimed, **loss-detecting** event-attested behaviour is unchanged.
+   T17 **consumes T19 v3's shared open-assertion authority/provenance model** — both its attention
+   surface and this fact — and must not create a second predicate or a harness-specific visibility
+   rule.
 6. **Clean cutover of the shared machinery.** A hypothetical future adapter is not
    an owner, and neither is a caller that T19 was created to remove. T15
    established Claude as the only current `Some(lease)` caller and OpenCode as
@@ -250,9 +271,9 @@ stderr, `make build && make test && make clippy && make fmt` clean.
 
 **Gate** — report-only (refine-loop) — safety-net removal, no review-skipping.
 
-**Dependencies** — after T16 (gated), **after T19 (OpenCode heartbeat removal —
-the shared heartbeat scheduler must have no remaining runtime caller)**, and after
-Ajeesh's observation window permits it; before Milestone 6 (final spec sync). T14
-(the opencode sweep deletion) is independent of this task and may land before or
-after. **T19, T14 and T17 serialize on the OpenCode runtime and the shared
-`session_state` machinery — never concurrent.**
+**Dependencies** — after T16 (gated), **after T19 v3 (gated — it establishes the shared
+open-assertion authority/provenance model this task consumes, and the advisor ruled T17 stays
+undispatched until v3 gates; the shared heartbeat scheduler must also have no remaining runtime
+caller)**, and after Ajeesh's observation window permits it; before Milestone 6 (final spec sync).
+T14 (the opencode sweep deletion) is independent of this task. **T19, T14 and T17 serialize on the
+OpenCode runtime and the shared `session_state` machinery — never concurrent.**

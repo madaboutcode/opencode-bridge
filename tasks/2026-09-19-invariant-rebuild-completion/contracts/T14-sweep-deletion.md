@@ -13,7 +13,12 @@ backstop unchanged; eliminate periodic-sweep specs now. Depth: focused but full 
 ownership and negative diff — trace every deletion to its sole owner and rerun
 reactive behavior; reject behavior changes and dead scaffolding.
 
-**Preconditions** — T13 landed (8408434): the sweep is read-only, waits for the
+**Preconditions** — **T19 v3 landed and gated**: T14 deletes machinery while retaining the
+attestation-aware classifier T19 v3 establishes, and the advisor ruled that T14 stays
+**undispatched** until v3 gates. T14's gate report must confirm that T19 v3's regressions
+(open-assertion provenance/expiry, visible `Unknown` for stale observation-only opens, the
+active-wait rule) are **unchanged** by the deletion — T14 does not redesign that classifier.
+T13 landed (8408434): the sweep is read-only, waits for the
 initial resync's baseline, classifies five ways and accounts for coverage.
 Ajeesh's window must show **zero `UNDER-REPORT` divergence, at least some
 successful comparisons, and no `UNRESOLVED` persisting past T13b's maximum retry
@@ -99,6 +104,7 @@ replacement under observation, but it does not review the deletion diff, the own
 accounting, or accidental disturbance of the reactive path. Smallness narrows
 reviewer depth; it does not remove the reviewer.
 
-**Dependencies** — after T13 (gated) and after Ajeesh's observation window permits
-it. T17 (the Claude lease removal) is independent, each on its own window record.
+**Dependencies** — after T13 (gated), **after T19 v3 (gated)**, and after Ajeesh's observation
+window permits it. T17 (the Claude lease removal) is independent of this task, each on its own
+window record.
 Milestone 6 follows both.
