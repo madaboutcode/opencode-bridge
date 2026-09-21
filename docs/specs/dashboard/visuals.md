@@ -153,9 +153,10 @@ omitted rather than splitting the group.
 
 ## Attention model
 
-- **R6.7** — **[CONFIRMED FINAL — the 3-state model itself is not open;
-  only the question-badge phrase list below is.]** Every session is in
-  exactly one of three states, named for who is waiting on whom:
+- **R6.7** — **[CONFIRMED FINAL — the three attention states themselves are
+  not open; only the question-badge phrase list below is.]** Every session is
+  in exactly one of three **attention** states, named for who is waiting on
+  whom:
 
   Attention is derived in this order: an active human wait is `needs-you`;
   otherwise an open tool is `running`; otherwise an open turn is `running`;
@@ -232,19 +233,27 @@ omitted rather than splitting the group.
     reference). Shown only as context inside a project that has at least
     one `running`/`needs-you` session, or collapsed into an overflow chip.
 
+  **Superseded in part (2026-09-21):** the "exactly one of three" claim
+  above predates two landed visible states that are not attention states —
+  the explicit `unknown` state (R6.10), shown when a session's current turn
+  cannot be established, and `stale` (R6.9), a `running` session whose lease
+  lapsed with no honest close evidence. Each renders as its own visibly
+  distinct card (its own glyph and its own word, never one of the three
+  attention words), so a session is in exactly one of these three attention
+  states **or** in one of those two uncertainty states, never both. The three
+  states above, their derivation order, and every rule below are unchanged.
+
   Scenario: Given a turn remains open and an ID-correlated ask-the-user tool
   starts, when agentgrid evaluates the session, then it shows `needs-you` with
   the question badge rather than `running`; when that same tool ID succeeds,
   then the wait clears, while any other open tool or the still-open turn keeps
   the session `running`.
 
-- **R6.9** — **[REVIEW: OPEN — this requirement documents shipped behavior
-  that contradicts R6.7's "CONFIRMED FINAL" 3-state annotation above; the
-  conflict itself is unresolved, not just the visual treatment below. R6.7
-  says every session is in exactly one of three states; this requirement
-  describes a fourth, already implemented and visible. Reconciling the two
-  — widening R6.7's model, or reclassifying `stale` as a sub-state of one of
-  the three — needs a decision, not a spec-writer's guess.]** A `running`
+- **R6.9** — **[RESOLVED, 2026-09-21 — reconciled against R6.7 by T20: the
+  model is widened to three attention states plus two landed visible
+  uncertainty states (`stale`, this requirement; `unknown`, R6.10), so R6.7's
+  "exactly one of three" is superseded and the conflict this marker recorded
+  no longer stands. See R6.7's supersession note.]** A `running`
   session (R6.7) whose harness stops confirming activity within its lease
   window, without ever reporting the turn's own honest end, is shown as
   **stale** rather than staying `running` or falling through to `idle`:
@@ -464,13 +473,21 @@ R6.8's word-list rule above.
 - **Sidekicks:** Robin, Samwise, Ron, Pippin, Gimli, Alfred, Sancho, Tonto, Donkey, Chewie
 - **Cricket legends:** Sachin, Kohli, Dhoni, Gavaskar, Kapil, Dravid, Sehwag, Ganguly, Bumrah, Ashwin
 
-## Explicitly unknown session state (R6.7 / R6.9)
+## Explicitly unknown session state
 
-An unavailable current-turn observation is rendered as a distinct
-`unknown`/degraded session card, with a `?` glyph, dim styling, the word
-`unknown`, and a short `current turn unavailable` detail line. It remains
-tiled and visible; it is not rendered as `running`, `stale`, `needs-you`, or
-ordinary `idle`. The card may retain the last known action and text as detail,
-but those details do not change the marker's meaning. The marker clears only
-when newer harness evidence establishes the current turn state. It is separate
-from the global `opencode-degraded` health label.
+- **R6.10** — A session whose current turn cannot be established is rendered
+  as a distinct `unknown`/degraded session card, with a `?` glyph, dim
+  styling, the word `unknown`, and a short `current turn unavailable` detail
+  line. It remains tiled and visible; it is not rendered as `running`,
+  `stale`, `needs-you`, or ordinary `idle`, and it is never hidden in the
+  `+N idle` summary. The card may retain the last known action and text as
+  detail, but those details do not change the marker's meaning. The marker
+  clears only when newer harness evidence establishes the current turn state.
+  It is a per-session state, separate from the global `opencode-degraded`
+  health label.
+
+  Scenario: Given a session whose turn was attested open only by a REST
+  observation whose own source activity is now older than `W`, when agentgrid
+  renders it, then it shows a dim, tiled, visible card with a `?` glyph, the
+  word `unknown`, and a `current turn unavailable` line — not `running`, not
+  `stale`, not `needs-you`, and not ordinary `idle`.

@@ -155,6 +155,25 @@ pointers below for detail this file doesn't carry.
   update, never by its parent's (subagents cannot themselves have
   subagents, R10, so this never needs to apply more than one level).
 
+  Attention also rolls up from a child to its parent, and the
+  rollup can only preserve or weaken a child's certainty — never strengthen
+  it. A parent whose child is a currently-attested open turn is shown
+  `running`. A parent whose child's current-turn observation is **uncertain
+  or expired** — the explicit unknown state (`visuals.md` R6.10) — is shown
+  that visible `unknown` state, and is **never** promoted to `running`: a
+  child the dashboard cannot establish as running must not make its parent
+  claim to be. The rollup can only replace a parent that would otherwise be
+  ordinary `idle`; it never overwrites the parent's own current attention
+  (its own `running`, its own `needs-you` verdict, or its own lease-derived
+  `stale`). (`layout.md`'s trailing "Unknown observation tiles" section states
+  the never-promotes half from the layout side.)
+
+  Scenario: Given a parent session with one child whose only open-turn
+  evidence is a REST observation now older than `W`, when agentgrid renders
+  the parent, then the parent shows the visible `unknown` state — never
+  `running` — while a parent with a child still attesting an open turn is
+  shown `running`.
+
   Scenario: Given a top-level session last updated 88 minutes ago (`W` = 15
   minutes) with one subagent last updated 3 minutes ago, when agentgrid
   evaluates that top-level session, then it is classified active — not

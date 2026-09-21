@@ -452,7 +452,13 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   `GET /api/session?limit=500` request (no cursor pagination is implemented)
   and per-session details on zoom, then keeps them live via `GET /api/event`
   SSE plus a full session-list resync on every connect — cold start and
-  reconnect alike — with no periodic reconciliation sweep.
+  reconnect alike. There is no periodic full reconciliation sweep; the one
+  periodic REST lane that survives is the permission backstop: roughly every
+  60 seconds it re-checks each tracked session's permission state, because
+  permission prompts carry no wire sequence number, so a healthy-looking SSE
+  stream cannot reveal a dropped asked/replied frame. This lane re-checks
+  permissions only — it never re-lists sessions, restores turn state, or
+  fabricates freshness.
   On every SSE reconnect (T11:
   `tasks/2026-09-19-invariant-rebuild-completion/contracts/
   T11-reconnect-resync-mechanism.md`), the adapter tears down the old
@@ -507,7 +513,7 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   message (a request the wire says nothing about), a session whose history is
   empty, a probe that was not made and a probe that failed all establish
   **nothing** about the turn — they are reported as the explicit unknown state
-  (`visuals.md` R6.9), never assumed open, at any age: how recent an
+  (`visuals.md` R6.10), never assumed open, at any age: how recent an
   observation is cannot turn an unsupported assertion into evidence. An open
   turn so established is a reading, not a promise — it stays current only
   while its own source activity time is inside `W`, and past that the session

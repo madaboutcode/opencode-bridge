@@ -277,9 +277,11 @@ current truncation behavior.
 
   Elapsed time is measured differently per state: needs-you counts since the
   active human wait was requested (or since the turn ended for a terminal
-  nudge/question); running counts from the exact turn start when observed, or
-  from the first time agentgrid observed the turn open when the start event was
-  missed; idle counts since the session's last update. If the session has subagents
+  nudge/question); running counts from the exact turn start when observed —
+  when the turn's start was missed (its basis is a REST observation, not a real
+  start event) the duration is **withheld entirely** rather than counted from
+  when agentgrid first saw the turn open, per the duration-withholding rule in
+  `visuals.md` R6.7; idle counts since the session's last update. If the session has subagents
   and there isn't room for dedicated subagent lines,
   the status line instead gets a suffix ` ↳N` (subagent count) whenever at
   least 4 cells remain on that line.
