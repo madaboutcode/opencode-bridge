@@ -304,3 +304,103 @@ migrates Claude's metadata producer, it must not run concurrently with T17.
 Ajeesh's existing observation window is **preserved** for T14's liveness permission
 and is not repeated for it (checker divergences are unaffected by display state);
 T14 additionally requires this task's live cold-start proof.
+
+---
+
+## Addendum — resume/inheritance dispatch (2026-09-21, conductor, advisor-approved)
+
+**Status.** Contract v3 above is **normative and unchanged**: no requirement,
+boundary, acceptance criterion, gate mode or behavior changes. This addendum adds
+only the resumed dispatch's provenance rules and gate-evidence requirements, and
+replaces the Review Frame for this dispatch.
+
+**Inherited state.** T18 was cancelled mid-flight on 2026-09-19 at Ajeesh's
+instruction, ungated and uncommitted. Its work-in-progress sits in the working tree
+and is snapshotted at `evidence/T18-wip-unreviewed.diff` — **12 files, 526 lines,
+`Makefile` deliberately excluded**. That snapshot has **zero gate credit, zero
+evidence credit and zero review credit**: there is no `gates/T18-report.md` and no
+`evidence/T18-cold-start-proof.md`, and the cancelled loop's own review activity
+does not count for anything. It is an untrusted implementation proposal.
+
+Two named provenance risks in it: (a) `json_stream/change_detect.rs` carries ~46
+added lines although v3 gives `json_stream/*` ownership of the **R47 agreement test
+only**, with no behaviour change; (b) `claude/mapper_tests.rs` is unmodified, so the
+Claude metadata-producer migration may carry no producer-level test.
+
+Still binding from the cancelled dispatch (run-log row 411): both
+`SessionObservationUnavailable` sub-cases must be implemented and pinned — `info`
+present with the message fetch failed ⇒ the Unavailable event carries that
+response's own `info.time.updated`; `info` itself unavailable ⇒ tracked route does
+not advance freshness, untracked route is not admitted. Do not infer that the
+snapshot already covers either case.
+
+**Advisor verdict (sol, 2026-09-21).** APPROVED TO INHERIT AND FINISH, WITH A RESET
+GATE — inheritance is conditional line by line; a hunk whose provenance cannot be
+established against v3 is discarded or rewritten. If provenance is too entangled to
+account for reliably, discard the affected file or the whole snapshot and
+reconstruct from this sealed contract; "inherit" is never a sunk-cost commitment.
+
+**Inheritance conditions.** (1) Begin from this contract, never from the WIP's
+apparent intent; for every inherited logical hunk name the v3 requirement or
+necessary mechanical migration it satisfies, confirm it stays inside the
+owns/`must not touch` boundary, and reason through its behavior independently —
+compiling, or already being there, is not justification. (2) A **fresh** refine-loop
+from **pass 1**; the fresh reviewer reviews the **complete final candidate** against
+v3, not the delta added after resumption. (3) Drop any hunk without a v3
+requirement, permitted documentation update, or necessary caller migration; where
+the inherited design conflicts with v3, replace it rather than patch around it.
+(4) `json_stream/change_detect.rs` must be dispositioned explicitly before
+retention: it may stay only as test-only work implementing the R47 proof, with no
+production behavior change, no second classifier, no count-semantic change and no
+visibility-rule change. (5) The Claude producer migration is incomplete until a
+**direct Claude mapper-level test** pins that transcript-derived metadata with no
+evidenced activity time does not substitute receipt time while still delivering its
+metadata facts — a shared-event or machine test does not discharge this. (6) All
+three OpenCode REST emission sites and every canonical producer are re-audited as a
+set, with `observed_at` preserved as transport/ordering fact. (7) The unchanged v3
+acceptance suite applies in full, including the live read-only cold-start proof; no
+live Claude process is started, signalled or killed.
+
+**Additional gate-report evidence required** (beyond `templates/report.md` and v3's
+list): an **`Inherited WIP audit`** section naming `evidence/T18-wip-unreviewed.diff`
+and its zero-credit status, with a file-by-file and logical-hunk ledger — kept /
+rewritten / dropped, the exact v3 requirement or mechanical migration justifying
+each kept or reworked hunk, and the test or proof covering it ("reviewed the prior
+work" is insufficient; this replaces the `source`-pointer line, under the repo rule
+that ledger lines and rows need not cite their source in-run); a
+before-WIP→final disposition summary accounting for all 12 snapshot files, including
+files restored or removed; the ~46-line `change_detect.rs` disposition; the Claude
+producer entry with its mapper-level test; the v3 provenance matrix over every
+canonical kind at every affected emission site (both unavailable sub-cases and the
+Claude no-activity-evidence case included); a reviewer statement that this was a
+fresh full pass over the complete final diff against v3 relying on no cancelled-loop
+reasoning or partial findings; and the normal v3 evidence (targeted tests, unchanged
+reactive-path/Claude regressions, full `make` checks, spec/`CONTRACT` disposition,
+`evidence/T18-cold-start-proof.md` with per-record source-time comparison and the
+recent-attention positive control or its stated fixture substitute).
+
+**Review Frame (replaces the v3 frame for this dispatch; product/correctness frame
+otherwise identical)** — "Context: T18 fixes one root defect: sibling resync
+metadata replaces truthful source activity with receipt time, making historical
+sessions current across otherwise-correct windowed TUI and JSON projections. The
+resumed implementation inherits an ungated, unproved 12-file WIP snapshot; that
+snapshot is an untrusted proposal, not evidence or prior review. Expectations:
+advance canonical freshness only from explicit source activity evidence across every
+producer; preserve receipt time solely for ordering; prove both projections consume
+truthful age under their distinct populations; retain old records as Idle and not
+visible without filtering admission; protect recent waits. Audit every inherited
+logical hunk against contract v3 before retaining it, account for every snapshotted
+file, remove anything without a v3 requirement or necessary migration, prove
+`json_stream` remains behaviorally unchanged beyond the R47 test, directly test the
+Claude metadata producer, and cover both unavailable-observation subcases. Review
+begins at pass 1 over the complete final diff; no cancelled-loop reasoning, review,
+or evidence is credited. Depth: full—shared event semantics, cross-harness
+producers, sibling ordering, unavailable paths, count-scope specs, end-to-end
+projections, live cold-start proof, and inherited-code provenance are load-bearing."
+
+**Inputs and their standing.** This contract is normative.
+`escalation-T18-falsified-recency.md`, `escalation-T18-premise-correction.md`, the
+PLAN run log (through row 412) and
+`tasks/2026-09-19-invariant-rebuild-completion.handoff.md` are rationale/provenance
+inputs only — they carry the premise correction and the unavailable-path history, and
+they may not override the sealed contract.

@@ -1,0 +1,35 @@
+[dashboard] opencode divergence summary: successful_comparisons=500 incomparable=0 superseded=0 unresolved=0 under_report=0 over_report=0 unresolved_active=0 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
