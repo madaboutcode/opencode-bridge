@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use super::{
-    DetailSnapshot, HandoffError, MapperOutput, MessageFetch, OpenCodeIngressMapper,
-    PermissionGate, PermissionReconcileFetch, RestFailure, RestObservation,
+    DetailSnapshot, HandoffError, LatestTurnEvidence, MapperOutput, MessageFetch,
+    OpenCodeIngressMapper, PermissionGate, PermissionReconcileFetch, RestFailure, RestObservation,
     MAX_TOOL_NAME_FRAGMENTS_GLOBAL, MAX_TOOL_NAME_FRAGMENTS_PER_SESSION,
 };
 use crate::session_state::events::{AttentionDetail, SessionKey, ToolId};
@@ -92,9 +92,9 @@ fn info(id: &str, outcome: Option<&str>, idle: Option<i64>, updated: i64) -> Ses
 
 /// A finished turn's message pair — every existing caller pairs this with a
 /// nominally-"success" `info(...)`, so the assistant message carries a
-/// terminal `finish` (T10: this is the field `is_running` now reads; without
-/// it, this fixture would read back as still running regardless of what
-/// `info` says).
+/// terminal `finish` (T19 v3 Rule 1: that is the field the turn decision
+/// reads; without it the fixture would read back as unattested assistant
+/// work regardless of what `info` says).
 fn messages(text: &str) -> Vec<Message> {
     vec![
         Message {
@@ -120,13 +120,25 @@ fn messages(text: &str) -> Vec<Message> {
     ]
 }
 
+/// One message with neither `finish` nor `error` — the shape an outstanding
+/// message has on the wire (a user request, or assistant work still open).
+fn unmarked_message(kind: &str, at: i64) -> Message {
+    Message {
+        kind: kind.to_string(),
+        time: MessageTime { created: at },
+        content: vec![],
+        error: None,
+        finish: None,
+    }
+}
+
 /// T10 regression: on the real server, `outcome` and `time.idle` never
 /// populate at all (`evidence/T08-list-sessions-completed-shape.md`) — the
-/// exact `info(..., None, None, ...)` shape below. The old `is_running`
-/// read those fields directly and always concluded "running" here,
-/// regardless of the session's actual state. `is_running` must now read the
-/// message data instead, so a finished turn is reported `ClosedNow` even
-/// though `outcome`/`idle` are absent.
+/// exact `info(..., None, None, ...)` shape below. The old turn decision read
+/// those fields directly and always concluded "running" here, regardless of
+/// the session's actual state. The message reading must decide instead, so a
+/// finished turn is reported `ClosedNow` even though `outcome`/`idle` are
+/// absent.
 #[test]
 fn detail_reports_closed_when_outcome_and_idle_are_absent_but_the_latest_message_is_terminal() {
     let mut mapper = OpenCodeIngressMapper::new();
@@ -148,13 +160,38 @@ fn detail_reports_closed_when_outcome_and_idle_are_absent_but_the_latest_message
     ));
 }
 
-/// Mirror of the above in the other direction (T10 acceptance #2, no false
-/// negatives): the same `outcome`/`idle`-absent `info`, but no message data
-/// proves the turn finished (`NotRequested` — mirrors the adapter's own
-/// decision not to fetch messages for a session its cheap probe found still
-/// running). Must stay `OpenNow`.
+/// Mirror of the above in the other direction (T19 v3 Rule 1): the same
+/// `outcome`/`idle`-absent `info`, with the one reading that attests an open
+/// turn — a cheap probe whose newest message is an assistant message the wire
+/// has not marked terminal. Must stay `OpenNow`.
 #[test]
-fn detail_reports_open_when_outcome_and_idle_are_absent_and_no_message_proves_it_finished() {
+fn detail_reports_open_for_unfinished_assistant_evidence() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    bind(&mut mapper, "ses_a", 1);
+    let detail = mapper.begin_detail_refresh("ses_a").expect("detail");
+    let output = mapper.map_rest_observation(RestObservation::Detail {
+        native_id: "ses_a".to_string(),
+        token: detail.token,
+        info: Ok(info("ses_a", None, None, 10)),
+        messages: MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
+        observed_at: time(1),
+    });
+    assert!(matches!(
+        output.events[0].kind,
+        CanonicalEventKind::SessionObserved {
+            turn: ObservedTurn::OpenNow { .. },
+            ..
+        }
+    ));
+}
+
+/// T19 v3 Rule 1: an inconclusive probe establishes nothing and never asserts
+/// openness — `NotRequested` (no message request was made at all) is the
+/// established per-session unavailable outcome, however fresh the observation
+/// is. This is the direction T10 had backwards: "not proven finished" used to
+/// read as "still running".
+#[test]
+fn detail_reports_unavailable_when_no_message_request_was_made() {
     let mut mapper = OpenCodeIngressMapper::new();
     bind(&mut mapper, "ses_a", 1);
     let detail = mapper.begin_detail_refresh("ses_a").expect("detail");
@@ -167,11 +204,76 @@ fn detail_reports_open_when_outcome_and_idle_are_absent_and_no_message_proves_it
     });
     assert!(matches!(
         output.events[0].kind,
-        CanonicalEventKind::SessionObserved {
-            turn: ObservedTurn::OpenNow { .. },
-            ..
-        }
+        CanonicalEventKind::SessionObservationUnavailable { .. }
     ));
+}
+
+/// T19 v3 Rule 1, the whole source taxonomy in one place: only an unfinished
+/// assistant reading attests an open turn; every other reading establishes
+/// nothing and yields the per-session unavailable outcome. `observed_at` is
+/// deliberately as fresh as the fixture gets, because age plays no part — an
+/// unsupported assertion is not evidence even a millisecond after it was made.
+#[test]
+fn rest_turn_decision_taxonomy_never_assumes_openness() {
+    use LatestTurnEvidence::*;
+
+    #[derive(Debug, PartialEq)]
+    enum Expected {
+        Open,
+        Closed,
+        Unavailable,
+    }
+
+    let fresh = time(10);
+    let cases = vec![
+        (MessageFetch::Probed(UnfinishedAssistant), Expected::Open),
+        (MessageFetch::Probed(FinishedAssistant), Expected::Closed),
+        (
+            MessageFetch::Probed(NonAssistantMessage),
+            Expected::Unavailable,
+        ),
+        (MessageFetch::Probed(Absent), Expected::Unavailable),
+        (MessageFetch::NotRequested, Expected::Unavailable),
+        (
+            MessageFetch::Failed(RestFailure::Transport),
+            Expected::Unavailable,
+        ),
+        (MessageFetch::Succeeded(messages("done")), Expected::Closed),
+        (
+            MessageFetch::Succeeded(vec![unmarked_message("user", 1)]),
+            Expected::Unavailable,
+        ),
+        (MessageFetch::Succeeded(vec![]), Expected::Unavailable),
+    ];
+
+    for (fetch, expected) in cases {
+        let mut mapper = OpenCodeIngressMapper::new();
+        bind(&mut mapper, "ses_a", 1);
+        let detail = mapper.begin_detail_refresh("ses_a").expect("detail");
+        let output = mapper.map_rest_observation(RestObservation::Detail {
+            native_id: "ses_a".to_string(),
+            token: detail.token,
+            info: Ok(info("ses_a", None, None, 10)),
+            messages: fetch.clone(),
+            observed_at: fresh,
+        });
+        let actual = match &output.events[0].kind {
+            CanonicalEventKind::SessionObserved {
+                turn: ObservedTurn::OpenNow { observed_open_at },
+                ..
+            } => {
+                assert_eq!(*observed_open_at, fresh);
+                Expected::Open
+            }
+            CanonicalEventKind::SessionObserved {
+                turn: ObservedTurn::ClosedNow { .. },
+                ..
+            } => Expected::Closed,
+            CanonicalEventKind::SessionObservationUnavailable { .. } => Expected::Unavailable,
+            other => panic!("unexpected observation kind for {fetch:?}: {other:?}"),
+        };
+        assert_eq!(actual, expected, "for {fetch:?}");
+    }
 }
 
 fn bind(mapper: &mut OpenCodeIngressMapper, native_id: &str, id: u64) {
@@ -1115,7 +1217,7 @@ fn rest_observation_preserves_source_updated_time_separately_from_receipt_time()
         native_id: "ses_a".to_string(),
         token: detail.token,
         info: Ok(info("ses_a", Some("success"), Some(10), 10)),
-        messages: MessageFetch::NotRequested,
+        messages: MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
         observed_at: time(999),
     });
 

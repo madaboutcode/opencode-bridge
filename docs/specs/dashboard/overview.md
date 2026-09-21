@@ -111,9 +111,9 @@ pointers below for detail this file doesn't carry.
   heartbeat. Merely listing, reconciling, or enqueueing an old session is not
   activity and does not refresh it. A session is active if that freshness is
   within a configurable window, `W` — or while its adapter is still vouching
-  for it (R3.4), which keeps a session active however old its last real
-  update is. Every surface that reports a session's current classification or
-  counts applies this same freshness window.
+  for it in the terms R3.4 sets out, which keeps a session active however old
+  its last real update is. Every surface that reports a session's current
+  classification or counts applies this same freshness window.
 
   Scenario: Given a session's last update arrived 5 minutes ago and `W` is
   10 minutes, when agentgrid evaluates that session for the TUI and JSON
@@ -168,16 +168,34 @@ pointers below for detail this file doesn't carry.
   session renders as a tile and is reported as current only while a snapshot
   update for it (or, R3.3, for one of its subagents) is younger than `W`,
   except for the one fact below. That exception is the adapter's own current
-  liveness judgement over an open turn or open tool call: a live claim about
-  the present outranks a rule about the past. Such a session stays
-  `Running`/`NeedsYou` and stays visible past `W` with no new activity of any
-  kind, while its displayed age keeps advancing truthfully — visibility never
-  depends on that age. Nothing else an adapter reports exempts a session from
-  `W`, and everything else ages through it exactly as before, including a
-  `NeedsYou` that is only a finished turn's terminal verdict (nothing is open
-  behind it) and a lease-governed session whose lease has stopped vouching.
-  JSON classification, visibility, and aggregate counts use the same
-  post-window result as the TUI.
+  liveness judgement over an open turn or open tool call — a live claim about
+  the present outranks a rule about the past — and it applies only while the
+  claim is **currently attested**. Such a session stays `Running`/`NeedsYou`
+  and stays visible past `W` with no new activity of any kind, while its
+  displayed age keeps advancing truthfully — visibility never depends on that
+  age. Nothing else an adapter reports exempts a session from `W`, and
+  everything else ages through it exactly as before, including a `NeedsYou`
+  that is only a finished turn's terminal verdict (nothing is open behind it)
+  and a lease-governed session whose lease has stopped vouching. JSON
+  classification, visibility, and aggregate counts use the same post-window
+  result as the TUI.
+
+  How long that exception lasts depends on what attests it, and the difference
+  is visible to you:
+  - A turn attested by a **real event** on a channel that reports every
+    completion is a standing claim: it stays current until its terminal
+    arrives, even if that terminal is lost, and only a transport break (which
+    triggers an authoritative re-check) or the terminal itself ends it.
+  - A turn a source **observation** merely reported open is that reading and
+    nothing more. It is current while the reading's own evidence is inside
+    `W`; past `W` with nothing newer attesting it, the session is shown as
+    **unknown** — an explicit, visible "this session's current turn cannot be
+    established" — rather than left looking current, and rather than hidden as
+    idle. Nothing about a session's age, on its own, ever hides it: an expired
+    reading changes what the session is shown *as*, not whether it is shown.
+  - A reading that could not establish the turn's state at all is **never**
+    read as an open turn. "Cannot establish" is its own outcome, at any age,
+    however recently it was taken.
 
   Scenario: Given a session whose adapter still vouches for an open turn or
   tool call — including one showing `NeedsYou` because a question or
@@ -186,7 +204,10 @@ pointers below for detail this file doesn't carry.
   visible in the TUI and the JSON output, its recorded activity time is still
   its last real activity, and its displayed age keeps counting; given instead
   a session whose adapter has stopped vouching for it and whose last update is
-  older than `W`, then it is `idle` and out of view as before.
+  older than `W`, then it is `idle` and out of view as before; given a session
+  whose only evidence that a turn is open is a source reading older than `W`,
+  then it is shown as unknown — still visible — until newer evidence attests
+  it again.
 
   A REST observation that reports a turn open is itself an adapter
   observation of an open turn, so it vouches like any other; what it cannot do

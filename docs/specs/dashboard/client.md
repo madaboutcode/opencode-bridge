@@ -308,10 +308,15 @@ final on-screen form.
   message. The core requirement, independent of any adapter's transport:
   track time-since-last-snapshot per session, and treat one that has gone quiet
   past a threshold as stale rather than assuming it is still accurate forever.
-  An evidenced open turn/tool is the explicit exception described below: it
-  stays visible until its own terminal, even if that terminal is lost, and
-  since T19 it needs no periodic publication to do so — `overview.md` R3.4
-  keeps it on screen from the liveness its attention carries. The opencode adapter's former 60-second REST reconcile sweep is now a
+  An evidenced open turn/tool is the explicit exception described below: while
+  the adapter still vouches for it, it stays on screen without needing any
+  periodic publication to do so — `overview.md` R3.4 keeps it there from the
+  liveness its attention carries. How long that lasts depends on what attests
+  it: a turn attested by a real event on a channel that reports every
+  completion lasts until its terminal arrives, even if that terminal is lost,
+  while a turn only ever seen open by a point-in-time REST reading lasts while
+  that reading is inside `W` — afterwards the session is shown as unknown, not
+  assumed still current (R4). The opencode adapter's former 60-second REST reconcile sweep is now a
   temporary non-mutating divergence checker (R4): it observes and logs whether
   reactive state agrees with REST but never repairs, admits, or publishes.
   A dropped SSE connection self-corrects through the reconnect-triggered
@@ -517,6 +522,20 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   when it actually started. If an exact SSE start is already known, that basis
   is preserved. Otherwise the first accepted open observation becomes the
   displayed activity-time basis and identical later polls do not restart it.
+  What a REST response may *assert* is bounded by what the wire actually says:
+  the session's newest message attests an open turn only when it is an
+  assistant message the wire has not marked terminal. A newest **user**
+  message (a request the wire says nothing about), a session whose history is
+  empty, a probe that was not made and a probe that failed all establish
+  **nothing** about the turn — they are reported as the explicit unknown state
+  (`visuals.md` R6.9), never assumed open, at any age: how recent an
+  observation is cannot turn an unsupported assertion into evidence. An open
+  turn so established is a reading, not a promise — it stays current only
+  while its own source activity time is inside `W`, and past that the session
+  is shown as unknown rather than still running (`overview.md` R3.4). An open
+  turn attested by a real SSE event is the standing exception: a healthy SSE
+  stream reports every completion, so such a turn stays current until its
+  terminal arrives or a reconnect resync re-derives it.
   A current terminal observation closes the turn, records its terminal
   attention verdict, and drops every open tool by construction (revised
   2026-09-14 — a terminal observation and an open tool can no longer coexist
@@ -550,6 +569,15 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   response is accepted only if its existing detail fence and response
   watermark still match; newer SSE or resync truth discards it without a
   snapshot.
+
+  Scenario: Given a session whose newest message is a user message the
+  assistant never answered, when the adapter reads that session over REST,
+  then it reports the turn as unknown rather than running, however recently
+  the request was sent; given a session whose newest message is an assistant
+  message still being produced, then it reports the turn open; given such an
+  observation-only open turn and no further activity for longer than `W`,
+  then the session is shown as unknown until a newer observation or event
+  attests it again.
 
   Scenario: Given a session has one open tool and an active turn, when a
   REST response reports the turn's terminal, then the tool closes along with

@@ -41,8 +41,8 @@ use crate::session_state::machine::{
 };
 use crate::shell::window::Window;
 use crate::snapshot::{
-    AttentionState, Category, HarnessKind, NeedsKind, ObservationStatus, ProjectId, SessionId,
-    SessionSnapshot, Timestamp,
+    AttentionState, Category, HarnessKind, NeedsKind, ObservationStatus, OpenAuthority, ProjectId,
+    SessionId, SessionSnapshot, Timestamp,
 };
 
 fn ts(ms: i64) -> Timestamp {
@@ -639,4 +639,130 @@ fn lease_bound_active_wait_stays_visible_inside_its_lease_and_demotes_after_expi
         "once the lease stops vouching, `W` demotes again, got {:?}",
         past_lease[0].attention
     );
+}
+
+/// T19 v3 acceptance 13, direction one: an **observation-only** open.
+///
+/// A source reading (`SessionObserved`/`OpenNow`, the shape the OpenCode REST
+/// paths emit) opens a `FirstObservedOpen` turn with no event attesting the
+/// work, so its authority is `Observed`. Inside `W` it is a current claim and
+/// shows as `Running`; past `W` the reading has outlived its own evidence, so
+/// the honest state is the *visible* `Unknown` — never `Idle`-hidden and never
+/// still asserted as current — on both projections.
+#[test]
+fn observation_only_open_becomes_visible_unknown_past_the_window_on_both_projections() {
+    let now = Instant::now();
+    let mut machine = opencode_machine();
+    let projection = expect_snapshot(
+        machine
+            .apply(
+                no_op_observation(
+                    2,
+                    ObservedTurn::OpenNow {
+                        observed_open_at: ts(2),
+                    },
+                ),
+                now,
+            )
+            .publication,
+    );
+    let AttentionState::Running { liveness, .. } = projection.attention else {
+        panic!(
+            "expected an observed-open turn, got {:?}",
+            projection.attention
+        );
+    };
+    assert_eq!(liveness.open_authority(), Some(OpenAuthority::Observed));
+
+    let snapshot = snapshot_from(projection, ts(2));
+    let inside_frame = ts(2 + 60_000);
+    let inside = reclassify(vec![snapshot.clone()], inside_frame, Window::Minutes(15));
+    assert_eq!(
+        inside[0], snapshot,
+        "inside `W` the reading is still current"
+    );
+    let (classification, tiled) = projections(snapshot.clone(), inside_frame);
+    assert_eq!(classification.state, SessionState::Running);
+    assert!(classification.visible);
+    assert!(tiled.contains(&"test:s1".to_string()));
+
+    let past_frame = ts(2 + 16 * 60_000);
+    let past = reclassify(vec![snapshot.clone()], past_frame, Window::Minutes(15));
+    assert_eq!(
+        past[0].observation,
+        ObservationStatus::Unavailable,
+        "past `W` the unsupported assertion must stop being asserted"
+    );
+    assert!(
+        matches!(past[0].attention, AttentionState::Running { .. }),
+        "and must not be rewritten into a hidden `Idle`"
+    );
+    assert_eq!(
+        past[0].last_updated, snapshot.last_updated,
+        "nothing refreshed its recorded activity time"
+    );
+    let (classification, tiled) = projections(snapshot, past_frame);
+    assert_eq!(
+        classification.state,
+        SessionState::Unknown,
+        "both projections render the visible unknown state"
+    );
+    assert!(
+        classification.visible,
+        "which is visible, never hidden by age"
+    );
+    assert!(
+        tiled.contains(&"test:s1".to_string()),
+        "and it keeps its tile: {tiled:?}"
+    );
+}
+
+/// T19 v3 acceptance 13, direction two: an **event-attested** turn.
+///
+/// On OpenCode's loss-detecting stream a real event is a standing assertion —
+/// the adapter's own liveness judgment bounds it (a trusted transport here),
+/// so it stays `Running` past `W` and is not rewritten to `Unknown`; the
+/// terminal that closes it hands the session back to `W` like any other quiet
+/// one.
+#[test]
+fn event_attested_turn_stays_running_past_the_window_until_a_terminal_closes_it() {
+    let now = Instant::now();
+    let mut machine = opencode_machine();
+    let opened = expect_snapshot(
+        machine
+            .apply(ev(CanonicalEventKind::TurnStarted, 0), now)
+            .publication,
+    );
+    let AttentionState::Running { liveness, .. } = opened.attention else {
+        panic!("expected a running turn, got {:?}", opened.attention);
+    };
+    assert_eq!(
+        liveness.open_authority(),
+        Some(OpenAuthority::EventAttested)
+    );
+
+    let snapshot = snapshot_from(opened, ts(0));
+    let frame = ts(20 * 60_000);
+    let out = reclassify(vec![snapshot.clone()], frame, Window::Minutes(15));
+    assert_eq!(
+        out[0], snapshot,
+        "an event-attested turn is bounded by the adapter's own liveness, not by `W`"
+    );
+    let (classification, tiled) = projections(snapshot, frame);
+    assert_eq!(classification.state, SessionState::Running);
+    assert!(classification.visible);
+    assert!(tiled.contains(&"test:s1".to_string()));
+
+    // The terminal arrives: nothing is open any more, so the session is an
+    // ordinary closed one and `W` governs it again.
+    let ended = expect_snapshot(
+        machine
+            .apply(ev(turn_ended_ok(), 20 * 60_000), now)
+            .publication,
+    );
+    assert!(matches!(ended.attention, AttentionState::Idle { .. }));
+    let (classification, tiled) = projections(snapshot_from(ended, ts(0)), frame);
+    assert_eq!(classification.state, SessionState::Idle);
+    assert!(!classification.visible);
+    assert!(!tiled.contains(&"test:s1".to_string()));
 }

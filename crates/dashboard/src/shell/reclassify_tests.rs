@@ -473,3 +473,260 @@ fn unavailable_observation_is_not_demoted_or_parent_promoted() {
     assert_eq!(parent_out.observation, ObservationStatus::Unavailable);
     assert!(matches!(parent_out.attention, AttentionState::Idle { .. }));
 }
+
+// --- T19 v4 Rule 3 (`T19-opencode-heartbeat-removal.md`), the rollup stage.
+// Aggregation consumes each child's *post-attestation* effective
+// classification: it may preserve or weaken a child's certainty, never
+// strengthen `Unknown` into `Running`. Every direction is asserted on both
+// projections, because the rollup feeds the one classifier they share.
+
+/// The `--json` classification of every inventory record plus the TUI model's
+/// tiled set, both from the one shared pass (same helper shape as
+/// `reclassify_lease_tests`).
+fn projected(
+    sessions: Vec<SessionSnapshot>,
+    now: Timestamp,
+) -> (
+    Vec<(String, crate::json_stream::dto::ClassificationDto)>,
+    Vec<String>,
+) {
+    let naming = naming_for(&sessions);
+    let core = build_snapshot_core(
+        sessions,
+        &naming,
+        Window::Minutes(15),
+        &healthy(),
+        now,
+        "0.1.0-test",
+    );
+    let inventory = core
+        .inventory
+        .sessions
+        .iter()
+        .map(|s| (s.id.clone(), s.classification))
+        .collect();
+    let tiled = core
+        .layout
+        .projects
+        .iter()
+        .flat_map(|project| project.sessions.iter())
+        .map(|session| session.id.clone())
+        .collect();
+    (inventory, tiled)
+}
+
+fn classification_of(
+    inventory: &[(String, crate::json_stream::dto::ClassificationDto)],
+    id: &str,
+) -> crate::json_stream::dto::ClassificationDto {
+    inventory
+        .iter()
+        .find(|(record, _)| record == &format!("test:{id}"))
+        .unwrap_or_else(|| panic!("no inventory record for {id}"))
+        .1
+}
+
+/// Rule 3(a): a child that is *currently* `Running` promotes its parent to
+/// `Running` — both when that child is event-attested and when its open
+/// assertion is a fresh observation still inside `W`. The parent's own turn
+/// closed long ago, so the promotion is what keeps its work visible.
+#[test]
+fn rollup_promotes_running_from_a_currently_running_child() {
+    let now = Timestamp::from_epoch_millis(20 * 60_000);
+    for (label, child) in [
+        (
+            "event-attested",
+            snap_child(
+                "child",
+                Some("parent"),
+                19 * 60_000,
+                AttentionState::running_at(Timestamp::from_epoch_millis(19 * 60_000)),
+            ),
+        ),
+        (
+            "freshly observed",
+            snap_child(
+                "child",
+                Some("parent"),
+                19 * 60_000,
+                AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(
+                    19 * 60_000,
+                )),
+            ),
+        ),
+    ] {
+        let parent = snap_child(
+            "parent",
+            None,
+            0,
+            AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+        );
+        let (inventory, tiled) = projected(vec![parent, child], now);
+        let parent = classification_of(&inventory, "parent");
+        assert_eq!(
+            parent.state,
+            SessionState::Running,
+            "a currently running child must promote its parent ({label})"
+        );
+        assert!(parent.visible);
+        assert!(
+            tiled.contains(&"test:parent".to_string()),
+            "and the parent is tiled ({label}): {tiled:?}"
+        );
+    }
+}
+
+/// Rule 3(b): a child whose open assertion expired to visible `Unknown` rolls
+/// up **at most `Unknown`** — it may never be upgraded back to `Running` at
+/// the parent, and the parent is shown as unknown rather than hidden.
+#[test]
+fn rollup_weakens_a_stale_observation_only_child_to_unknown_at_the_parent() {
+    let now = Timestamp::from_epoch_millis(20 * 60_000);
+    let parent = snap_child(
+        "parent",
+        None,
+        0,
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+    );
+    // Observation-only open with days-old evidence: Rules 1-2 leave it the
+    // visible unknown state.
+    let child = snap_child(
+        "child",
+        Some("parent"),
+        0,
+        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
+    );
+    let (inventory, tiled) = projected(vec![parent, child], now);
+    let parent = classification_of(&inventory, "parent");
+    assert_ne!(
+        parent.state,
+        SessionState::Running,
+        "an uncertain child may not hand its parent `Running`"
+    );
+    assert_eq!(
+        parent.state,
+        SessionState::Unknown,
+        "it rolls up as uncertainty at most"
+    );
+    assert!(parent.visible, "and stays visible, never hidden by age");
+    assert!(tiled.contains(&"test:parent".to_string()), "{tiled:?}");
+    // The uncertain child itself is the visible unknown state too.
+    let child = classification_of(&inventory, "child");
+    assert_eq!(child.state, SessionState::Unknown);
+    assert!(child.visible);
+}
+
+/// Rule 3(c): with mixed children a truthfully `Running` child always wins
+/// `Running`; with no such child but at least one uncertain one, the parent
+/// inherits `Unknown`.
+#[test]
+fn rollup_prefers_a_truthful_running_child_over_an_uncertain_one() {
+    let now = Timestamp::from_epoch_millis(20 * 60_000);
+    let parent = snap_child(
+        "parent",
+        None,
+        0,
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+    );
+    let uncertain = snap_child(
+        "child_a",
+        Some("parent"),
+        0,
+        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
+    );
+    let running = snap_child(
+        "child_b",
+        Some("parent"),
+        19 * 60_000,
+        AttentionState::running_at(Timestamp::from_epoch_millis(19 * 60_000)),
+    );
+    let (inventory, tiled) = projected(vec![parent, uncertain, running], now);
+    assert_eq!(
+        classification_of(&inventory, "parent").state,
+        SessionState::Running,
+        "one truthfully running child is enough"
+    );
+    assert!(tiled.contains(&"test:parent".to_string()));
+
+    // Drop the running child: uncertainty is the most that may roll up.
+    let parent = snap_child(
+        "parent",
+        None,
+        0,
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+    );
+    let uncertain = snap_child(
+        "child_a",
+        Some("parent"),
+        0,
+        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
+    );
+    let (inventory, _) = projected(vec![parent, uncertain], now);
+    assert_eq!(
+        classification_of(&inventory, "parent").state,
+        SessionState::Unknown
+    );
+}
+
+/// Rule 3(d): a child's uncertainty never overwrites the parent's own current,
+/// directly-evidenced attention. The parent here is inside `W` with its own
+/// live `NeedsYou` verdict while a child is uncertain.
+#[test]
+fn rollup_does_not_overwrite_a_parents_own_current_attention() {
+    let now = Timestamp::from_epoch_millis(20 * 60_000);
+    let parent = snap_child(
+        "parent",
+        None,
+        19 * 60_000,
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(19 * 60_000)),
+    );
+    let child = snap_child(
+        "child",
+        Some("parent"),
+        0,
+        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
+    );
+    let (inventory, tiled) = projected(vec![parent, child], now);
+    let parent = classification_of(&inventory, "parent");
+    assert_eq!(
+        parent.state,
+        SessionState::NeedsYou,
+        "the parent's own current verdict outranks a child's uncertainty"
+    );
+    assert!(parent.visible);
+    assert!(tiled.contains(&"test:parent".to_string()));
+}
+
+/// Rule 3(e): closed and `Idle` children promote nothing — a parent whose only
+/// children are finished stays exactly as `W` left it.
+#[test]
+fn rollup_promotes_nothing_from_closed_or_idle_children() {
+    let now = Timestamp::from_epoch_millis(20 * 60_000);
+    let parent = snap_child(
+        "parent",
+        None,
+        0,
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+    );
+    let closed_child = snap_child(
+        "child_a",
+        Some("parent"),
+        0,
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+    );
+    let idle_child = snap_child(
+        "child_b",
+        Some("parent"),
+        0,
+        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+    );
+    let (inventory, tiled) = projected(vec![parent, closed_child, idle_child], now);
+    let parent = classification_of(&inventory, "parent");
+    assert_eq!(
+        parent.state,
+        SessionState::Idle,
+        "no child contributes a promotion here"
+    );
+    assert!(!parent.visible);
+    assert!(!tiled.contains(&"test:parent".to_string()));
+}

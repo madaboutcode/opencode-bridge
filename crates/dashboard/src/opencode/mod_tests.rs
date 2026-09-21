@@ -882,10 +882,17 @@ async fn admit_route_then_sweep_observation_publishes_first_snapshot() {
         let mut runtime = shared.lock();
         assert!(admit_route(&mut runtime, "ses_1", &running, false));
         let token = runtime.mapper.begin_sweep();
+        // T19 v3 Rule 1: the sweep must carry the probe's own reading; an
+        // omitted message response is no longer read as "probably open".
+        let mut messages = HashMap::new();
+        messages.insert(
+            "ses_1".to_string(),
+            MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
+        );
         let output = runtime.mapper.map_rest_observation(RestObservation::Sweep {
             token,
             sessions: Ok(vec![running.clone()]),
-            messages: HashMap::new(),
+            messages,
             observed_at,
             limit: 500,
             cursor: None,
@@ -905,22 +912,30 @@ async fn admit_route_then_sweep_observation_publishes_first_snapshot() {
         Timestamp::from_epoch_millis(running.time.updated),
         "cold-start publication must preserve OpenCode's source activity time"
     );
+    assert!(matches!(snapshot.attention, AttentionState::Running { .. }));
+
+    // T19 v3 Rule 2: this open turn came from a point-in-time source reading
+    // and no event has attested the work, so it is current only while its own
+    // evidence is. Past `W` it must become the *visible* unknown state — not
+    // hidden as `Idle`, and not still claimed as current.
     let classified = reclassify(
-        vec![*snapshot],
+        vec![(*snapshot).clone()],
         Timestamp::from_epoch_millis(running.time.updated + 16 * 60_000),
         Window::Minutes(15),
     );
+    assert_eq!(
+        classified[0].observation,
+        ObservationStatus::Unavailable,
+        "an observation-only open past `W` must not still be asserted as current"
+    );
     assert!(
         matches!(classified[0].attention, AttentionState::Running { .. }),
-        "a REST-observed open turn is the adapter's own assertion that the \
-         turn is current, so since T19 (`overview.md` R3.4) `W` defers to it \
-         instead of age-demoting it — got {:?}",
-        classified[0].attention
+        "and it must not be rewritten into a hidden `Idle`"
     );
     assert_eq!(
         classified[0].last_updated,
         Timestamp::from_epoch_millis(running.time.updated),
-        "and surviving `W` did not refresh its recorded activity time"
+        "and nothing refreshed its recorded activity time"
     );
 }
 
@@ -1213,21 +1228,32 @@ async fn opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals(
     server.abort();
 }
 
-/// T19 acceptance 4, outcome "resync says open ⇒ remains visible".
+/// T19 acceptance 6, outcome "resync says open ⇒ remains visible", under v3's
+/// Rule 2.
 ///
-/// The fact it rests on: the reconnect resync's message-level completion check
-/// maps an unfinished/absent message observation to `ObservedTurn::OpenNow`
-/// (`mapper::is_running`), which the machine reduces to
+/// The facts it rests on: the reconnect resync's cheap probe reads the newest
+/// message, and only unfinished assistant work attests an open turn
+/// (`mapper::observation_kind`, Rule 1); the machine reduces that to
 /// `AttentionState::Running` on the untimed basis this adapter admits with
-/// (`admit_route` passes `None` — a trusted transport). That basis reads
-/// `Category::Running` at any age, so `shell::reclassify`'s `W` arm leaves the
-/// snapshot completely untouched — no demotion, no field rewritten.
+/// (`admit_route` passes `None`). Its authority is `Observed` — a source
+/// reading, not an event — so it is current while its own evidence is inside
+/// `W` (Rule 2): inside the window the snapshot is untouched; past it the same
+/// assertion becomes the *visible* unknown state, never a silent claim of
+/// currentness and never a hidden `Idle`.
 #[tokio::test]
-async fn resync_says_open_keeps_the_turn_visible_past_the_window() {
+async fn resync_says_open_stays_visible_and_expires_into_unknown() {
     let session = info("ses_1", None, None, 1_000, 1_000);
     let shared = Shared::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-    seed_checker_route(&shared, "ses_1", &session, MessageFetch::NotRequested, &tx);
+    // T19 v3 Rule 1: "open" now means the probe read unfinished assistant
+    // work — the only reading that attests it.
+    seed_checker_route(
+        &shared,
+        "ses_1",
+        &session,
+        MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
+        &tx,
+    );
 
     let SessionEvent::Snapshot(snapshot) = rx.recv().await.expect("the resync publishes") else {
         panic!("expected a snapshot");
@@ -1239,18 +1265,39 @@ async fn resync_says_open_keeps_the_turn_visible_past_the_window() {
         "an observation's freshness is the source's own activity time"
     );
 
-    // 16 minutes of silence against a 15-minute window: past `W`, and with no
-    // input of any kind since the resync.
-    let now = Timestamp::from_epoch_millis(session.time.updated + 16 * 60_000);
-    let out = reclassify(vec![(*snapshot).clone()], now, Window::Minutes(15));
-    assert_eq!(
-        out[0], *snapshot,
-        "an authoritative open turn must survive `W` untouched"
+    // Inside `W` with no input since the resync: the assertion is still
+    // current, so `W` leaves the snapshot completely alone.
+    let inside = reclassify(
+        vec![(*snapshot).clone()],
+        Timestamp::from_epoch_millis(session.time.updated + 60_000),
+        Window::Minutes(15),
     );
     assert_eq!(
-        crate::json_stream::dto::from_observation(out[0].observation, &out[0].attention).0,
-        crate::json_stream::dto::SessionState::Running,
-        "and the `--json` projection classifies it `running`"
+        inside[0], *snapshot,
+        "a current observation-only open must survive `W` untouched"
+    );
+    assert_eq!(
+        crate::json_stream::dto::from_observation(inside[0].observation, &inside[0].attention).0,
+        crate::json_stream::dto::SessionState::Running
+    );
+
+    // Sixteen minutes of silence past a 15-minute window: the reading has
+    // outlived its own evidence, so it is no longer asserted — but it is
+    // still shown, as the established per-session unknown.
+    let past = reclassify(
+        vec![(*snapshot).clone()],
+        Timestamp::from_epoch_millis(session.time.updated + 16 * 60_000),
+        Window::Minutes(15),
+    );
+    assert_eq!(past[0].observation, ObservationStatus::Unavailable);
+    assert!(
+        matches!(past[0].attention, AttentionState::Running { .. }),
+        "the retained details are not rewritten into a hidden `Idle`"
+    );
+    assert_eq!(
+        crate::json_stream::dto::from_observation(past[0].observation, &past[0].attention).0,
+        crate::json_stream::dto::SessionState::Unknown,
+        "and the projections render it as the visible unknown state"
     );
 }
 
@@ -1975,7 +2022,10 @@ async fn divergence_checker_is_read_only_and_counts_both_directions() {
         &shared,
         "running",
         &running,
-        MessageFetch::Succeeded(Vec::new()),
+        // T19 v3 Rule 1: the maintained running turn must rest on the one
+        // reading that attests it, or the route would seed as unknown and the
+        // comparison would be UNRESOLVED rather than OVER-REPORT.
+        MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
         &tx,
     );
     while rx.try_recv().is_ok() {}
@@ -2207,7 +2257,10 @@ async fn checker_first_pass_after_baseline_has_no_phantom_under_report() {
         &shared,
         "baseline",
         &session,
-        MessageFetch::Succeeded(Vec::new()),
+        // T19 v3 Rule 1: seed the one reading that attests a maintained open
+        // turn, so the first pass compares agree-vs-running as the test's
+        // claim requires (an unattested seed would compare as UNRESOLVED).
+        MessageFetch::Probed(LatestTurnEvidence::UnfinishedAssistant),
         &tx,
     );
     while rx.try_recv().is_ok() {}

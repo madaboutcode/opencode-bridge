@@ -1,177 +1,167 @@
-# T19 — gate report
+# T19 — gate report (v4)
 
-**Conformance:** **yes** — the reviewer's explicit pass-2 verdict: "Conformance: YES. Defect findings:
-none above depth line." Verified against contract v2's general invariant, its 11 required behaviours,
-its 10 acceptance criteria, its owns/must-not-touch boundaries and its binding rollback trigger.
-**Calibration:** delivery profile **v1** · contract / Review Frame **v2** (v1's stopped loop earned the
-reproduction only; this gate is a fresh full pass, pass count reset).
-**Passes:** 2.
+**Provenance:** this report gates the fix-forward commit on top of `9feda68`, which carried T19 v2's
+gate. v2's gate report is preserved in history at `9feda68`; this file supersedes it as the task's
+gate, and covers the whole v3/v4 candidate.
 
-- **Pass 1** (fresh, over the complete v2 candidate) — two HIGH findings, both resolved in-loop:
-  (1) *`mapper.rs` "CONTRACT block + DESIGN.md"* — no `opencode/DESIGN.md` exists (only `claude/`,
-  `logging/`, crate root); the contract line was corrected in place by the conductor as an editorial
-  fix, the obligation is the module `CONTRACT` block, which is edited, and no doc was created. The
-  reviewer withdrew the finding after re-reading the corrected contract. I also briefly edited
-  `tasks/2026-09-08-session-state-machine.design.md` and **reverted that entirely** — `git diff` for it
-  is empty — per the same correction.
-  (2) *Normative `client.md` left stale* — confirmed real and fixed: every passage presenting the
-  heartbeat as the reason an **OpenCode** session stays visible/current/classified is rewritten, and
-  passages that are still true of **Claude** are explicitly scoped to the Claude lane rather than
-  deleted. Full line-by-line list below.
-- **Pass 2** (verification + fresh scan of the changed areas) — fixes confirmed landed; "no residual
-  OpenCode heartbeat wording in `mapper.rs`"; "constructor migration, shared classifier,
-  active/closed/timed directions, both projections, resync outcomes, Claude non-regression, JSON DTO
-  shape, deferred `Failed`-tool item, and lane ownership all conform from inspected code/tests".
-  No findings above the depth line.
+**Conformance:** **yes** — the reviewer's explicit pass-2 verdict: *"Conformance verdict against
+sealed v4: YES. Defect findings: none above the depth line."*
+**Calibration:** delivery profile **v1** · contract / Review Frame **v4**.
+**Passes:** 2 (both fresh against the amended contract; the v1/v2 passes earned no credit, by the
+contract's own rule).
+
+- **Pass 1** (fresh, complete v3 candidate → reviewed against v4) — three HIGH findings, all resolved
+  in-loop:
+  1. *Rule 3 not implemented* — the rollup still promoted `Running` from a child's structural turn
+     and had no uncertainty rollup, no parent-attention precedence. Fixed: `child_rollup` +
+     `ChildRollup::merge` + the attested-only promotion pass, with the five acceptance-14 directions
+     pinned on both projections.
+  2. *The live proof was not extended for v4* — no proof that the 5 promoted parents were not
+     re-upgraded, and no per-relationship assertions. Fixed: the v4 extension in
+     `evidence/T19-v3-cold-start-proof.md` (per record **and** per parent/child edge).
+  3. *The mapper CONTRACT did not enumerate Rule 1's cases individually*. Fixed: a CONTRACT
+     GUARANTEES bullet naming all five (unfinished-assistant, user-newest, absent/empty, failed,
+     fetch-control `NotRequested`).
+- **Pass 2** (verification + fresh scan of the frozen candidate) — no residual findings; the
+  reviewer's follow-up scan: *"Rule 3 implementation now present and tests cover all five
+  directions/both projections; mapper CONTRACT taxonomy bullet now satisfies acceptance 15; v4
+  evidence extension has per-record + 366 edge/per-parent assertions. No remaining defect found."*
 
 **Residuals:** none.
-
-**Challenges:** none outstanding. v1's escalation (the `NeedsYou`/`Running` modelling gap found by
-probe against the v1 rule) is closed by contract v2 and recorded in `escalation-T19.md`; the v2
-mechanism was then delivered as specified.
-
+**Challenges:** none outstanding. v1's escalation (the `NeedsYou`-masking gap) and v3's escalation
+(historical sessions rendering `running`) are both closed by the successive amendments and recorded
+in `escalation-T19.md` / `escalation-T19-old-sessions-running.md`.
 **Contested:** none.
 
-**Deferred:** the `Failed`-tool wait, recorded not fixed (also appended to `deferred.md`): scenario —
-a correlated tool finishes `Failed` while the wait and/or turn persist (`machine.rs:1249` clears only
-on `Succeeded`); consequence — a possibly stale `NeedsYou` can remain, and under the amended rule a
-*live* open turn behind a doomed wait now stays visible past `W` where `W` previously aged it out;
-assumption — failure does not prove the human request resolved; promotion trigger — spec/harness
-evidence that failure terminates the request, or a live stale-permission observation. Must be called
-out at Milestone 6; does not block T19. **Source task:** T19.
+**Deferred:** the `Failed`-tool wait — recorded, not fixed, in `deferred.md` (carried from the v2
+commit): scenario — a correlated tool finishes `Failed` while the wait and/or turn persist
+(`machine.rs:1249` clears only on `Succeeded`); consequence — a possibly stale `NeedsYou` can
+remain; assumption — failure does not prove the human request resolved; promotion trigger — spec or
+harness evidence that failure terminates the request, or a live stale-permission observation; must
+be called out at Milestone 6. **Source task:** T19.
 
 ---
 
-## Required-behaviour evidence
+## What this commit changes
 
-### Behavior 9 — current-caller inventory (T17's prerequisite)
+**Rule 1 — source truth.** `crates/opencode-client/src/opencode.rs`: `latest_message_finished`'s
+boolean collapse is replaced by `LatestTurnEvidence` (`UnfinishedAssistant` / `FinishedAssistant` /
+`NonAssistantMessage` / `Absent`) and `latest_turn_evidence` — a pure wire reading, no policy. The
+name `NonAssistantMessage` is deliberate: a live probe found a `compaction` newest message, which
+asserts no more than an unanswered user message does. `opencode/mapper.rs`: `MessageFetch` gains
+`Probed(LatestTurnEvidence)`, `NotRequested` is redefined as a pure fetch-control outcome,
+`is_running` is deleted, and `observation_kind` returns an explicit outcome per case (only
+unfinished-assistant work attests `OpenNow`; terminal assistant closes; everything else is the
+per-session unavailable outcome). `opencode/mod.rs`: both probe/fetch gates carry the probe's own
+reading through instead of collapsing it to "probably open".
+
+**Rule 2 — provenance and expiry.** `snapshot.rs`: `OpenAuthority` (`EventAttested` / `Observed`)
+carried on the existing `LivenessBasis` with an accessor; the struct was re-measured at 32 bytes
+(unchanged, the new byte fits the existing padding). `session_state/machine.rs`: `liveness_basis()`
+derives the authority from the turn's own basis kind — never from harness identity — and carries
+none for an idle basis. `shell/reclassify.rs`: the `W` arm exempts only a **currently attested**
+open: `EventAttested` keeps the adapter's own liveness judgment as the bound; `Observed` is current
+only while its own evidence (`last_updated`) is inside `W`, and past that the session becomes the
+**visible `Unknown`** state — never a silent `Running`, never a hidden `Idle`.
+
+**Rule 3 — attestation-aware rollup.** `shell/reclassify.rs`'s R6 promotion stage now consumes each
+child's post-attestation effective classification: half `ChildRollup::Running` only from a child that
+is `Current` **and** `Running`; a child's uncertainty rolls up as the parent's visible `Unknown` only
+where the parent's own attention is `Idle` (a demotion result) — never over a parent's own
+`Running`/`NeedsYou`/`Stale`; and `ChildRollup::merge` is where the invariant lives: *aggregation may
+preserve or weaken a child's certainty, never strengthen `Unknown` into `Running`*.
+
+## Criterion evidence
+
+| Criterion | Evidence |
+|---|---|
+| Behav. 1 / acc. 1 — lane gone, no synthetic publication | Lane deleted in v2; `opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals` drives the adapter's remaining timer lanes across two former intervals on a **virtual** clock (`start_paused` + `time::advance`) with both eligible populations, asserting silence, unchanged badges and unchanged `activity_revision`, with the permission lane's REST passes counted so the silence cannot pass vacuously. |
+| Behav. 2 / acc. 2, 4 — invariant, active waits, timed directions | `untimed_active_wait_stays_needs_you_past_the_window_on_both_projections`, `lease_bound_active_wait_stays_visible_inside_its_lease_and_demotes_after_expiry`, `running_with_current_liveness_is_not_age_demoted`, `claude_lease_expiry_still_demotes_under_the_new_w_arm_rule`. |
+| Behav. 3, 4 — closed verdicts, no false positive | `closed_verdict_needs_you_demotes_past_the_window_on_both_projections`, `closed_verdict_needs_you_carries_a_non_live_basis`, `open_turn_survives_the_window_while_a_quiet_session_still_demotes_on_both_projections`, `session_older_than_window_becomes_idle`. |
+| Behav. 5, 6 — no fabricated freshness | The observations still carry source activity time (T18's tests untouched); reclassify is a pure projection pass; the clock test asserts `activity_revision` unchanged. |
+| Behav. 7 / acc. 6 — resync outcomes | `resync_says_open_stays_visible_and_expires_into_unknown` (open, and its Rule 2 expiry), `resync_says_closed_demotes_and_is_not_visible`, `resync_unobservable_turn_is_unknown_and_never_gone` — each names the fact it rests on in code. |
+| Behav. 8 / acc. 7 — Claude | Nothing observable changes: a lease-expired badge is demoted by the lease pass before `W` (pinned), and a lease-valid open turn was already exempt because Claude's own heartbeat lane republishes it (its existing test still passes). The `W`-arm expiry is a no-op for a lease-governed badge inside its lease. |
+| Behav. 9 — the T17 inventory | Below. |
+| Behav. 10 — the `Failed` wait | `deferred.md`, recorded not fixed; `machine.rs:1249` untouched. |
+| Behav. 12 / acc. 12 — Rule 1 taxonomy | `latest_turn_evidence_*` (client, per case, including a live-observed `compaction` kind) and `rest_turn_decision_taxonomy_never_assumes_openness` (mapper): unfinished-assistant → open; user-newest → unavailable **at any age, however fresh**; absent/empty → unavailable; failed probe → unavailable; `NotRequested` → unavailable; terminal assistant → closed. Positive control: `detail_reports_open_for_unfinished_assistant_evidence` plus the live server's own cross-check (below). |
+| Behav. 13 / acc. 13 — Rule 2 | `observation_only_open_becomes_visible_unknown_past_the_window_on_both_projections` (inside `W` untouched; past `W` visible `Unknown` on both, never `Idle`-hidden, never `Running`) and `event_attested_turn_stays_running_past_the_window_until_a_terminal_closes_it`. |
+| Behav. 15 / acc. 14 — Rule 3 | `rollup_promotes_running_from_a_currently_running_child` (event-attested **and** freshly observed), `rollup_weakens_a_stale_observation_only_child_to_unknown_at_the_parent`, `rollup_prefers_a_truthful_running_child_over_an_uncertain_one` (mixed, both orders), `rollup_does_not_overwrite_a_parents_own_current_attention`, `rollup_promotes_nothing_from_closed_or_idle_children` — each on both projections. |
+| Behav. 16 / acc. 8 — JSON wire shape | No field added, no `SCHEMA_VERSION` change (still 3, seen in the live capture); the R47 agreement test still passes; both projections agree in every new test. |
+| Acc. 11, 15 — live proof | `evidence/T19-v3-cold-start-proof.md`, both captures. |
+| Behav. 11 / acc. 10 | `make build` clean · `make test` exits 0 · `make clippy` clean (`-D warnings`) · `make fmt` clean. Dashboard lib **829 passed / 0 failed**; 13 suites green workspace-wide. |
+
+### Behaviour 9 — current-caller inventory (T17's prerequisite)
 
 After this change **no OpenCode runtime caller** of `PublicationShell::heartbeat_tick` /
-`heartbeat_tick_with` / the scheduler / its corrective publication remains. Verified by reading every
-remaining call site in the tree:
+`heartbeat_tick_with` / the scheduler / its corrective publication remains. Remaining callers are the
+**Claude lane only**: `claude/mod.rs:455` (interval) → `:536` (arm) → `claude/mapper.rs:1061`
+(`heartbeat_tick`) → `publication.rs:1079`. Non-runtime mentions: the scheduler's own tests
+(`session_state/publication_tests.rs`, `dismissal_regression_tests.rs`), the Claude mapper/adapter
+tests, and `logging/mod.rs`'s `log_heartbeat_republish` doc (still serving that lane). OpenCode's only
+remaining `HEARTBEAT_INTERVAL` use is as a duration inside a T19 test.
 
-| Caller | Kind | Status |
+### Live proof (acceptance 11 and 15), read-only against Ajeesh's server
+
+Pre-fix contrast (recorded, cited): 500 sessions, **16 `running` and visible**, ages 1.7–12.7 d, 9
+rendered rows.
+
+| Capture | inventory | layout |
 |---|---|---|
-| `opencode/mod.rs` spawn → `run_heartbeat_loop` → `mapper.heartbeat_tick` | runtime | **deleted** by this change |
-| `claude/mod.rs:455` interval → `:536` arm → `claude/mapper.rs:1061` → `publication.rs:1079` `heartbeat_tick_with` | runtime | **remaining — Claude lane only** |
-| `session_state/publication_tests.rs`, `session_state/dismissal_regression_tests.rs` | the scheduler's own tests | remaining (T17's to delete) |
-| `claude/mapper_tests.rs:863`, `claude/mod_tests.rs` (`open_turn_heartbeats_through_the_adapter`) | Claude tests | remaining (T17's) |
-| `logging/mod.rs` `log_heartbeat_republish` doc | log seam | remaining; still serves the Claude lane |
+| v3 rules (Rules 1–2) | 500 · running **0** · idle 489 · unknown 11 | 129 · running **0** · idle 125 · unknown 4 |
+| v4 (Rules 1–3) | 500 · running **0** · idle 484 · unknown 16 | 129 · running **0** · idle 120 · unknown 9 |
 
-No dead runtime caller exists. `HEARTBEAT_INTERVAL`'s only remaining appearance under `opencode/` is as
-a *duration* inside a T19 test.
+Per record: no admitted record is `running` in **any** snapshot of either run; every record older
+than `W` (900 s) is not `running`; every `unknown` is `visible`; no `idle` is visible; max age
+≈ 14.6 d; **no** record inside `W` (so the live server supplied no positive control — said
+explicitly, with the unit tests named instead, as T18 did).
 
-### Behavior 8 — what the amended `W` rule changes for Claude
+Per relationship (v4): **366** parent/child edges, **0** with a `running` side; **0** of the 57
+parents present is `running`; the **5** parents that rolled uncertainty up are listed individually
+with the children they inherited it from and each parent's **own** newest message
+(`assistant` terminal in all five), so every rollup is the child's uncertainty and never an upgraded
+`Running`; the 11 seed children are all visible `unknown`. The 16 non-`idle` rows are exactly the
+escalation's 16.
 
-**Nothing beyond the shared `NeedsYou` case, and nothing observable.** Two independent reasons:
+Server-side cross-check (read-only, `opencode2 pair` + the dashboard's own endpoints):
+`GET /api/session?limit=500` → **500**, matching the admitted set; the newest-message probe of every
+non-`idle` record classifies as user / absent / `compaction` (Rule 1) or unfinished-assistant with
+weeks-old evidence (Rule 2). **No writes to the server**; the only Claude-side lanes are the
+listen-only hook socket, the `kill(pid, 0)` probe (all cells `RECORDED_ONLY`, the two
+attention-bearing blocking cells 0), and **no live Claude process was started, signalled or killed**.
 
-1. Lease-expired (the contract's own argument): the lease pass runs before the `W` arm, so a
-   lease-governed badge whose lease stopped vouching is demoted by the lease, never exempted.
-   Pinned by `claude_lease_expiry_still_demotes_under_the_new_w_arm_rule` (`Stale` inside `W`, not
-   `Running`; demoted past `W`) plus a compile-time `assert!` of `MAX_LIFETIME_MILLIS < 15 * 60_000`.
-2. Lease-valid (the case the contract's arithmetic does *not* cover, since `MIN_MINUTES = 1` makes
-   `W < 10 min` reachable): Claude's own heartbeat lane is untouched and is the existing mechanism
-   that already kept a lease-valid open turn/tool fresh, so such a session was already immune to `W`.
-   The amended rule reproduces that outcome by a different route; no behaviour changes.
-   `claude/mod_tests.rs::open_turn_heartbeats_through_the_adapter` still passes unchanged, which is
-   the evidence that the lane still does its job.
+### Spec sync — every line touched, and everything deliberately left
 
-### Acceptance 8 — JSON wire shape
+Touched in this commit: `overview.md` R3 (the exception is qualified as "currently attested" in
+R3.4's terms) and R3.4 (the exception now lasts only while attested, with the event-attested versus
+observed distinction, the visible-unknown outcome, and a scenario covering all three directions);
+`client.md` R4 (a new paragraph stating what a REST response may assert, the five cases, the
+observation-open expiry, and the event-attested exception, plus a scenario) and R1.7 (the open-turn
+exception qualified the same way).
 
-No field added, no `SCHEMA_VERSION` change (`git diff` contains zero `SCHEMA_VERSION` lines). The rule
-lives on `SessionSnapshot`, upstream of DTO mapping; `dto::from_attention`/`from_observation` are
-untouched, and the R47 agreement test still passes.
+Deliberately left, with reasons: `client.md` R1.3 (reviewed — still accurate: its "may be published
+because…" list is a possibility list, and an unavailable-marker change is a lifecycle-state change,
+so the revision clause still holds); `client.md` R1.3 `:164-166`/`:194-197`, R1.7 `:328-329`, `:346`,
+`:421-422` (heartbeat mechanics and the lease that still exist for the Claude lane, scoped in v2 and
+untouched by v3/v4 — T17 owns their final sync); `visuals.md` R6.9 (describes the lease-expiry
+`stale` badge; the change leaves it alone — an OpenCode badge never reaches `Stale`); `claude.md`
+(Claude's adapter and lease are untouched by v3/v4).
 
-### `json_stream/change_detect.rs` — test fixtures only, line by line
+### Disclosures
 
-`git diff` for this file is 16 insertions / 18 deletions, **all inside `#[cfg(test)] mod tests`**
-(first test line 325; the module starts at line 64). No production line, no wire field, no
-`SCHEMA_VERSION`.
-
-- `r33_aggregate_count_change_triggers_emit` (`:328`): `NeedsYou` literal → `needs_you_at(..)` —
-  constructor migration for the new field; fixture values identical.
-- `r47_window_demotion_agrees_between_inventory_and_layout_projections` (`:560`, `:569`, `:583`):
-  same migration; the test's meaning (a stale `NeedsYou` demotes, the recent one does not) is
-  unchanged because `needs_you_at` builds exactly the non-live basis the closed-verdict producer
-  builds.
-- `r34_session_crossing_window_boundary_triggers_emit` (`:496-505`): the fixture was
-  `AttentionState::running_at(last_updated)` — an *untimed* running basis, which the amended `W` no
-  longer demotes. The emission claim ("aging past the cutoff must change the classification facet")
-  is now stated over `needs_you_at(NeedsKind::Nudge, last_updated)`, a session `W` still demotes. Two
-  comment lines added to say why.
-- `r35_window_value_change_triggers_emit` (`:666-675`): identical migration and reason for the
-  window-width claim.
-
-### Spec sync — every line touched, and every line deliberately left
-
-Touched:
-
-| Spec / line | Change |
-|---|---|
-| `overview.md` R3 (`:108-116`) | added the liveness exception: a session is active within `W` **or while its adapter is still vouching for it** (R3.4) |
-| `overview.md` R3.4 (`:164-223`) | the contrary rule ("`W` is the sole … authority … Nothing an adapter reports exempts a session from `W`") replaced with the amended rule + a scenario for both directions; the REST-observation paragraph now says an open-turn observation still vouches and only cannot fabricate freshness; the synthetic-update text is scoped to adapters that keep vouching that way, and keeps its original scenario |
-| `client.md` R1.3 (`:137-141`) | heartbeat publication reason explicitly attributed to the Claude lane |
-| `client.md` R1.3 (`:150-151`) | "a synthetic heartbeat (the Claude lane's) … do not advance it" |
-| `client.md` R1.3 (`:161-162`) | "an eligible synthetic heartbeat (the Claude lane's) uses its firing time" |
-| `client.md` R1.3 (`:188-192`) | activity-revision scenario restated over "an adapter that keeps a turn's vouching alive by periodic updates" |
-| `client.md` R1.7 (`:305-314`) | eligibility clause names the Claude lane as the mechanism; the open-turn exception now says it stays **visible** until its terminal and needs no periodic publication since T19 |
-| `client.md` R1.7 (`:336-344`) | synthetic-snapshot generation scoped to the Claude lane; one sentence added for the no-publication case |
-| `client.md` R4.1 (`:579-589`) | **the OpenCode-specific falsehood**: the badge is decided through the still-open turn it masks, and the session stays visible with no republished snapshot and no refreshed timestamp until an authoritative close |
-
-Deliberately left (each is still true, and is Claude's or T17's to change):
-
-| Spec / line | Why left |
-|---|---|
-| `client.md` R1.3 `:164-166`, `:194-197` | heartbeat deadline/enqueue mechanics that still exist for Claude; they follow the sentence that establishes whose lane it is |
-| `client.md` R1.7 `:328-329` | the T16 comparison "leaves the lease and 30-second heartbeat authoritative" — Claude's lease/heartbeat; T17 owns removing it |
-| `client.md` R1.7 `:346` | "heartbeats do not reopen that dismissal" — true of Claude's lane; the dismissal rule is untouched |
-| `client.md` `:421-422` | inside the Claude adapter section; still true there |
-| `claude/DESIGN.md` `:18`, `:164-166`, `:342-343`, `:354-355` | prose naming the badge the Claude mapping produces ("alongside `NeedsYou { kind: Permission }`"), not the shared variant's field list, and historical/behavioural statements about the Claude mapper; editing them would falsify history. The authoritative shape doc is the variant's own doc in `snapshot.rs`, which this change amends. Flagged explicitly to the reviewer in pass 2; not contested. |
-| `visuals.md` R6.9 | describes the lease-expiry `stale` badge for a lease-governed harness — unchanged by T19 (OpenCode has no lease and never renders `stale`) |
-
-### Boundary notes
-
-- `opencode/DESIGN.md` does not exist; that half of the contract's mapper clause was vacuous (corrected
-  in the contract in place).
-- `shell/reclassify.rs` has no `CONTRACT` block; the module doc carries its guarantees and was updated.
-- Files outside the enumerated owns list that this change necessarily touched, all **mechanical
-  constructor/pattern migration for the new `NeedsYou` field** (v2 requires migrating every
-  constructor explicitly, with no defaults and no `..` silent fills), each with an inline comment
-  saying so: `json_stream/dto.rs`, `mosaic/fixtures.rs`, `mosaic/view.rs`, `mosaic/view_tests.rs`,
-  `claude/mapper_tests.rs`, `claude/mod_tests.rs`, `tests/claude_adapter.rs`. Two of them could not
-  keep exact-equality assertions (a test outside the crate cannot construct a `LivenessBasis`, and a
-  real machine's basis is not a fixture value), so those four sites now assert badge identity
-  (`kind`/`turn_ended`) and, where the case is about it, the basis's category — strictly more
-  specific than the old whole-value comparison for the live cases. The `dependency` of that migration
-  is the same class as the T05 calibration entry in `decisions.md`: mechanically forced by an owned
-  change, not a widening of scope.
-- `session_state`/`snapshot.rs` **were** touched — by v2's explicit owns list, not by improvisation.
-  Reducers, freshness semantics, lease/eligibility logic, `heartbeat_eligible*`, `is_running`,
-  admission policy, `inventory.counts`, the JSON classification/visibility rules and the mosaic
-  weights are untouched.
-
-## Verification
-
-- `make build` clean · `make test` exits 0 · `make clippy` clean (`-D warnings`, no
-  `large_enum_variant` on the grown variant) · `make fmt` clean.
-- `make test` totals: dashboard lib **820 passed / 0 failed**; `claude_adapter` 8, `claude_ingress` 77
-  (1 ignored), `claude_runtime` 20, `json_stream_cli` 2, `json_stream_failure` 3,
-  `json_stream_shutdown` 3, `json_stream_state_change` 2, `opencode_bridge` 29, `opencode_client` 10,
-  doc-tests 0 — 0 failures workspace-wide.
-- Acceptance-mapped tests: no-publication on a virtual clock
-  (`opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals`, both eligible
-  populations, badges and `activity_revision` unchanged, permission lane's REST passes counted so the
-  silence cannot pass vacuously); untimed active wait past `W` on both projections
-  (`untimed_active_wait_stays_needs_you_past_the_window_on_both_projections`, with the
-  `heartbeat_eligible` precondition that records the deleted lane would have republished it);
-  closed-verdict demotion on both projections
-  (`closed_verdict_needs_you_demotes_past_the_window_on_both_projections`,
-  `closed_verdict_needs_you_carries_a_non_live_basis`); timed directions
-  (`lease_bound_active_wait_stays_visible_inside_its_lease_and_demotes_after_expiry`,
-  `claude_lease_expiry_still_demotes_under_the_new_w_arm_rule`,
-  `running_with_current_liveness_is_not_age_demoted`); no false positive elsewhere
-  (`open_turn_survives_the_window_while_a_quiet_session_still_demotes_on_both_projections`,
-  `session_older_than_window_becomes_idle`); the three resync outcomes
-  (`resync_says_open_keeps_the_turn_visible_past_the_window`,
-  `resync_says_closed_demotes_and_is_not_visible`,
-  `resync_unobservable_turn_is_unknown_and_never_gone`).
+- **The divergence checker's probe classifier** was renamed `checker_probe_turn` and re-documented;
+  its verdicts are unchanged. This is the one place outside the two named gates that v3 required me
+  to touch, because it referenced the deleted client function and was documented as sharing the
+  mapper's old default-true bias. It decides no turn and attests nothing to `session_state`; T14
+  owns the checker's deletion.
+- **`Window::All` and the Rule 2 expiry:** `Window::All` carries no numeric `W` to compare an
+  observation's evidence against, so the expiry runs in the windowed arm only. Under `a` the user has
+  explicitly asked to see everything, and nothing is demoted there — the same carve-out the lease
+  pass has always had. Recorded rather than silently widened.
+- **The `Unknown` rollup makes some previously hidden rows visible.** The 5 rolled-up parents show as
+  visible `unknown` where the pre-T19 build hid them as `idle`; that is Rule 3's ruled outcome
+  ("at most `Unknown`", visible rather than hidden) and the live proof reports the exact rows.
+- **Mechanical migrations outside the enumerated owns list** (all forced by the model/semantics
+  change, each with an inline comment): `json_stream/dto.rs` (fixture basis gains an authority),
+  and the v2-era migrations already committed at `9feda68`. No production line in
+  `json_stream/change_detect.rs` was touched in this commit (its two v2 fixture edits are in `9feda68`
+  and justified line by line in that commit's report), and `SCHEMA_VERSION` is unchanged.

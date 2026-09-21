@@ -90,7 +90,9 @@ use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use opencode_client::sse::{Event, EventStream};
-use opencode_client::{Client, GetPermissionsError, PermissionRequest, SessionInfo};
+use opencode_client::{
+    Client, GetPermissionsError, LatestTurnEvidence, Message, PermissionRequest, SessionInfo,
+};
 
 use crate::adapter::{HarnessAdapter, SessionEvent};
 use crate::health::{health_channel, OpencodeReporter};
@@ -514,14 +516,7 @@ async fn run_divergence_check_once_to<W: Write + ?Sized>(
                         generation: mapper::DetailSnapshot::Absent,
                     });
                 let rest = match client.list_latest_message(&info.id).await {
-                    Ok(messages) => {
-                        let probe = MessageFetch::Succeeded(messages);
-                        if is_running(&probe) {
-                            CheckerRestObservation::Running
-                        } else {
-                            CheckerRestObservation::Finished
-                        }
-                    }
+                    Ok(messages) => checker_probe_turn(&messages),
                     Err(_) => CheckerRestObservation::Unavailable(
                         "latest-message probe transport failure",
                     ),
@@ -1111,17 +1106,24 @@ async fn run_failed_resync_retry_loop(
 /// — mirrors `fetch_and_commit_detail`'s identical dance (see that comment for
 /// why): a cheap `?limit=1` probe decides whether the turn is done before
 /// paying for the full `GET /message` history a finished session's card needs.
+///
+/// T19 v3 Rule 1: the probe's reading is carried through as
+/// [`LatestTurnEvidence`] rather than collapsed into a "probably open"
+/// default. Only a *finished* assistant reading pays for the history; every
+/// other reading — including an inconclusive one — is handed to the mapper,
+/// which decides what (if anything) it attests.
 async fn resync_message_fetch(
     client: &Client,
     native_id: &str,
 ) -> opencode_client::Result<MessageFetch> {
-    let probe = MessageFetch::Succeeded(client.list_latest_message(native_id).await?);
-    if is_running(&probe) {
-        Ok(MessageFetch::NotRequested)
-    } else {
+    let probe =
+        opencode_client::latest_turn_evidence(&client.list_latest_message(native_id).await?);
+    if probe == LatestTurnEvidence::FinishedAssistant {
         Ok(MessageFetch::Succeeded(
             client.list_messages(native_id).await?,
         ))
+    } else {
+        Ok(MessageFetch::Probed(probe))
     }
 }
 
@@ -1235,19 +1237,20 @@ async fn fetch_and_commit_detail(
         .map_err(|_| RestFailure::Transport);
     let messages = match &info {
         Ok(_) => {
-            // T10: same cheap-probe-then-full-fetch gating as the sweep
-            // loop above — see its comment for why `is_running` now reads a
-            // message probe rather than `info`.
+            // T10/T19 v3: the same cheap-probe-then-full-fetch gating as
+            // `resync_message_fetch` — see its comment. The probe's own
+            // reading is carried through as `MessageFetch::Probed`, never
+            // collapsed into an assumption of openness.
             match client.list_latest_message(native_id).await {
                 Ok(msgs) => {
-                    let probe = MessageFetch::Succeeded(msgs);
-                    if !is_running(&probe) {
+                    let probe = opencode_client::latest_turn_evidence(&msgs);
+                    if probe == LatestTurnEvidence::FinishedAssistant {
                         match client.list_messages(native_id).await {
                             Ok(msgs) => MessageFetch::Succeeded(msgs),
                             Err(_) => MessageFetch::Failed(RestFailure::Transport),
                         }
                     } else {
-                        MessageFetch::NotRequested
+                        MessageFetch::Probed(probe)
                     }
                 }
                 Err(_) => MessageFetch::Failed(RestFailure::Transport),
@@ -1457,20 +1460,21 @@ fn resolve_project_id<R: DirResolver>(
     }
 }
 
-/// T10: `SessionInfo::outcome`/`time.idle` never populate on the live server
-/// (evidence/T08-list-sessions-completed-shape.md — superseding SPEC.md §5's
-/// `outcome`/`time.idle` rule, which this server never satisfies), so
-/// "running" is read from the session's newest message instead: not running
-/// only once that message is an assistant message carrying `finish` or
-/// `error` (`opencode_client::latest_message_finished`). An inconclusive
-/// probe (`NotRequested`, `Failed`, or no message yet) defaults to running —
-/// the same "unknown means still running" bias the old `unwrap_or(true)`
-/// encoded, now applied to a signal that actually reflects server reality.
-/// Identical to `mapper::is_running` — both call sites must agree.
-fn is_running(messages: &MessageFetch) -> bool {
-    match messages {
-        MessageFetch::Succeeded(msgs) => !opencode_client::latest_message_finished(msgs),
-        MessageFetch::NotRequested | MessageFetch::Failed(_) => true,
+/// The divergence checker's **read-only diagnostic** classification of one
+/// `GET /session/{id}/message?limit=1` probe: non-terminal REST evidence (a
+/// newest user message, a still-streaming assistant message, or nothing at
+/// all) versus a terminal assistant message. It exists solely to feed
+/// `CheckerRestObservation` into the checker's comparison log; it decides no
+/// turn and attests nothing to `session_state` — the *turn* decision is the
+/// mapper's (`mapper::observation_kind`, T19 v3 Rule 1), which no longer shares
+/// this bias. Kept deliberately unchanged because the checker is a read-only
+/// instrument whose deletion T14 owns.
+fn checker_probe_turn(messages: &[Message]) -> CheckerRestObservation {
+    match opencode_client::latest_turn_evidence(messages) {
+        LatestTurnEvidence::FinishedAssistant => CheckerRestObservation::Finished,
+        LatestTurnEvidence::UnfinishedAssistant
+        | LatestTurnEvidence::NonAssistantMessage
+        | LatestTurnEvidence::Absent => CheckerRestObservation::Running,
     }
 }
 

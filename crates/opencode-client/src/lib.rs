@@ -12,10 +12,10 @@ pub mod sse;
 
 pub use error::Result;
 pub use opencode::{
-    latest_assistant_error, latest_assistant_text, latest_message_finished, resolve_bin, AgentInfo,
-    AgentModel, Client, Creds, FinalTurn, GetPermissionsError, Message, MessageError, MessagePart,
-    MessageTime, ModelInfo, ModelRef, PermissionRequest, PermissionSource, SessionInfo,
-    SessionLocation, SessionTime,
+    latest_assistant_error, latest_assistant_text, latest_turn_evidence, resolve_bin, AgentInfo,
+    AgentModel, Client, Creds, FinalTurn, GetPermissionsError, LatestTurnEvidence, Message,
+    MessageError, MessagePart, MessageTime, ModelInfo, ModelRef, PermissionRequest,
+    PermissionSource, SessionInfo, SessionLocation, SessionTime,
 };
 
 // `pair` shadows nothing at the crate root but is re-exported separately

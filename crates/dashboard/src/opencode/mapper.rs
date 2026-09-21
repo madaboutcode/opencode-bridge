@@ -26,6 +26,18 @@
 //!     ordering; the permission and REST/`operation_seq` lanes are un-seq-
 //!     gated by design (design §7's ephemeral admission lane; REST has no
 //!     wire sequence at all).
+//!   - REST turn evidence (T19 v3/v4 Rule 1, `tasks/2026-09-19-invariant-
+//!     rebuild-completion/contracts/T19-opencode-heartbeat-removal.md`): the
+//!     turn this module reports for a REST observation is an explicit
+//!     outcome per case, never a `finished`/`not-finished` boolean and never
+//!     a default. A newest **unfinished assistant** message (an assistant
+//!     message with neither `finish` nor `error`) is an observation-open
+//!     assertion; a newest **user** message is `Unknown` at any age, however
+//!     fresh; an **empty** history is `Unknown`; a **failed** dependent
+//!     fetch is `Unknown`/unavailable; and a `NotRequested` probe is a
+//!     fetch-control outcome carrying **no** liveness claim at all. Only the
+//!     unfinished-assistant case opens a turn, and `session_state` bounds
+//!     that assertion by `W` (Rule 2) rather than letting it stand forever.
 //!   - Invariant 2 (T05, `tasks/2026-09-19-invariant-rebuild-completion/
 //!     contracts/T05-monotonic-epoch.md`): every canonical event this module
 //!     produces, on all three lanes (SSE, permission, REST), is stamped with
@@ -155,7 +167,7 @@ mod permission;
 use std::collections::{HashMap, HashSet};
 
 use opencode_client::sse::Event;
-use opencode_client::{Message, SessionInfo};
+use opencode_client::{LatestTurnEvidence, Message, SessionInfo};
 use serde_json::Value;
 
 use crate::adapter::SessionEvent;
@@ -198,9 +210,14 @@ pub(crate) enum RestFailure {
 /// Whether the dependent message request was made and what it established.
 #[derive(Debug, Clone)]
 pub(crate) enum MessageFetch {
-    /// No message request was made, normally because the turn is still open.
+    /// No message request was made at all — a sweep omitted this route's
+    /// dependent response, or a caller had nothing to ask with. Claims nothing
+    /// about the turn (T19 v3 Rule 1: this used to mean "probably open").
     NotRequested,
-    /// A successful message response, including an empty response.
+    /// A cheap newest-message probe was made; this is the wire's own reading
+    /// of it, carried through instead of collapsed into a boolean.
+    Probed(LatestTurnEvidence),
+    /// A successful full message response, including an empty response.
     Succeeded(Vec<Message>),
     /// The session response succeeded, but its dependent message request did
     /// not.  Text fields therefore remain `Keep`.
@@ -2172,20 +2189,38 @@ fn render_action_line(name: &str, input: &Value) -> (String, Option<String>) {
 /// Both this kind and [`metadata_kind`] are derived from the one response the
 /// caller fetched, so both report [`source_activity_at`] as their freshness
 /// basis — one observation, one activity time (T18 acceptance 1).
+///
+/// T19 v3 Rule 1 (`T19-opencode-heartbeat-removal.md`): this decision returns
+/// an **explicit outcome**, never a default. Only the wire's own
+/// [`LatestTurnEvidence::UnfinishedAssistant`] reading attests an open turn.
+/// An absent history, a newest user message, a probe that was never made and a
+/// failed probe establish nothing and produce the per-session unavailable
+/// outcome instead — at any age, including immediately fresh, because age
+/// cannot turn an unsupported assertion into evidence. No other field on this
+/// server attests openness either: `outcome`/`time.idle` do not populate on
+/// the live server (`decisions.md`, 2026-09-19), so `time.idle` stays terminal
+/// *status* evidence only.
 fn observation_kind(
     info: &SessionInfo,
     messages: &MessageFetch,
     observed_at: Timestamp,
 ) -> CanonicalEventKind {
-    if matches!(messages, MessageFetch::Failed(_)) {
-        // The session response *did* arrive, so its own `time.updated` is
-        // real harness activity even though the dependent message fetch
-        // failed: this event carries that time (never the receipt) and
+    let unavailable = CanonicalEventKind::SessionObservationUnavailable {
+        source_updated_at: Some(source_activity_at(info)),
+    };
+    let evidence = match messages {
+        MessageFetch::Probed(evidence) => Some(*evidence),
+        MessageFetch::Succeeded(messages) => Some(opencode_client::latest_turn_evidence(messages)),
+        // Nothing was established: no probe was made, or the probe failed.
+        MessageFetch::NotRequested | MessageFetch::Failed(_) => None,
+    };
+    let Some(evidence) = evidence else {
+        // The session response itself *did* arrive, so its own `time.updated`
+        // is real harness activity even though the turn cannot be
+        // established: this event carries that time (never the receipt) and
         // changes only the observation marker.
-        return CanonicalEventKind::SessionObservationUnavailable {
-            source_updated_at: Some(source_activity_at(info)),
-        };
-    }
+        return unavailable;
+    };
     let (last_user_prompt, final_assistant_text) = match messages {
         MessageFetch::Succeeded(messages) => {
             let user = latest_user_text(messages).map(|text| bound_text(&text));
@@ -2193,11 +2228,11 @@ fn observation_kind(
                 opencode_client::latest_assistant_text(messages).map(|text| bound_text(&text));
             (observed_text(user), observed_text(assistant))
         }
-        MessageFetch::NotRequested | MessageFetch::Failed(_) => {
+        MessageFetch::Probed(_) | MessageFetch::NotRequested | MessageFetch::Failed(_) => {
             (ObservedField::Keep, ObservedField::Keep)
         }
     };
-    let attention = match messages {
+    let verdict = match messages {
         MessageFetch::Succeeded(messages) => {
             opencode_client::latest_assistant_text(messages).map(|text| {
                 if crate::text::looks_like_question(&text) {
@@ -2207,14 +2242,15 @@ fn observation_kind(
                 }
             })
         }
-        MessageFetch::NotRequested | MessageFetch::Failed(_) => Some(NeedsKind::Nudge),
+        // A probe carries no message text: it can attest that a turn is open,
+        // never what it ended with.
+        MessageFetch::Probed(_) | MessageFetch::NotRequested | MessageFetch::Failed(_) => None,
     };
-    let turn = if is_running(messages) {
-        ObservedTurn::OpenNow {
+    let turn = match evidence {
+        LatestTurnEvidence::UnfinishedAssistant => ObservedTurn::OpenNow {
             observed_open_at: observed_at,
-        }
-    } else {
-        ObservedTurn::ClosedNow {
+        },
+        LatestTurnEvidence::FinishedAssistant => ObservedTurn::ClosedNow {
             status_since: Timestamp::from_epoch_millis(match info.time.idle {
                 Some(idle) => idle,
                 None => {
@@ -2225,8 +2261,12 @@ fn observation_kind(
                 }
             }),
             outcome: info.outcome.as_deref().and_then(map_turn_outcome),
-            attention,
-        }
+            attention: verdict,
+        },
+        // An outstanding user request and an absent history both leave the
+        // question open: the wire says nothing about whether a turn is
+        // running for them (T19 v3 Rule 1).
+        LatestTurnEvidence::NonAssistantMessage | LatestTurnEvidence::Absent => return unavailable,
     };
     CanonicalEventKind::SessionObserved {
         source_updated_at: source_activity_at(info),
@@ -2288,16 +2328,6 @@ fn metadata_kind(info: &SessionInfo) -> CanonicalEventKind {
 /// `time.updated` only for that purpose — see `observation_kind`).
 fn source_activity_at(info: &SessionInfo) -> Timestamp {
     Timestamp::from_epoch_millis(info.time.updated)
-}
-
-/// T10: identical to `opencode::is_running` — see its doc comment. Both
-/// copies must read the same signal the same way, so `mod.rs` is the source
-/// of truth for the rationale; keep in sync.
-fn is_running(messages: &MessageFetch) -> bool {
-    match messages {
-        MessageFetch::Succeeded(msgs) => !opencode_client::latest_message_finished(msgs),
-        MessageFetch::NotRequested | MessageFetch::Failed(_) => true,
-    }
 }
 
 fn observed_text(value: Option<String>) -> ObservedField<String> {

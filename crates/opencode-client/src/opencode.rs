@@ -306,22 +306,53 @@ pub fn latest_assistant_error(messages: &[Message]) -> Option<String> {
         .map(MessageError::display)
 }
 
-/// Whether the session's most recent message (by `time.created`, not list
-/// position — same defensive stance as `latest_assistant_text`) represents a
-/// turn that has gone terminal: a "user" message (no reply yet) or a still-
-/// streaming "assistant" message (`finish`/`error` both absent) are not
-/// terminal; an "assistant" message carrying `finish` or `error` is. `false`
-/// on an empty list — no message yet observed is not evidence of completion
-/// (T10: callers treat "not proven terminal" as still running, never the
-/// reverse, so an inconclusive read never produces a false "finished").
-/// `messages` may be the full history or just the newest entry
-/// (`Client::list_latest_message`'s cheap `limit=1` fetch) — both answer
-/// identically since only the max-`time.created` entry is read.
-pub fn latest_message_finished(messages: &[Message]) -> bool {
-    messages
-        .iter()
-        .max_by_key(|m| m.time.created)
-        .is_some_and(|m| m.kind == "assistant" && (m.finish.is_some() || m.error.is_some()))
+/// What a session's newest message establishes about its turn, as the wire
+/// itself states it. A pure reading of the harness's own record — no policy,
+/// no default, and deliberately not a boolean: the `false` of a
+/// "not finished?" predicate used to conflate four different wire facts, and
+/// callers read all four as "still running" (T19 v3,
+/// `tasks/2026-09-19-invariant-rebuild-completion/contracts/
+/// T19-opencode-heartbeat-removal.md` Rule 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LatestTurnEvidence {
+    /// The newest message is an assistant message the wire has not marked
+    /// terminal (`finish` and `error` both absent): the wire says assistant
+    /// work is outstanding on it. This is the only reading in which the wire
+    /// itself attests an open turn.
+    UnfinishedAssistant,
+    /// The newest message is an assistant message the wire marks terminal
+    /// (`finish` present, or an error without `finish` — see
+    /// [`MessageError`]'s doc comment).
+    FinishedAssistant,
+    /// The newest message is not assistant work at all: a `user` message whose
+    /// request is outstanding, or any other non-assistant kind the wire
+    /// carries (a `compaction` marker was observed live on `beta-17823`). None
+    /// of them says anything about whether a turn is running — an
+    /// answered-later request, an abandoned one, and a bookkeeping marker look
+    /// identical here.
+    NonAssistantMessage,
+    /// The session's history carries no messages at all (or the read returned
+    /// none). Nothing is claimed either way.
+    Absent,
+}
+
+/// The newest message (by `time.created`, not list position — the same
+/// defensive stance as [`latest_assistant_text`]) classified as evidence about
+/// the session's current turn. `messages` may be the full history or just the
+/// newest entry (the cheap `limit=1` probe), since only the max-`time.created`
+/// entry is read.
+pub fn latest_turn_evidence(messages: &[Message]) -> LatestTurnEvidence {
+    match messages.iter().max_by_key(|m| m.time.created) {
+        None => LatestTurnEvidence::Absent,
+        Some(message) if message.kind == "assistant" => {
+            if message.finish.is_some() || message.error.is_some() {
+                LatestTurnEvidence::FinishedAssistant
+            } else {
+                LatestTurnEvidence::UnfinishedAssistant
+            }
+        }
+        Some(_) => LatestTurnEvidence::NonAssistantMessage,
+    }
 }
 
 /// Connection info for the paired opencode2 server. Swappable at runtime
@@ -973,57 +1004,85 @@ mod tests {
     }
 
     #[test]
-    fn latest_message_finished_is_false_with_no_messages() {
-        // T10: a session with no message data yet (never prompted, or the
-        // probe fetch failed) must never read as finished — "unknown"
-        // defaults to "still running", never the reverse.
-        assert!(!latest_message_finished(&[]));
+    fn latest_turn_evidence_reports_an_absent_history_as_absent() {
+        // T19 v3 Rule 1: a session with no message data yet (never prompted,
+        // or a probe that returned nothing) claims nothing at all. It is NOT
+        // evidence that a turn is running.
+        assert_eq!(latest_turn_evidence(&[]), LatestTurnEvidence::Absent);
     }
 
     #[test]
-    fn latest_message_finished_is_false_when_latest_is_a_user_message() {
-        // No assistant reply yet -- the turn is open regardless of any
-        // earlier assistant message's own finish state.
+    fn latest_turn_evidence_reports_non_assistant_work_as_such() {
+        // An outstanding request; the wire says nothing about whether a turn is
+        // running for it — an earlier assistant message's own finish state is
+        // not evidence about the newer user message.
         let messages = vec![
             message("assistant", 1, Some("stop"), false),
             message("user", 2, None, false),
         ];
-        assert!(!latest_message_finished(&messages));
+        assert_eq!(
+            latest_turn_evidence(&messages),
+            LatestTurnEvidence::NonAssistantMessage
+        );
     }
 
     #[test]
-    fn latest_message_finished_is_false_while_the_assistant_message_is_still_streaming() {
-        // T10 acceptance #2 (no false negatives): an assistant message with
-        // neither `finish` nor `error` set is a turn still in progress.
+    fn latest_turn_evidence_treats_other_wire_kinds_as_non_assistant() {
+        // Observed live on `beta-17823`: a session's newest message can be a
+        // bookkeeping kind rather than `user`/`assistant`. It attests nothing,
+        // exactly like an outstanding request.
+        let messages = vec![
+            message("assistant", 1, Some("stop"), false),
+            message("compaction", 2, None, false),
+        ];
+        assert_eq!(
+            latest_turn_evidence(&messages),
+            LatestTurnEvidence::NonAssistantMessage
+        );
+    }
+
+    #[test]
+    fn latest_turn_evidence_reports_a_streaming_assistant_message_as_unfinished() {
+        // The one reading that attests an open turn: an assistant message with
+        // neither `finish` nor `error` set is work the wire still has open.
         let messages = vec![
             message("user", 1, None, false),
             message("assistant", 2, None, false),
         ];
-        assert!(!latest_message_finished(&messages));
+        assert_eq!(
+            latest_turn_evidence(&messages),
+            LatestTurnEvidence::UnfinishedAssistant
+        );
     }
 
     #[test]
-    fn latest_message_finished_is_true_once_the_assistant_message_carries_finish() {
+    fn latest_turn_evidence_reports_a_finished_assistant_message_as_finished() {
         let messages = vec![
             message("user", 1, None, false),
             message("assistant", 2, Some("stop"), false),
         ];
-        assert!(latest_message_finished(&messages));
+        assert_eq!(
+            latest_turn_evidence(&messages),
+            LatestTurnEvidence::FinishedAssistant
+        );
     }
 
     #[test]
-    fn latest_message_finished_is_true_for_a_failed_turn_even_without_finish() {
+    fn latest_turn_evidence_reports_a_failed_turn_as_finished_without_finish() {
         // A turn that failed before producing output may carry only `error`,
         // no `finish` (see `MessageError`'s doc comment) -- still terminal.
         let messages = vec![
             message("user", 1, None, false),
             message("assistant", 2, None, true),
         ];
-        assert!(latest_message_finished(&messages));
+        assert_eq!(
+            latest_turn_evidence(&messages),
+            LatestTurnEvidence::FinishedAssistant
+        );
     }
 
     #[test]
-    fn latest_message_finished_reads_by_max_created_not_list_position() {
+    fn latest_turn_evidence_reads_by_max_created_not_list_position() {
         // Mirrors `latest_assistant_text`'s own defensive stance: don't trust
         // list order, find the newest by `time.created`. An older, finished
         // assistant message listed first must not shadow a newer, still-
@@ -1032,6 +1091,9 @@ mod tests {
             message("assistant", 5, Some("stop"), false),
             message("assistant", 10, None, false),
         ];
-        assert!(!latest_message_finished(&messages));
+        assert_eq!(
+            latest_turn_evidence(&messages),
+            LatestTurnEvidence::UnfinishedAssistant
+        );
     }
 }

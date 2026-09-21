@@ -12,20 +12,35 @@
 //!
 //! T19 (`tasks/2026-09-19-invariant-rebuild-completion/contracts/
 //! T19-opencode-heartbeat-removal.md`, `overview.md` R3.4): the `W` arm
-//! defers age-demotion for any attention whose carried [`LivenessBasis`]
-//! still reads [`Category::Running`] at this frame's `now` — both the
-//! `Running` badge and the `NeedsYou` badge that a human wait masks, since
-//! both carry that same basis (`snapshot.rs`'s `AttentionState` doc states
-//! the invariant they must uphold). That reading *is* the adapter's
-//! assertion of current liveness — for a trusted transport, an open
-//! turn/tool on an untimed basis — and it is the whole reason the OpenCode
-//! adapter no longer needs a synthetic 30-second republish to keep such a
-//! turn on screen. A closed-verdict `NeedsYou` carries a basis with nothing
-//! open, so it ages out exactly as before: this rule never keeps a
-//! historical badge current. Like every other pass in this module it is a
-//! projection-time judgment only — no publication, no freshness write,
-//! displayed age still advancing truthfully — and nothing else exempts a
-//! session from `W`.
+//! defers age-demotion only while an open turn is **currently attested**.
+//! Both the `Running` badge and the `NeedsYou` badge a human wait masks carry
+//! the same [`LivenessBasis`] (`snapshot.rs`'s `AttentionState` doc states the
+//! invariant they must uphold), and a basis still reading
+//! [`Category::Running`] at this frame's `now` says the adapter's liveness
+//! judgment still vouches for it. That is the whole reason the OpenCode
+//! adapter no longer needs a synthetic 30-second republish to keep such a turn
+//! on screen.
+//!
+//! v3 adds the bound: the basis also names *how* the turn is attested
+//! ([`OpenAuthority`]). An event-attested turn on a loss-detecting channel is
+//! a standing assertion, so the adapter's own liveness judgment bounds it and
+//! `W` does not override it. A turn only ever *observed* open is the reading
+//! and nothing more, so it is current while its own evidence is inside `W` —
+//! past that it becomes the **visible `Unknown`** state, never `Idle`-hidden
+//! and never still asserted current. A closed-verdict `NeedsYou` carries a
+//! basis that vouches for nothing open, so it ages out exactly as before: this
+//! rule never keeps a historical badge current. Like every other pass in this
+//! module it is a projection-time judgment only — no publication, no freshness
+//! write, displayed age still advancing truthfully — and nothing else exempts
+//! a session from `W`.
+//!
+//! v4 adds Rule 3 to the same stage that promotes a parent whose child is
+//! `Running` (R6): that stage now consumes each child's post-attestation
+//! effective classification. Only a currently, truthfully `Running` child
+//! promotes `Running`; a child whose assertion is uncertain rolls up at most
+//! the visible unknown state, and only where the parent has no current
+//! attention of its own to protect. Aggregation may preserve or weaken a
+//! child's certainty, never strengthen `Unknown` into `Running`.
 //!
 //! T01c (`tasks/2026-09-10-liveness-lease/contracts/T01c-attention-
 //! honesty.md`) adds a second, independent time-derived demotion here,
@@ -57,8 +72,8 @@ use crate::shell::window::Window;
 use std::collections::HashMap;
 
 use crate::snapshot::{
-    AttentionState, Category, LivenessBasis, ObservationStatus, SessionId, SessionSnapshot,
-    Timestamp,
+    AttentionState, Category, LivenessBasis, ObservationStatus, OpenAuthority, SessionId,
+    SessionSnapshot, Timestamp,
 };
 
 /// Reclassifies `sessions` for this frame's render call. Under
@@ -66,11 +81,13 @@ use crate::snapshot::{
 /// age — nothing is reclassified. Under `Window::Minutes(w)`, a session
 /// becomes `Idle` when its *effective* last-updated time is more than `w`
 /// minutes older than `now`; everything else (including a session already
-/// inside the window) is returned unchanged. One class is never age-demoted
-/// however old it is: a session whose attention carries a `LivenessBasis`
-/// still reading `Category::Running` at `now` — the adapter is still
-/// asserting that turn is current. Both `Running` and a live human wait's
-/// `NeedsYou` carry such a basis (T19/R3.4, see the module doc).
+/// inside the window) is returned unchanged. Two classes are decided through
+/// the attention's carried `LivenessBasis` instead of by age: a session whose
+/// basis still categorizes its open turn live is kept when that liveness is
+/// event-attested (the adapter's own judgment bounds it) or when an observed
+/// assertion's evidence is still inside `W`; an observed assertion whose
+/// evidence has aged out becomes the visible `Unknown` state rather than a
+/// silent `Running` or a hidden `Idle` (T19 v3 Rules 1-2, see the module doc).
 ///
 /// For a top-level session, "effective" is the newer of its own
 /// `last_updated` and its freshest subagent's `last_updated` — not just its
@@ -94,14 +111,27 @@ use crate::snapshot::{
 /// a different mechanism from the active-window widening above: that one
 /// only decides whether a session stays in view; this one overrides the
 /// badge a viewer actually reads. It keys on each child's own *displayed*
-/// attention — i.e. after that child has itself gone through the window
-/// demotion pass, not its raw pre-reclassification attention. A subagent
+/// attention — i.e. after that child has itself gone through the lease and
+/// window passes, not its raw pre-reclassification attention. A subagent
 /// whose own last update fell outside the window (e.g. one that crashed
 /// without ever getting a matching `Stop`) is no longer "actively running"
 /// by the time this runs, and must not keep promoting its parent forever;
 /// only a child still inside the window and still `Running` does. It's
 /// skipped for a parent already `Running` (already correct, nothing to
 /// override).
+///
+/// T19 v4 Rule 3 (`T19-opencode-heartbeat-removal.md`) makes that rollup
+/// consume each child's **post-attestation effective classification** rather
+/// than its structural turn, because a child's open turn may itself be an
+/// expired observation: a parent is promoted to `Running` only from a child
+/// that is currently and truthfully `Running`; a child whose assertion is
+/// uncertain rolls up **at most uncertainty**, so a parent with no truthful
+/// `Running` child inherits the visible unknown state instead of a
+/// `Running` it cannot support; and that uncertainty is never allowed to
+/// overwrite a parent's own current attention (its `Running`, its `NeedsYou`
+/// verdict, or its lease-derived `Stale`) — only its non-current `Idle`. The
+/// invariant is monotonic evidence: aggregation may preserve or weaken a
+/// child's certainty, never strengthen `Unknown` into `Running`.
 pub fn reclassify(
     sessions: Vec<SessionSnapshot>,
     now: Timestamp,
@@ -165,32 +195,50 @@ pub fn reclassify(
                     if s.observation == ObservationStatus::Unavailable {
                         return s;
                     }
-                    // T19/R3.4: activity age must not erase attention whose
-                    // adapter is still asserting current liveness. The
-                    // invariant (`snapshot.rs`'s `AttentionState` doc) is
-                    // that every attention state which can mask an open turn
-                    // carries that turn's basis — `Running`, and `NeedsYou`
-                    // when a human wait outranks it on the badge. A basis
-                    // still reading `Category::Running` at this frame's
-                    // `now` *is* that assertion: for OpenCode, an open
-                    // turn/tool on the untimed (trusted-transport) basis.
+                    // T19 v3 (`T19-opencode-heartbeat-removal.md` Rule 2):
+                    // the exemption applies only while the open assertion is
+                    // *currently* attested. The basis names its authority —
+                    // an event-attested turn is a standing assertion bounded
+                    // by the adapter's own liveness judgment (`category`,
+                    // which `W` may not second-guess), while a point-in-time
+                    // source reading is the whole claim and is therefore
+                    // current only while its own evidence is inside `W`.
                     // This is a projection-time judgment only — no
                     // publication, no freshness write, `activity_revision`
-                    // untouched; the displayed age keeps advancing
-                    // truthfully, and only the visibility decision stops
-                    // depending on it. `Stale`/`Idle` carry no live claim
-                    // (`Stale` is this pipeline's own demotion result), and a
-                    // closed-verdict `NeedsYou`'s basis reports nothing open,
-                    // so both still age out below.
-                    let still_live = match &s.attention {
+                    // untouched. `Stale`/`Idle` carry no live claim (`Stale`
+                    // is this pipeline's own demotion result), and a
+                    // closed-verdict `NeedsYou`'s basis vouches for nothing
+                    // open, so both still age out below.
+                    let open_authority = match &s.attention {
                         AttentionState::Running { liveness, .. }
                         | AttentionState::NeedsYou { liveness, .. } => {
-                            liveness.category(now) == Category::Running
+                            if liveness.category(now) == Category::Running {
+                                liveness.open_authority()
+                            } else {
+                                None
+                            }
                         }
-                        AttentionState::Stale { .. } | AttentionState::Idle { .. } => false,
+                        AttentionState::Stale { .. } | AttentionState::Idle { .. } => None,
                     };
-                    if still_live {
-                        return s;
+                    match open_authority {
+                        Some(OpenAuthority::EventAttested) => return s,
+                        Some(OpenAuthority::Observed)
+                            if now.epoch_millis() - s.last_updated.epoch_millis() <= cutoff_ms =>
+                        {
+                            return s;
+                        }
+                        Some(OpenAuthority::Observed) => {
+                            // The reading outlived its own evidence and no
+                            // newer attestation arrived, so the turn cannot
+                            // be claimed current any more — but nothing says
+                            // it ended either. The honest state is the
+                            // established per-session unknown: visible and
+                            // attention-preserving, never `Idle`-hidden and
+                            // never still asserted as current.
+                            s.observation = ObservationStatus::Unavailable;
+                            return s;
+                        }
+                        None => {}
                     }
                     let effective_updated = freshest_child
                         .get(&s.session_id)
@@ -208,67 +256,137 @@ pub fn reclassify(
         }
     };
 
-    let running_child_turn_started = earliest_running_child_turn_started(&demoted);
+    let child_rollup = child_rollup(&demoted);
 
     demoted
         .into_iter()
         .map(|mut s| {
+            // A session that is already the visible unknown state stays
+            // exactly as it is.
             if s.observation == ObservationStatus::Unavailable {
                 return s;
             }
-            if !matches!(s.attention, AttentionState::Running { .. }) {
-                if let Some((turn_started, liveness, turn_start_is_exact)) =
-                    running_child_turn_started.get(&s.session_id)
-                {
-                    s.attention = AttentionState::Running {
-                        turn_started: *turn_started,
-                        liveness: *liveness,
-                        turn_start_is_exact: *turn_start_is_exact,
-                    };
+            let Some(rollup) = child_rollup.get(&s.session_id) else {
+                return s;
+            };
+            match rollup {
+                ChildRollup::Running {
+                    turn_started,
+                    liveness,
+                    turn_start_is_exact,
+                } => {
+                    if !matches!(s.attention, AttentionState::Running { .. }) {
+                        s.attention = AttentionState::Running {
+                            turn_started: *turn_started,
+                            liveness: *liveness,
+                            turn_start_is_exact: *turn_start_is_exact,
+                        };
+                    }
+                    s
+                }
+                ChildRollup::Unknown => {
+                    // T19 v4 Rule 3: uncertainty rolls up as uncertainty, and
+                    // only where the parent has no current attention of its
+                    // own to protect. `Idle` is the one state that is not a
+                    // current claim about this session (it is a demotion
+                    // result), so it is the only one an uncertain child may
+                    // replace — `Running`/`NeedsYou`/`Stale` are the parent's
+                    // own evidence or its own badge, and a child's uncertainty
+                    // may never overwrite them.
+                    if matches!(s.attention, AttentionState::Idle { .. }) {
+                        s.observation = ObservationStatus::Unavailable;
+                    }
+                    s
                 }
             }
-            s
         })
         .collect()
 }
 
-/// For each parent with at least one `Running` child (per `sessions`' own
-/// attention, which callers pass in already lease- and window-demoted), the
-/// earliest `turn_started` among those running children plus that same
-/// child's own carried `liveness` — the basis R6's promoted parent badge
-/// carries (its `liveness` is never read, only carried onward opaquely, so
-/// the promoted parent's own badge is itself subject to the same lease check
-/// on a later frame). A parent with no running children has no entry, so the
-/// promotion step leaves it untouched.
-fn earliest_running_child_turn_started(
-    sessions: &[SessionSnapshot],
-) -> HashMap<SessionId, (Timestamp, LivenessBasis, bool)> {
-    let mut result: HashMap<SessionId, (Timestamp, LivenessBasis, bool)> = HashMap::new();
+/// What one child may contribute to its parent's badge (T19 v4 Rule 3),
+/// decided from the child's **post-attestation effective classification** —
+/// its state as the passes above have already left it, never its raw
+/// structural turn.
+#[derive(Clone, Copy)]
+enum ChildRollup {
+    /// The child is currently and truthfully `Running`: its own display basis
+    /// is what a parent may inherit.
+    Running {
+        turn_started: Timestamp,
+        liveness: LivenessBasis,
+        turn_start_is_exact: bool,
+    },
+    /// The child's open assertion is uncertain — expired to the visible
+    /// unknown state, or never established. At most this certainty may roll
+    /// up; it may never be upgraded at the parent.
+    Unknown,
+}
+
+impl ChildRollup {
+    /// Aggregation may preserve or weaken a child's certainty, never
+    /// strengthen it: a truthfully `Running` child beats an uncertain one, and
+    /// among `Running` children the earliest turn start is carried (R6's
+    /// existing rule, unchanged).
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (
+                ChildRollup::Running {
+                    turn_started: mine, ..
+                },
+                ChildRollup::Running {
+                    turn_started: theirs,
+                    ..
+                },
+            ) => {
+                if theirs < mine {
+                    other
+                } else {
+                    self
+                }
+            }
+            (ChildRollup::Running { .. }, ChildRollup::Unknown) => self,
+            (ChildRollup::Unknown, ChildRollup::Running { .. }) => other,
+            (ChildRollup::Unknown, ChildRollup::Unknown) => ChildRollup::Unknown,
+        }
+    }
+}
+
+/// For each parent with at least one child that contributes something, what
+/// that parent may inherit — the child whose effective classification is
+/// `Running` (its own carried basis, forwarded opaquely: its `liveness` is
+/// never read here, only carried onward, so an inherited badge is subject to
+/// the same checks as the child's own on any later frame), or the fact that a
+/// child is uncertain. A closed or `Idle` child contributes nothing at all.
+fn child_rollup(sessions: &[SessionSnapshot]) -> HashMap<SessionId, ChildRollup> {
+    let mut result: HashMap<SessionId, ChildRollup> = HashMap::new();
     for s in sessions {
         let Some(parent) = &s.parent_id else {
             continue;
         };
-        if s.observation == ObservationStatus::Unavailable {
-            continue;
-        }
-        let AttentionState::Running {
-            turn_started,
-            liveness,
-            turn_start_is_exact,
-        } = s.attention
-        else {
-            continue;
+        let child = match (&s.observation, &s.attention) {
+            // `Unavailable` takes precedence over the retained attention: an
+            // expired or unestablished observation is uncertain whatever the
+            // badge underneath still says.
+            (ObservationStatus::Unavailable, _) => ChildRollup::Unknown,
+            (
+                ObservationStatus::Current,
+                AttentionState::Running {
+                    turn_started,
+                    liveness,
+                    turn_start_is_exact,
+                },
+            ) => ChildRollup::Running {
+                turn_started: *turn_started,
+                liveness: *liveness,
+                turn_start_is_exact: *turn_start_is_exact,
+            },
+            // A closed, waiting, stale or idle child promotes nothing.
+            _ => continue,
         };
         result
             .entry(parent.clone())
-            .and_modify(|(t, l, e)| {
-                if turn_started < *t {
-                    *t = turn_started;
-                    *l = liveness;
-                    *e = turn_start_is_exact;
-                }
-            })
-            .or_insert((turn_started, liveness, turn_start_is_exact));
+            .and_modify(|existing| *existing = existing.merge(child))
+            .or_insert(child);
     }
     result
 }

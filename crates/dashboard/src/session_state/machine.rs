@@ -205,6 +205,12 @@
 //!     `W` arm consumes that one judgment for both variants; nothing here
 //!     decides visibility, and no producer may construct a `NeedsYou` (or a
 //!     `Running`) without a basis.
+//!   - T19 v3 (Rule 2): that basis also carries the open turn's **authority**
+//!     — `EventAttested` for a turn a real harness event opened, `Observed`
+//!     for one only ever read open by a source observation. It is derived
+//!     from the turn's own basis kind (never from harness identity), and it
+//!     is what lets the classifier keep a standing, event-attested claim
+//!     while letting an observation-only claim expire with its evidence.
 //!
 //! EXPECTS:
 //!   - Serialized canonical events (one `apply` call per event, in receipt
@@ -288,7 +294,8 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::snapshot::{
-    AttentionState, Category, LivenessBasis, NeedsKind, ObservationStatus, Timestamp, Usage,
+    AttentionState, Category, LivenessBasis, NeedsKind, ObservationStatus, OpenAuthority,
+    Timestamp, Usage,
 };
 
 pub use super::events::SessionKey;
@@ -511,11 +518,19 @@ impl SessionState {
     /// open-tool `started_at` stands in for "is any tool still blocking"
     /// (whichever tool is freshest determines `blocking_tool_exists` for
     /// any future query time, since older tools can only expire sooner).
+    ///
+    /// T19 v3 (Rule 2): the carrier also names the open assertion's authority.
+    /// The turn's own basis is exactly that provenance — an `EventStarted`
+    /// turn was attested by a real harness event, and a `FirstObservedOpen`
+    /// one only by a source reading — so the classifier can tell a standing
+    /// assertion from one that expires with its evidence. A `Phase::Idle`
+    /// basis vouches for nothing open and therefore carries no authority.
     fn liveness_basis(&self) -> LivenessBasis {
         match &self.phase {
             Phase::Running {
                 open_tools,
                 last_activity_at,
+                turn_basis,
                 ..
             } => LivenessBasis::new(
                 true,
@@ -523,6 +538,10 @@ impl SessionState {
                 open_tools.values().map(|t| t.started_at).max(),
                 self.idle_via_event,
                 self.max_lifetime_millis,
+                Some(match turn_basis {
+                    TurnBasis::EventStarted(_) => OpenAuthority::EventAttested,
+                    TurnBasis::FirstObservedOpen(_) => OpenAuthority::Observed,
+                }),
             ),
             Phase::Idle { .. } => LivenessBasis::new(
                 false,
@@ -530,6 +549,7 @@ impl SessionState {
                 None,
                 self.idle_via_event,
                 self.max_lifetime_millis,
+                None,
             ),
         }
     }

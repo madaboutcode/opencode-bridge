@@ -577,7 +577,7 @@ pub fn build_shutdown(sequence: u64, agentgrid_version: &str, now: Timestamp) ->
 mod tests {
     use super::*;
     use crate::naming::LiveSession;
-    use crate::snapshot::{HarnessKind, LivenessBasis, Usage};
+    use crate::snapshot::{HarnessKind, LivenessBasis, OpenAuthority, Usage};
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -655,7 +655,17 @@ mod tests {
     /// internally consistent (an actually-expired lease) so the fixture
     /// reads honestly.
     fn stale_liveness(turn_started: Timestamp) -> LivenessBasis {
-        LivenessBasis::new(true, turn_started, None, false, Some(60_000))
+        // A lease-bound turn is event-attested work; it is `Stale` here only
+        // because its lease expired. `from_attention` never reads either fact
+        // — it matches the variant — but the fixture stays honest.
+        LivenessBasis::new(
+            true,
+            turn_started,
+            None,
+            false,
+            Some(60_000),
+            Some(OpenAuthority::EventAttested),
+        )
     }
     #[test]
     fn unavailable_observation_maps_to_unknown_dto_state() {

@@ -132,10 +132,15 @@ impl ProjectId {
 /// when it did (see [`Category`]'s own doc comment; superseding the original
 /// Stale-renders-as-Idle decision — Stale is now a distinct, visible display
 /// state, not folded into `Idle`) — and to leave a badge alone while its
-/// basis still categorizes it live. `turn_started` stays the
-/// display-elapsed-time basis, unchanged in meaning; `liveness` is never read
-/// directly outside `LivenessBasis`'s own methods — see that type's doc
-/// comment for why its fields are private.
+/// basis still categorizes it live. T19 v3 adds the second question that
+/// pass has to ask: *how* the open turn is attested
+/// ([`OpenAuthority`]), because an event-attested turn is a standing claim
+/// the adapter's own liveness judgment bounds, while a turn only ever observed
+/// open is current only as long as its own evidence is. `turn_started` stays
+/// the display-elapsed-time basis, unchanged in meaning; `liveness` is never
+/// read directly outside `LivenessBasis`'s own methods (plus that one
+/// authority question) — see that type's doc comment for why its fields are
+/// private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AttentionState {
     Running {
@@ -207,7 +212,14 @@ impl AttentionState {
     pub(crate) fn running_at(turn_started: Timestamp) -> Self {
         AttentionState::Running {
             turn_started,
-            liveness: LivenessBasis::new(true, turn_started, None, false, None),
+            liveness: LivenessBasis::new(
+                true,
+                turn_started,
+                None,
+                false,
+                None,
+                Some(OpenAuthority::EventAttested),
+            ),
             turn_start_is_exact: true,
         }
     }
@@ -215,11 +227,20 @@ impl AttentionState {
     /// Fixture/test convenience for the `FirstObservedOpen` case: a
     /// `Running` value whose `turn_started` is a lower bound, not a real
     /// turn start — for tests exercising the display-withholding behavior.
+    /// Its authority is [`OpenAuthority::Observed`], because that is what the
+    /// case *is*: a source reading, not an event.
     #[cfg(test)]
     pub(crate) fn running_first_observed_at(turn_started: Timestamp) -> Self {
         AttentionState::Running {
             turn_started,
-            liveness: LivenessBasis::new(true, turn_started, None, false, None),
+            liveness: LivenessBasis::new(
+                true,
+                turn_started,
+                None,
+                false,
+                None,
+                Some(OpenAuthority::Observed),
+            ),
             turn_start_is_exact: false,
         }
     }
@@ -236,7 +257,7 @@ impl AttentionState {
         AttentionState::NeedsYou {
             kind,
             turn_ended,
-            liveness: LivenessBasis::new(false, turn_ended, None, true, None),
+            liveness: LivenessBasis::new(false, turn_ended, None, true, None, None),
         }
     }
 }
@@ -280,8 +301,9 @@ pub(crate) enum Category {
 /// construction site is `session_state::machine::SessionState::
 /// liveness_basis`; `AttentionState::running_at` (below) is the one other,
 /// deliberately-fixture-only caller.
-/// Field order/shape deliberately keeps this small (32 bytes: three `bool`s
-/// packed together plus two `Timestamp`s and one `i64`) rather than the more
+/// Field order/shape deliberately keeps this small (still 32 bytes — three
+/// `bool`s, the niche-optimized `Option<OpenAuthority>` byte, plus two
+/// `Timestamp`s and one `i64`, measured) rather than the more
 /// obvious `Option<Timestamp>` for "is a tool open" or `Option<i64>` for the
 /// lease bound — both cost a full extra 8-byte word here (`Timestamp` wraps
 /// `i64`, and `i64` itself, have no niche for an `Option` discriminant to
@@ -312,6 +334,35 @@ pub struct LivenessBasis {
     /// `category` then reads `Running` for as long as
     /// `turn_open || tool_open` stays true.
     max_lifetime_millis_or_untimed: i64,
+    /// T19 v3 (`T19-opencode-heartbeat-removal.md` Rule 2): how the open turn
+    /// this basis vouches for is attested, or `None` when nothing is open.
+    /// Carried here so the *classifier* can tell a standing, event-attested
+    /// assertion from a point-in-time source reading — the reading is not a
+    /// claim that work continues, so it expires with its own evidence even
+    /// where the transport is trusted. Never read directly outside
+    /// [`Self::open_authority`].
+    open_authority: Option<OpenAuthority>,
+}
+
+/// T19 v3 (Rule 2): the provenance of an open-turn assertion — what kind of
+/// evidence says the turn is current, harness-neutrally.
+///
+/// The two variants are the two ways this product learns a turn is open, and
+/// they warrant different bounds. An adapter whose channel reports every
+/// completion can be trusted to say when work stopped (a lost completion shows
+/// up as a disconnect, and the authoritative resync re-derives state), so its
+/// events are a standing assertion bounded by that adapter's own liveness
+/// judgment — a trusted transport until a terminal arrives, a lease-bound
+/// adapter until its lease expires. A point-in-time source reading attests
+/// only what was true when it was taken, so it stays current exactly as long
+/// as its own evidence does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum OpenAuthority {
+    /// A real harness event opened or advanced the turn.
+    EventAttested,
+    /// A source reading (a REST observation) reported the turn open, and no
+    /// event has attested the work since.
+    Observed,
 }
 
 /// [`LivenessBasis::max_lifetime_millis_or_untimed`]'s "no timeout" sentinel.
@@ -324,6 +375,7 @@ impl LivenessBasis {
         freshest_open_tool_started_at: Option<Timestamp>,
         idle_via_event: bool,
         max_lifetime_millis: Option<i64>,
+        open_authority: Option<OpenAuthority>,
     ) -> Self {
         Self {
             turn_open,
@@ -333,7 +385,17 @@ impl LivenessBasis {
             freshest_open_tool_started_at: freshest_open_tool_started_at
                 .unwrap_or(last_activity_at),
             max_lifetime_millis_or_untimed: max_lifetime_millis.unwrap_or(UNTIMED),
+            open_authority,
         }
+    }
+
+    /// T19 v3 (Rule 2): how the open turn is attested, or `None` when this
+    /// basis vouches for nothing open. The one fact the `W` classifier needs
+    /// beyond [`Self::category`] — an observation-only assertion is current
+    /// only while its own evidence is, whereas an event-attested one is
+    /// bounded by the adapter's liveness judgment alone (`category`).
+    pub(crate) fn open_authority(&self) -> Option<OpenAuthority> {
+        self.open_authority
     }
 
     /// The one liveness judgment (mirrors the Claude spike's `category(now)`,
