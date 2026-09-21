@@ -152,7 +152,11 @@ final on-screen form.
 
   For a real event, freshness is its local receipt time. For an external state
   observation, freshness is the source-authoritative update time represented by
-  that observation; OpenCode REST uses `SessionInfo.time.updated`. An eligible
+  that observation; OpenCode REST uses `SessionInfo.time.updated`. When one REST
+  response emits several companion facts, every snapshot derived from it uses
+  that same source activity time — receipt time never replaces it. A companion
+  observation whose source provides no activity evidence does not advance
+  freshness at all, though its metadata facts are still delivered. An eligible
   synthetic heartbeat uses its firing time. Enqueue time itself is not session
   activity. If enqueue fails, the adapter stops rather than recording output
   the core never received; already-accepted harness semantics are not rolled

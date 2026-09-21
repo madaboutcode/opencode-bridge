@@ -85,3 +85,73 @@ fn observed_field_variants_carry_the_value_only_for_set() {
     assert!(matches!(set, ObservedField::Set(ref v) if v == "hi"));
     assert!(matches!(clear, ObservedField::Clear));
 }
+
+/// T18: `freshness_at()` is the single place the active window reads an
+/// event's activity basis, and its central guarantee is that the envelope's
+/// receipt time is never substituted for source evidence. Lifecycle kinds
+/// keep their receipt-time basis; every observation-derived kind reports only
+/// what its own source evidenced — `None` included
+/// (`overview.md` R3, `client.md` R1.4).
+#[test]
+fn freshness_at_never_substitutes_receipt_time_for_source_evidence() {
+    let receipt = Timestamp::from_epoch_millis(999);
+    let sourced = Timestamp::from_epoch_millis(10);
+    let envelope = |kind| CanonicalEvent {
+        target: SessionKey::new(1),
+        observed_at: receipt,
+        cause: EventCause::ExternalObservation,
+        kind,
+        turn_epoch: 0,
+    };
+
+    // A lifecycle event's freshness is when the adapter observed it.
+    assert_eq!(
+        envelope(CanonicalEventKind::TurnStarted).freshness_at(),
+        Some(receipt)
+    );
+
+    // An observation reports the source's own activity time...
+    assert_eq!(
+        envelope(CanonicalEventKind::SessionObserved {
+            source_updated_at: sourced,
+            descriptor: DescriptorObservation {
+                wire_title: ObservedField::Keep,
+            },
+            turn: ObservedTurn::NoTurnFact,
+            content: ContentObservation {
+                last_user_prompt: ObservedField::Keep,
+                final_assistant_text: ObservedField::Keep,
+            },
+        })
+        .freshness_at(),
+        Some(sourced)
+    );
+    // ...including when the dependent fetch failed but the session response
+    // itself arrived...
+    assert_eq!(
+        envelope(CanonicalEventKind::SessionObservationUnavailable {
+            source_updated_at: Some(sourced),
+        })
+        .freshness_at(),
+        Some(sourced)
+    );
+    // ...and states the absence explicitly when it did not — never 999.
+    assert_eq!(
+        envelope(CanonicalEventKind::SessionObservationUnavailable {
+            source_updated_at: None,
+        })
+        .freshness_at(),
+        None
+    );
+    assert_eq!(
+        envelope(CanonicalEventKind::SessionMetadataUpdated {
+            source_updated_at: None,
+            title: ObservedField::Keep,
+            model: ObservedField::Keep,
+            usage: ObservedField::Keep,
+        })
+        .freshness_at(),
+        None,
+        "an unevidenced metadata companion must not fall back to receipt time"
+    );
+}

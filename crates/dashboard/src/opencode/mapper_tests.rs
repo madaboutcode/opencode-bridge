@@ -1004,9 +1004,21 @@ fn failed_and_malformed_detail_emit_nothing_and_can_not_clear_text() {
     });
     assert!(matches!(
         output.events.first().map(|event| &event.kind),
-        Some(CanonicalEventKind::SessionObservationUnavailable)
+        Some(CanonicalEventKind::SessionObservationUnavailable { .. })
     ));
     assert_eq!(output.events.len(), 1);
+    // T18: the session response never arrived, so this observation evidences
+    // no activity time at all. Receipt time (this observation's `observed_at`)
+    // must not stand in for it, and no route may be admitted from it.
+    assert_eq!(
+        output.events[0].freshness_at(),
+        None,
+        "an unavailable session response carries no source activity time"
+    );
+    assert!(
+        output.admissions.is_empty(),
+        "an age-unknown observation must never admit a route"
+    );
     assert!(mapper.fence.pending_sweep.is_none());
 
     let before_malformed = format!("{mapper:?}");
@@ -1075,6 +1087,53 @@ fn failed_and_malformed_sweep_preserve_fence_state() {
         cursor: Some("done".to_string()),
     });
     assert_eq!(accepted.events.len(), 2);
+    assert_eq!(
+        accepted.events[0].freshness_at(),
+        Some(time(10)),
+        "a sweep observation reports the session response's own time.updated"
+    );
+    assert_eq!(
+        accepted.events[1].freshness_at(),
+        accepted.events[0].freshness_at(),
+        "one sweep response's metadata companion shares its observation's activity time"
+    );
+}
+
+/// T18 acceptance 3's untracked-route half, at the only site that can admit:
+/// a route the mapper has not admitted yet produces no observation event at
+/// all — `observation_kind`/`metadata_kind` run only for routes already in
+/// the fence — so an age-unknown observation can never be the evidence a
+/// route is admitted from. The one admission request this mapper produces is
+/// the sweep's listing entry, evidenced by that listing's own `time.created`;
+/// the route is observed later, on a response that carries a time.
+#[test]
+fn sweep_admits_an_untracked_route_from_its_listing_time_not_from_an_observation() {
+    let mut mapper = OpenCodeIngressMapper::new();
+    let sweep = mapper.begin_sweep();
+    let output = mapper.map_rest_observation(RestObservation::Sweep {
+        token: sweep,
+        sessions: Ok(vec![info("ses_new", None, None, 10)]),
+        messages: HashMap::from([(
+            "ses_new".to_string(),
+            MessageFetch::Failed(RestFailure::Transport),
+        )]),
+        observed_at: time(999),
+        limit: 500,
+        cursor: None,
+    });
+
+    assert_eq!(output.admissions.len(), 1);
+    assert_eq!(
+        output.admissions[0].created_at,
+        time(100),
+        "the only evidence an admission may rest on is the listing's own time, \
+         never the observation's receipt"
+    );
+    assert!(
+        output.events.is_empty(),
+        "an untracked route produces no observation, so no age-unknown \
+         observation can admit it"
+    );
 }
 
 #[test]
@@ -1087,12 +1146,19 @@ fn message_fetch_failure_maps_keep_for_existing_text() {
         token: detail.token,
         info: Ok(info("ses_a", Some("success"), Some(20), 10)),
         messages: MessageFetch::Failed(RestFailure::Transport),
-        observed_at: time(1),
+        observed_at: time(999),
     });
-    assert!(matches!(
-        output.events.first().map(|event| &event.kind),
-        Some(CanonicalEventKind::SessionObservationUnavailable)
-    ));
+    // T18: the session response itself *did* arrive, so it carries real
+    // harness activity (its own `time.updated`) even though the dependent
+    // message fetch failed — and never the receipt instant, which here is
+    // deliberately much later.
+    match output.events.first().map(|event| &event.kind) {
+        Some(CanonicalEventKind::SessionObservationUnavailable { source_updated_at }) => {
+            assert_eq!(*source_updated_at, Some(time(10)));
+        }
+        other => panic!("expected SessionObservationUnavailable, got {other:?}"),
+    }
+    assert_eq!(output.events[0].freshness_at(), Some(time(10)));
 }
 
 #[test]
@@ -1110,7 +1176,7 @@ fn rest_observation_preserves_source_updated_time_separately_from_receipt_time()
 
     let event = output.events.first().expect("observation event");
     assert_eq!(event.observed_at, time(999));
-    assert_eq!(event.freshness_at(), time(10));
+    assert_eq!(event.freshness_at(), Some(time(10)));
     assert!(matches!(
         event.kind,
         CanonicalEventKind::SessionObserved {
@@ -1118,6 +1184,27 @@ fn rest_observation_preserves_source_updated_time_separately_from_receipt_time()
             ..
         } if source_updated_at == time(10)
     ));
+
+    // T18 acceptance 1/3: the metadata companion derived from this same
+    // response reports the same source activity time as its sibling — one
+    // observation, one activity time — even though its own receipt is 999.
+    let metadata = output
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event.kind,
+                CanonicalEventKind::SessionMetadataUpdated { .. }
+            )
+        })
+        .expect("a metadata companion for the same response");
+    assert_eq!(metadata.observed_at, time(999));
+    assert_eq!(
+        metadata.freshness_at(),
+        Some(time(10)),
+        "the metadata sibling must not re-date the session to the receipt instant"
+    );
+    assert_eq!(metadata.freshness_at(), event.freshness_at());
 }
 
 #[test]
@@ -1314,10 +1401,12 @@ fn detail_refresh_emits_session_metadata_updated_with_typed_model_and_usage() {
         .expect("a SessionMetadataUpdated event must be present");
     match &metadata.kind {
         CanonicalEventKind::SessionMetadataUpdated {
+            source_updated_at,
             title,
             model,
             usage,
         } => {
+            assert_eq!(*source_updated_at, Some(time(10)));
             assert_eq!(*title, ObservedField::Keep);
             assert_eq!(*model, ObservedField::Set("gpt-5.6-sol".to_string()));
             assert_eq!(
@@ -1333,6 +1422,16 @@ fn detail_refresh_emits_session_metadata_updated_with_typed_model_and_usage() {
         }
         other => panic!("expected SessionMetadataUpdated, got {other:?}"),
     }
+    let observation = output
+        .events
+        .iter()
+        .find(|event| matches!(event.kind, CanonicalEventKind::SessionObserved { .. }))
+        .expect("a SessionObserved sibling must be present");
+    assert_eq!(
+        observation.freshness_at(),
+        metadata.freshness_at(),
+        "metadata and observation siblings must share the REST source activity time"
+    );
 }
 
 /// A session response with no `model` yet (opencode's own default JSON
@@ -2569,7 +2668,8 @@ fn reconnect_resync_invalidates_an_older_in_flight_sweep() {
         time(2),
     );
     assert_eq!(resync.events.len(), 2);
-
+    assert_eq!(resync.events[0].freshness_at(), Some(time(10)));
+    assert_eq!(resync.events[1].freshness_at(), Some(time(10)));
     let stale = mapper.map_rest_observation(RestObservation::Sweep {
         token: old_sweep,
         sessions: Ok(vec![info("ses_a", None, None, 1)]),

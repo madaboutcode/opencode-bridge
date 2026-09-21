@@ -87,6 +87,14 @@
 //!   - Emits an absence decision only for the newest, complete, uncapped sweep
 //!     with no newer input or REST response.  A late SSE frame after absence
 //!     can request reconciliation but cannot re-admit the session directly.
+//!   - Every canonical event derived from one REST response reports that
+//!     response's own `SessionInfo.time.updated` as its freshness basis — the
+//!     `SessionObserved` observation and its `SessionMetadataUpdated`
+//!     companion alike (`client.md` R1.4, `overview.md` R3): one observation,
+//!     one activity time. The envelope's `observed_at` stays transport
+//!     receipt, and a session response that never arrived states that absence
+//!     explicitly (`SessionObservationUnavailable` with no source time)
+//!     instead of substituting receipt time for activity.
 //!
 //! EXPECTS:
 //!   - The caller has admitted a session in T04 and binds its native ID to the
@@ -1757,11 +1765,18 @@ impl OpenCodeIngressMapper {
                 session.last_detail_commit = token.operation_seq;
                 session.note_rest_response(Some(token.operation_seq));
                 session.latest_detail = None;
+                // The session response itself never arrived, so this event
+                // has no source activity time to offer: `observed_at` is the
+                // receipt of the *failure*, never harness activity
+                // (`overview.md` R3). The route stays admitted and visibly
+                // unknown (T13c); its freshness simply does not move.
                 return MapperOutput::event(CanonicalEvent {
                     target: session.key,
                     observed_at,
                     cause: EventCause::ExternalObservation,
-                    kind: CanonicalEventKind::SessionObservationUnavailable,
+                    kind: CanonicalEventKind::SessionObservationUnavailable {
+                        source_updated_at: None,
+                    },
                     turn_epoch: session.turn_epoch,
                 });
             }
@@ -2171,13 +2186,26 @@ fn render_action_line(name: &str, input: &Value) -> (String, Option<String>) {
     }
 }
 
+/// Maps one REST response's current session state. `SessionInfo.time.updated`
+/// is the OpenCode source-authoritative activity timestamp (dashboard client
+/// R1.4; overview R3); `observed_at` remains the transport receipt time.
+///
+/// Both this kind and [`metadata_kind`] are derived from the one response the
+/// caller fetched, so both report [`source_activity_at`] as their freshness
+/// basis — one observation, one activity time (T18 acceptance 1).
 fn observation_kind(
     info: &SessionInfo,
     messages: &MessageFetch,
     observed_at: Timestamp,
 ) -> CanonicalEventKind {
     if matches!(messages, MessageFetch::Failed(_)) {
-        return CanonicalEventKind::SessionObservationUnavailable;
+        // The session response *did* arrive, so its own `time.updated` is
+        // real harness activity even though the dependent message fetch
+        // failed: this event carries that time (never the receipt) and
+        // changes only the observation marker.
+        return CanonicalEventKind::SessionObservationUnavailable {
+            source_updated_at: Some(source_activity_at(info)),
+        };
     }
     let (last_user_prompt, final_assistant_text) = match messages {
         MessageFetch::Succeeded(messages) => {
@@ -2222,7 +2250,7 @@ fn observation_kind(
         }
     };
     CanonicalEventKind::SessionObserved {
-        source_updated_at: Timestamp::from_epoch_millis(info.time.updated),
+        source_updated_at: source_activity_at(info),
         descriptor: DescriptorObservation {
             wire_title: observed_text(info.title.as_deref().map(bound_text)),
         },
@@ -2246,8 +2274,16 @@ fn observation_kind(
 /// never something this adapter fails to fetch. `model` is `Keep`, not
 /// `Clear`, when absent — an adapter must not encode "unknown" as proven
 /// absence (design.md's `ObservedField` contract).
+///
+/// T18: this event is derived from the *same* REST response as its sibling
+/// `SessionObserved`, so it carries the very same source activity time —
+/// `SessionInfo.time.updated`, via [`source_activity_at`] — never the
+/// envelope's receipt time. The two events must agree, or the metadata
+/// companion would silently re-date a historical session to "now" the
+/// instant after its truthful sibling dated it correctly.
 fn metadata_kind(info: &SessionInfo) -> CanonicalEventKind {
     CanonicalEventKind::SessionMetadataUpdated {
+        source_updated_at: Some(source_activity_at(info)),
         title: ObservedField::Keep,
         model: match info.model.as_ref() {
             Some(model) => ObservedField::Set(bound_text(&model.id)),
@@ -2261,6 +2297,18 @@ fn metadata_kind(info: &SessionInfo) -> CanonicalEventKind {
             reasoning_tokens: info.tokens.reasoning,
         }),
     }
+}
+
+/// The one REST activity fact this adapter accepts for a session response:
+/// its own `SessionInfo.time.updated` (`docs/specs/dashboard/client.md` R1.4
+/// — "OpenCode REST uses `SessionInfo.time.updated`"; `overview.md` R3 —
+/// "source-authoritative activity time for a state observation"). The field
+/// is required on every session response, so no fallback exists here, and
+/// the envelope's receipt time is never one. `time.idle` stays terminal
+/// *status* evidence for `ClosedNow`'s `status_since` (which falls back to
+/// `time.updated` only for that purpose — see `observation_kind`).
+fn source_activity_at(info: &SessionInfo) -> Timestamp {
+    Timestamp::from_epoch_millis(info.time.updated)
 }
 
 /// T10: identical to `opencode::is_running` — see its doc comment. Both

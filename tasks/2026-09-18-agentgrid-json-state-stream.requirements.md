@@ -72,9 +72,13 @@ a dump of raw OpenCode events or internal Rust structures.
 - R26: Layout entries include nested visible subagents in TUI display order.
 - R27: Hidden inventory records remain available in `inventory` but are absent
 - R28: `inventory.counts` describes all discovered records, including a distinct
-  `unknown` count for unavailable current-turn observations.
-- R29: `layout.counts` uses the same aggregate semantics as the TUI, including
-  live, idle, running, needs-attention, and unknown counts.
+  `unknown` count for unavailable current-turn observations. Its states are
+  computed after the same active-window reclassification used by the TUI; its
+  population includes nested subagent records.
+- R29: `layout.counts` uses the same state and active-window semantics as the
+  TUI, including live, idle, running, needs-attention, and unknown counts. Its
+  population is the top-level rendered tile set, so its totals may differ from
+  `inventory.counts` when subagent children are present (R47).
 
 **2026-09-19 amendment (invariant-rebuild-completion T13c):** The public
 classification and aggregate counts add `unknown` for a session whose
@@ -134,7 +138,9 @@ the implementation schema version is now `3`.
   which ones the default 15-minute TUI would show, their TUI layout order, and
   current aggregate counts.
 - R47: The historical-session regression can be tested by comparing the
-  inventory session age/classification with its layout visibility.
+  inventory session age/classification with its layout visibility; the
+  inventory and layout counts use the same post-window definitions while
+  retaining their distinct populations.
 - R48: A second client can render the TUI's logical project/session layout from
   the snapshot without knowing Rust types or OpenCode wire format.
 - R49: Startup failure, runtime degradation, graceful shutdown, schema version,

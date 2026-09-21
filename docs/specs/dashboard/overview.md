@@ -110,11 +110,12 @@ pointers below for detail this file doesn't carry.
   time for a real harness event, or firing time for an eligible synthetic
   heartbeat. Merely listing, reconciling, or enqueueing an old session is not
   activity and does not refresh it. A session is active if that freshness is
-  within a configurable window, `W`.
+  within a configurable window, `W`. Every surface that reports a session's
+  current classification or counts applies this same freshness window.
 
   Scenario: Given a session's last update arrived 5 minutes ago and `W` is
-  10 minutes, when agentgrid evaluates that session, then it is
-  classified active.
+  10 minutes, when agentgrid evaluates that session for the TUI and JSON
+  output, then both classify it active.
 
 - **R3.1** — `W` defaults to 15 minutes and can be changed from the keyboard
   while agentgrid is running (keys specified in `interactions.md` R8).
@@ -158,13 +159,15 @@ pointers below for detail this file doesn't carry.
   idle — because its subagent's update counts as an update to it; the
   top-level session's own displayed age still reads 88 minutes, not 3.
 
-- **R3.4** — `W` is the sole screen-presence authority, and no attention
-  state overrides it. A session's attention — `Running`, `NeedsYou` of any
-  kind, or `Idle` — is a badge the adapter proposes, never a claim on
-  screen presence: a session renders as a tile only while a snapshot update
+- **R3.4** — `W` is the sole screen-presence and current-classification
+  authority, and no attention state overrides it. A session's attention —
+  `Running`, `NeedsYou` of any kind, or `Idle` — is a badge the adapter
+  proposes, never a claim on screen presence or current counts: a session
+  renders as a tile and is reported as current only while a snapshot update
   for it (or, R3.3, for one of its subagents) is younger than `W`,
   regardless of what its latest badge says. Nothing an adapter reports
-  exempts a session from `W`.
+  exempts a session from `W`; JSON classification, visibility, and aggregate
+  counts use the same post-window result as the TUI.
 
   While a turn evidenced by a real start event remains open, or while an
   open tool call exists, agentgrid publishes a complete synthetic

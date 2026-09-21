@@ -27,6 +27,12 @@
 //!     in this module parses wire text.
 //!   - Missing IDs, terminals, and resolutions remain absent (`Option`, never
 //!     a synthesized value).
+//!   - Every event that can derive from a state observation carries explicit
+//!     source-activity evidence: the source's own activity timestamp, or an
+//!     explicit absence of one. `CanonicalEvent::freshness_at()` returns that
+//!     evidence and never falls back to the envelope's receipt time
+//!     (`observed_at`) for an observation-derived kind — receipt is transport
+//!     fact, not harness activity (`overview.md` R3, `client.md` R1.4).
 //!   - `CanonicalEvent`'s envelope carries only an opaque `SessionKey` and the
 //!     source-neutral `EventCause` (`ExternalEvent`/`ExternalObservation`).
 //!   - Carries an adapter-stamped `turn_epoch` (Invariant 2, T05): a
@@ -222,8 +228,12 @@ pub enum CanonicalEventKind {
     /// The adapter attempted the required current-turn observation but the
     /// response was unavailable. This is deliberately separate from
     /// `SessionObserved`: it changes only the observation marker and never
-    /// invents a turn state.
-    SessionObservationUnavailable,
+    /// invents a turn state. When the session response itself was available,
+    /// `source_updated_at` preserves its activity evidence; `None` means no
+    /// trustworthy source activity time exists.
+    SessionObservationUnavailable {
+        source_updated_at: Option<Timestamp>,
+    },
     TurnStarted,
     ToolStarted {
         id: ToolId,
@@ -256,6 +266,10 @@ pub enum CanonicalEventKind {
     /// fields — never `Phase`/attention (design rule 1): hooks/SSE remain
     /// the sole authority for lifecycle and attention.
     SessionMetadataUpdated {
+        /// Source-reported activity for the observation that produced these
+        /// metadata facts. `None` means the source supplied no activity
+        /// evidence; receipt time must not be used as a substitute.
+        source_updated_at: Option<Timestamp>,
         title: ObservedField<String>,
         model: ObservedField<String>,
         usage: ObservedField<Usage>,
@@ -285,15 +299,28 @@ pub struct CanonicalEvent {
 }
 
 impl CanonicalEvent {
-    /// The timestamp the dashboard's active window may treat as fresh.
-    /// State observations preserve their source's activity time; accepted
-    /// lifecycle events are fresh when the adapter observed them.
-    pub fn freshness_at(&self) -> Timestamp {
+    /// The timestamp the dashboard's active window may treat as fresh, or
+    /// `None` when this event carries no trustworthy source activity time.
+    ///
+    /// An observation-derived event preserves the activity time its source
+    /// reported — for OpenCode REST that is the session response's own
+    /// `SessionInfo.time.updated` (dashboard client R1.4; overview R3) — or
+    /// states explicitly that its source evidenced none, in which case
+    /// `self.observed_at` (the envelope's receipt instant) must never stand
+    /// in for it. Accepted lifecycle events are fresh when the adapter
+    /// observed them.
+    pub fn freshness_at(&self) -> Option<Timestamp> {
         match &self.kind {
             CanonicalEventKind::SessionObserved {
                 source_updated_at, ..
+            } => Some(*source_updated_at),
+            CanonicalEventKind::SessionObservationUnavailable { source_updated_at } => {
+                *source_updated_at
+            }
+            CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at, ..
             } => *source_updated_at,
-            _ => self.observed_at,
+            _ => Some(self.observed_at),
         }
     }
 }

@@ -249,8 +249,11 @@ paths from its parent's crossed path, refresh, and emit up to two
 `SessionMetadataUpdated` companions (the target's own, and — for a
 subagent — its parent's usage rollup), each tagged `EventCause::
 ExternalObservation` and gated on `ClaudeTranscriptState::is_tracked` so a
-session with no transcript involvement never gets a companion at all. Skips
-entirely on `SubagentStop`/`SessionEnd` (design rule 4).
+session with no transcript involvement never gets a companion at all. These
+transcript companions carry explicit no-activity evidence: a file re-read
+receipt is transport timing, not proof of harness activity, so it never
+advances active-window freshness. Skips entirely on
+`SubagentStop`/`SessionEnd` (design rule 4).
 
 ### `ClaudeAdapter` — `mod.rs`
 
@@ -284,9 +287,11 @@ entirely on `SubagentStop`/`SessionEnd` (design rule 4).
   rather than terminating the adapter (`FALLBACK-OK` cited at the call sites
   in `state.rs`).
 - The five-minute staleness recommendation from the original spike is
-  provisional. This module records local receipt time in `last_updated` and
-  leaves active-window reclassification to the core; it does not invent
-  adapter-side expiry or removal. Final policy remains deferred (R17).
+  provisional. Primary hook events use their local receipt time as activity
+  evidence, while transcript metadata companions carry no activity evidence;
+  active-window reclassification remains owned by the core. This module does
+  not invent adapter-side expiry or removal. Final policy remains deferred
+  (R17).
 - `Notification`'s three attention-worthy sub-types (`idle_prompt`,
   `permission_prompt`, `agent_needs_input`) are mapped to distinct
   `NeedsKind` values — `Nudge`, `Permission`, and `Question` respectively

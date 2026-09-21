@@ -65,6 +65,7 @@ pub(crate) fn should_emit(previous: Option<&SnapshotCore>, next: &SnapshotCore) 
 mod tests {
     use super::*;
     use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
+    use crate::json_stream::dto::SessionState;
     use crate::naming::{LiveSession, NamingClaimMap};
     use crate::shell::window::Window;
     use crate::snapshot::{
@@ -535,6 +536,130 @@ mod tests {
         assert!(
             should_emit(Some(&prev), &next),
             "a session aging past the active-window cutoff must trigger emission"
+        );
+    }
+
+    #[test]
+    fn r47_window_demotion_agrees_between_inventory_and_layout_projections() {
+        let now = Timestamp::from_epoch_millis(1_000_000);
+        // Older than the 15-minute window: the finding's historical session.
+        let old_activity = Timestamp::from_epoch_millis(1_000_000 - 16 * 60_000);
+        // The positive control: a genuine wait inside the window.
+        let recent_activity = Timestamp::from_epoch_millis(1_000_000 - 60_000);
+
+        let sessions = vec![
+            session(
+                OPENCODE,
+                "historical",
+                "/tmp/proj",
+                None,
+                AttentionState::NeedsYou {
+                    kind: NeedsKind::Nudge,
+                    turn_ended: old_activity,
+                },
+                100,
+                old_activity.epoch_millis(),
+            ),
+            session(
+                OPENCODE,
+                "recent",
+                "/tmp/proj",
+                None,
+                AttentionState::NeedsYou {
+                    kind: NeedsKind::Nudge,
+                    turn_ended: recent_activity,
+                },
+                100,
+                recent_activity.epoch_millis(),
+            ),
+            // A nested subagent child — the population the two projections
+            // are allowed to disagree about (R28/R29). Deliberately a waiting
+            // child, not a running one: `reclassify`'s R6 promotion raises a
+            // parent with a running child to `Running`, which would mask the
+            // parent's own badge this test is about.
+            session(
+                OPENCODE,
+                "child",
+                "/tmp/proj",
+                Some("recent"),
+                AttentionState::NeedsYou {
+                    kind: NeedsKind::Nudge,
+                    turn_ended: recent_activity,
+                },
+                100,
+                recent_activity.epoch_millis(),
+            ),
+        ];
+        let naming = naming_for(&sessions);
+        let snapshot = core(sessions, &naming, Window::Minutes(15), &hs(), now);
+
+        let inventory = |id: &str| {
+            snapshot
+                .inventory
+                .sessions
+                .iter()
+                .find(|entry| entry.id == format!("opencode:{id}"))
+                .unwrap_or_else(|| panic!("no inventory record for {id}"))
+        };
+
+        // R47, first half: truthful old age demotes to Idle and stops being
+        // visible in the inventory projection — with no admission filter and
+        // no second classifier, just the one window reclassification.
+        let historical = inventory("historical");
+        assert_eq!(historical.classification.state, SessionState::Idle);
+        assert!(
+            !historical.classification.visible,
+            "a window-demoted historical session must not be visible"
+        );
+        assert_eq!(
+            historical.last_activity_at, old_activity,
+            "the record keeps the source activity time it was given"
+        );
+        assert_eq!(
+            snapshot.inventory.counts.idle, 1,
+            "the demoted record is still admitted and counted as Idle"
+        );
+
+        // R47, positive control: recent activity is untouched.
+        let recent = inventory("recent");
+        assert_eq!(recent.classification.state, SessionState::NeedsYou);
+        assert!(recent.classification.visible);
+
+        // The layout projection agrees on the demotion: the historical record
+        // has no tiled row, and the project that survives carries only the
+        // recent session (with its nested child).
+        assert_eq!(snapshot.layout.projects.len(), 1);
+        let project = &snapshot.layout.projects[0];
+        assert_eq!(
+            project
+                .sessions
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["opencode:recent"],
+            "only the in-window session is rendered"
+        );
+        assert_eq!(project.sessions[0].state, SessionState::NeedsYou);
+        assert_eq!(
+            project.sessions[0].subagents.len(),
+            1,
+            "the nested child renders with its parent, not as a tiled row"
+        );
+
+        // Counts stay consistent under their distinct populations: the
+        // inventory counts every discovered record (3, including the child),
+        // the layout counts the top-level tiled population (2). The same
+        // window definitions, different populations — never asserted equal.
+        assert_eq!(snapshot.inventory.counts.sessions, 3);
+        assert_eq!(snapshot.inventory.counts.needs_you, 2);
+        assert_eq!(snapshot.inventory.counts.running, 0);
+        assert_eq!(snapshot.layout.counts.sessions, 2);
+        assert_eq!(snapshot.layout.counts.needs_you, 1);
+        assert_eq!(snapshot.layout.counts.idle, 1);
+        assert_eq!(snapshot.layout.counts.running, 0);
+        assert_ne!(
+            snapshot.inventory.counts.sessions, snapshot.layout.counts.sessions,
+            "the nested child is counted by the inventory only"
         );
     }
 

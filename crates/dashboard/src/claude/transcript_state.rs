@@ -201,13 +201,12 @@ impl ClaudeTranscriptState {
     /// `key` — its own reader, a subagent sidecar title, or at least one
     /// child's rolled-up usage. The mapper uses this to skip emitting a
     /// `SessionMetadataUpdated` for a session with no transcript involvement
-    /// at all: such an event would carry `Keep` on every field, and while
-    /// the shared reducer would correctly treat it as no semantic change
-    /// (design rule 2 is unaffected either way), it would still needlessly
-    /// republish that session's snapshot on every single hook event
-    /// (`CanonicalEvent::freshness_at` advances on `observed_at` alone for
-    /// this event kind) — pure noise for the common case of a session this
-    /// design never touches at all.
+    /// at all: such an event would carry `Keep` on every field, and a
+    /// transcript companion evidences no source activity — so the shared
+    /// reducer treats it as no semantic change (design rule 2 is unaffected
+    /// either way) and it moves neither window freshness nor the lease.
+    /// Emitting it would be a guaranteed no-op: pure noise for the common
+    /// case of a session this design never touches at all.
     pub(crate) fn is_tracked(&self, key: SessionKey) -> bool {
         self.readers.contains_key(&key)
             || self.subagent_titles.contains_key(&key)

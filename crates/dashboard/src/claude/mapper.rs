@@ -31,6 +31,12 @@
 //!     keep an unchanged re-observation from renewing a session's liveness
 //!     lease (design rule 2); this module only has to tag the cause
 //!     correctly and fold usage idempotently (see `transcript_state.rs`).
+//!     Those companions also carry **no activity evidence at all**
+//!     (`source_updated_at: None`): a transcript file's re-read receipt is
+//!     transport timing, not proof the session did anything, so it can
+//!     neither advance active-window freshness nor be presented as the
+//!     session's activity time. The metadata facts themselves are still
+//!     delivered — the reducer writes title/model/usage regardless.
 //!   - `transcript_path` is opened only on `SessionStart`/`SubagentStart`
 //!     (the only two events it ever crosses on, `claude.md` R14) and only to
 //!     learn title/model/token-count facts — never message text, tool
@@ -1001,7 +1007,9 @@ impl ClaudeIngressMapper {
     /// Builds and hands off one `SessionMetadataUpdated` for `target` from
     /// its current transcript-derived state, whatever that currently is —
     /// `Keep` on every field when `target` has no reader (or no fact yet),
-    /// which the shared reducer already treats as a semantic no-op.
+    /// which the shared reducer already treats as a semantic no-op. Transcript
+    /// metadata carries no activity timestamp: a transcript re-read receipt
+    /// is transport evidence, not proof that the session was active.
     fn emit_metadata<S, F>(
         &mut self,
         registry: &mut SessionRegistry,
@@ -1016,6 +1024,7 @@ impl ClaudeIngressMapper {
         F: FnMut(SessionEvent) -> Result<(), SinkClosed>,
     {
         let kind = CanonicalEventKind::SessionMetadataUpdated {
+            source_updated_at: None,
             title: observed_field(self.transcripts.title(target).map(str::to_owned)),
             model: observed_field(self.transcripts.model(target).map(str::to_owned)),
             usage: observed_field(self.transcripts.usage_for(target)),

@@ -1144,6 +1144,31 @@ async fn initial_resync_admits_preexisting_session_before_sse() {
         panic!("initial resync must publish a snapshot");
     };
     assert_eq!(snapshot.session_id, SessionId::new(KIND, "cold"));
+    // T18: the cold-start resync is the reported defect's own path. Every
+    // event it emits derives from the one REST response, so **every** snapshot
+    // it publishes — not merely the first — must report the server's own
+    // `time.updated`. Pre-fix the metadata companion fell back to its receipt
+    // instant, so the sibling snapshot that follows this one carried the
+    // fabricated "active now" value that made historical sessions render.
+    let source_time = Timestamp::from_epoch_millis(10);
+    let mut published = vec![snapshot];
+    while let Ok(event) = rx.try_recv() {
+        if let SessionEvent::Snapshot(snapshot) = event {
+            published.push(snapshot);
+        }
+    }
+    assert!(
+        published.len() >= 2,
+        "the resync's metadata companion must publish too, or this test would \
+         not cover the timestamp it used to falsify"
+    );
+    for snapshot in &published {
+        assert_eq!(
+            snapshot.last_updated, source_time,
+            "every cold-start snapshot must report the server's own activity time, \
+             never the observation's receipt instant"
+        );
+    }
     assert!(shared.lock().mapper.key_for_native("cold").is_some());
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while sse_hits.load(Ordering::SeqCst) < 1 {

@@ -1430,6 +1430,117 @@ fn parent_rollup_renews_liveness_on_real_change_but_not_on_an_unchanged_reread()
     );
 }
 
+/// T18 (addendum inheritance condition 5): the Claude metadata *producer*'s
+/// own pin, directly at the mapper — a shared-event or machine-level test
+/// does not discharge this. A transcript companion is an
+/// `ExternalObservation` whose source is a file re-read, and a re-read
+/// receipt is transport timing, not proof of harness activity: the companion
+/// therefore carries explicit no-activity evidence, so receipt time can never
+/// become the session's activity time (`overview.md` R3, `client.md` R1.4).
+/// The same companion must still deliver its metadata facts.
+///
+/// The parent's age is established by a real hook event (receipt 1_000), then
+/// a later transcript re-read at receipt 600_000 changes its rolled-up usage.
+/// The fact must land and the age must not move; pre-fix, the companion's
+/// receipt time overwrote the parent's truthful freshness.
+#[test]
+fn transcript_metadata_companion_delivers_facts_without_substituting_receipt_time() {
+    let mut mapper = ClaudeIngressMapper::new();
+    let mut registry = SessionRegistry::new();
+    bind_top(&mut mapper, &mut registry);
+    let mut shell = PublicationShell::new(GenericSink);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut event_sink = HandoffSink {
+        events: events.clone(),
+        fail: false,
+    };
+    let now = Instant::now();
+
+    // A real hook event is genuine activity evidence: receipt time *is* the
+    // freshness basis here (overview.md R3's "local receipt time for a real
+    // harness event"), and it stays so after the re-read below.
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &envelope(
+                ClaudeEvent::UserPromptSubmit {
+                    prompt: "go".to_owned(),
+                },
+                1_000,
+            ),
+            now,
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    assert_eq!(
+        snapshot_for(&events, "top").last_updated,
+        Timestamp::from_epoch_millis(1_000),
+        "a real hook event establishes freshness from its own receipt time"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let parent_transcript = dir.path().join("top.jsonl");
+    std::fs::write(&parent_transcript, "").unwrap();
+    let subagents_dir = dir.path().join("top").join("subagents");
+    std::fs::create_dir_all(&subagents_dir).unwrap();
+    let child_transcript = subagents_dir.join("agent-worker.jsonl");
+
+    bind_child(&mut mapper, &mut registry, "worker");
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &envelope(
+                ClaudeEvent::SubagentStart {
+                    agent_id: "worker".to_owned(),
+                    agent_type: None,
+                    agent_prompt: None,
+                    transcript_path: Some(parent_transcript.to_str().unwrap().to_owned()),
+                },
+                1_100,
+            ),
+            now,
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+    // The SubagentStart companion established no new parent fact, so with no
+    // source activity evidence it must publish nothing and date nothing.
+    assert_eq!(
+        snapshot_for(&events, "top").last_updated,
+        Timestamp::from_epoch_millis(1_000),
+        "a companion carrying no source activity must not advance the parent's freshness"
+    );
+
+    std::fs::write(
+        &child_transcript,
+        "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"model\":\"x\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n",
+    )
+    .unwrap();
+    mapper
+        .map_and_publish(
+            &mut registry,
+            &mut shell,
+            &pre("Bash", "call-1", None, Some("worker"), "{}", 600_000),
+            now,
+            &mut |event| event_sink.enqueue(event),
+        )
+        .unwrap();
+
+    let parent = snapshot_for(&events, "top");
+    assert_eq!(
+        parent.usage.map(|usage| usage.input_tokens),
+        Some(10),
+        "the transcript companion must still deliver its metadata facts"
+    );
+    assert_eq!(
+        parent.last_updated,
+        Timestamp::from_epoch_millis(1_000),
+        "a transcript re-read receipt (600_000) must never replace the parent's \
+         evidenced activity time with a receipt time"
+    );
+}
+
 /// Invariant 2 (T05): a stale-epoch event delivered to the registry after a
 /// later turn has already started is rejected, not applied and left to
 /// self-correct on the next real event. Simulates the concurrent hook

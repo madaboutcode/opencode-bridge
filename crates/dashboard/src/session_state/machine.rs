@@ -139,7 +139,9 @@
 //!     no-op; an `ExternalObservation` advances it only when application
 //!     changes state; only a real semantic/lifecycle change updates
 //!     `last_semantic_change_at`. A newer authoritative source timestamp can
-//!     publish freshness without advancing either marker.
+//!     publish freshness without advancing either marker, while an
+//!     observation carrying no source activity evidence leaves freshness
+//!     unchanged.
 //!   - Liveness lease (`tasks/2026-09-10-liveness-lease-implementation.plan.md`,
 //!     narrowed by `tasks/2026-09-16-session-metadata/design.md` rule 2):
 //!     `last_activity_at` is renewed by every accepted `ExternalEvent`,
@@ -813,11 +815,19 @@ impl SessionMachine {
         }
         self.state.current_turn_epoch = self.state.current_turn_epoch.max(event.turn_epoch);
 
-        let incoming_freshness = event.freshness_at();
-        let freshness_advanced = incoming_freshness > self.state.freshness_at;
-        if freshness_advanced {
-            self.state.freshness_at = incoming_freshness;
-        }
+        // The event's own source-activity evidence, if it has any: an
+        // observation that established no trustworthy source time (`None`)
+        // leaves `freshness_at` exactly where it was. This is the
+        // long-standing monotonic rule with the one shape change T18 makes —
+        // no harness policy enters here, and `observed_at` still drives
+        // every lease/eligibility judgment below.
+        let freshness_advanced = match event.freshness_at() {
+            Some(incoming_freshness) if incoming_freshness > self.state.freshness_at => {
+                self.state.freshness_at = incoming_freshness;
+                true
+            }
+            _ => false,
+        };
         let was_eligible = self.state.heartbeat_eligible(event.observed_at);
         let outcome = self.reduce(event.kind, event.observed_at);
         let activity_advanced = match event.cause {
@@ -936,7 +946,9 @@ impl SessionMachine {
                 turn,
                 content,
             } => self.on_session_observed(descriptor, turn, content),
-            CanonicalEventKind::SessionObservationUnavailable => {
+            CanonicalEventKind::SessionObservationUnavailable {
+                source_updated_at: _,
+            } => {
                 if self.state.observation == ObservationStatus::Unavailable {
                     ReduceOutcome::unchanged()
                 } else {
@@ -963,6 +975,7 @@ impl SessionMachine {
                 self.on_human_attention_resolved(related_tool)
             }
             CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: _,
                 title,
                 model,
                 usage,

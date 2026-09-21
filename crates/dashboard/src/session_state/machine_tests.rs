@@ -106,7 +106,12 @@ fn unavailable_observation_is_visible_until_current_turn_evidence_arrives() {
 
     machine.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
     let unknown = machine.apply(
-        observation(1, CanonicalEventKind::SessionObservationUnavailable),
+        observation(
+            1,
+            CanonicalEventKind::SessionObservationUnavailable {
+                source_updated_at: None,
+            },
+        ),
         now,
     );
     let unknown_projection = expect_snapshot(unknown.publication);
@@ -122,6 +127,7 @@ fn unavailable_observation_is_visible_until_current_turn_evidence_arrives() {
     let metadata = machine.apply(
         ev(
             CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: None,
                 title: ObservedField::Keep,
                 model: ObservedField::Keep,
                 usage: ObservedField::Keep,
@@ -171,6 +177,68 @@ fn unavailable_observation_is_visible_until_current_turn_evidence_arrives() {
         AttentionState::Idle { .. }
     ));
 }
+
+/// T18 acceptance 3 (`SessionObservationUnavailable`'s two sub-cases, tracked
+/// route). The event's freshness basis is exactly what its own REST response
+/// evidenced: a session response that *did* arrive supplies its
+/// `time.updated`, and a response that never arrived supplies nothing —
+/// `observed_at` is the receipt of either one, and is never activity.
+#[test]
+fn unavailable_observation_advances_freshness_only_when_its_response_evidenced_a_time() {
+    let now = Instant::now();
+    let far_future = MAX_LIFETIME_MILLIS + 1000;
+
+    // (i) `info` itself unavailable: no source activity time exists, so the
+    // session's freshness must not move at all. The receipt cannot stand in.
+    let mut m = fresh_machine();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let absent = m.apply(
+        observation(
+            far_future,
+            CanonicalEventKind::SessionObservationUnavailable {
+                source_updated_at: None,
+            },
+        ),
+        now,
+    );
+    let absent_projection = expect_snapshot(absent.publication);
+    assert_eq!(
+        absent_projection.observation,
+        ObservationStatus::Unavailable,
+        "the tracked route still follows T13c's explicit unknown policy"
+    );
+    assert_eq!(
+        absent_projection.freshness_at,
+        ts(0),
+        "a failure's receipt time must never become the session's activity time"
+    );
+    assert_eq!(
+        last_activity_at(&m),
+        ts(far_future),
+        "the liveness lease still reads the envelope's receipt instant — \
+         observed_at keeps its own meaning"
+    );
+
+    // (ii) `info` present, its dependent message fetch failed: the response's
+    // own activity time is real and must be used, not the receipt.
+    let mut m = fresh_machine();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+    let evidenced = m.apply(
+        observation(
+            999,
+            CanonicalEventKind::SessionObservationUnavailable {
+                source_updated_at: Some(ts(10)),
+            },
+        ),
+        now,
+    );
+    assert_eq!(
+        expect_snapshot(evidenced.publication).freshness_at,
+        ts(10),
+        "the session response's own time.updated is the activity time, not receipt 999"
+    );
+}
+
 /// Scenario 1: parallel tools a/b — terminal a leaves b open and Running.
 /// Containment (`tasks/2026-09-14-invariant-rebuild/design.md`) changes the
 /// second half: a whole-turn terminal now drops every open tool by
@@ -1285,7 +1353,12 @@ fn tool_progressed_never_mutates_state_known_or_unknown_id() {
     assert!(!known.semantic_change);
 
     m.apply(
-        observation(2, CanonicalEventKind::SessionObservationUnavailable),
+        observation(
+            2,
+            CanonicalEventKind::SessionObservationUnavailable {
+                source_updated_at: None,
+            },
+        ),
         now,
     );
     let unknown = m.apply(
@@ -2574,6 +2647,7 @@ fn session_metadata_updated_sets_facts_without_touching_attention_or_phase() {
     let t = m.apply(
         ev(
             CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: None,
                 title: ObservedField::Set("My Session".to_string()),
                 model: ObservedField::Set("claude-opus".to_string()),
                 usage: ObservedField::Set(usage),
@@ -2587,6 +2661,11 @@ fn session_metadata_updated_sets_facts_without_touching_attention_or_phase() {
     assert_eq!(p.wire_title.as_deref(), Some("My Session"));
     assert_eq!(p.model.as_deref(), Some("claude-opus"));
     assert_eq!(p.usage, Some(usage));
+    assert_eq!(
+        p.freshness_at,
+        ts(0),
+        "transcript-style metadata with no source activity must not use receipt time"
+    );
     match p.attention {
         AttentionState::Running { turn_started, .. } => {
             assert_eq!(
@@ -2615,6 +2694,7 @@ fn session_metadata_updated_keep_preserves_and_clear_removes() {
     m.apply(
         ev(
             CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: None,
                 title: ObservedField::Set("title".to_string()),
                 model: ObservedField::Set("model-a".to_string()),
                 usage: ObservedField::Set(usage),
@@ -2627,6 +2707,7 @@ fn session_metadata_updated_keep_preserves_and_clear_removes() {
     let t2 = m.apply(
         ev(
             CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: None,
                 title: ObservedField::Keep,
                 model: ObservedField::Clear,
                 usage: ObservedField::Keep,
@@ -2648,6 +2729,7 @@ fn session_metadata_updated_keep_preserves_and_clear_removes() {
     let t3 = m.apply(
         ev(
             CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: None,
                 title: ObservedField::Keep,
                 model: ObservedField::Keep,
                 usage: ObservedField::Keep,
@@ -2663,11 +2745,11 @@ fn session_metadata_updated_keep_preserves_and_clear_removes() {
 }
 
 /// Design rule 2: a `SessionMetadataUpdated` `ExternalObservation` that
-/// establishes no fact (all `Keep`) must not renew the activity lease, even
-/// though it still advances window freshness (a later `observed_at` than
-/// anything seen so far). This is the exact scenario rule 2 exists to stop:
-/// a transcript re-read on a session nobody is running anymore must not hand
-/// it a fresh `MAX_LIFETIME` extension off stale bytes.
+/// establishes no fact (all `Keep`) must not renew the activity lease or
+/// advance window freshness without explicit source activity evidence. This is
+/// the exact scenario rule 2 exists to stop: a transcript re-read on a
+/// session nobody is running anymore must not hand it a fresh
+/// `MAX_LIFETIME` extension off stale bytes.
 #[test]
 fn session_metadata_observation_that_changes_nothing_does_not_renew_lease() {
     let mut m = fresh_machine();
@@ -2680,6 +2762,7 @@ fn session_metadata_observation_that_changes_nothing_does_not_renew_lease() {
         observation(
             far_future,
             CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: None,
                 title: ObservedField::Keep,
                 model: ObservedField::Keep,
                 usage: ObservedField::Keep,
@@ -2694,6 +2777,11 @@ fn session_metadata_observation_that_changes_nothing_does_not_renew_lease() {
     );
     assert!(!t2.semantic_change);
     assert_eq!(
+        m.state.freshness_at,
+        ts(0),
+        "receipt time must not become freshness for an un-timestamped metadata observation"
+    );
+    assert_eq!(
         t2.activity_revision, t1.activity_revision,
         "activity_revision must not move on a non-advancing observation"
     );
@@ -2703,18 +2791,15 @@ fn session_metadata_observation_that_changes_nothing_does_not_renew_lease() {
         "TARGET rule 2: the lease must not renew off a metadata re-observation \
          that established no fact"
     );
-
-    // The observation's own (later) timestamp must not itself manufacture a
-    // machine-time demotion to the generic Idle fallback -- the published
-    // attention must still read exactly what the last real event judged.
-    let p2 = expect_snapshot(t2.publication);
-    match p2.attention {
-        AttentionState::Running { turn_started, .. } => assert_eq!(turn_started, ts(0)),
-        other => panic!(
-            "a non-renewing observation must not demote a live turn to {other:?} \
-             at machine/apply time -- that is shell::reclassify's job alone"
-        ),
-    }
+    // This observation establishes no fact and evidences no source activity,
+    // so it is now entirely silent: pre-T18 its receipt time advanced window
+    // freshness and republished the session on every transcript re-read. The
+    // "must not manufacture a machine-time demotion" hazard that guard
+    // covered is gone by construction once nothing is published at all.
+    assert!(
+        matches!(t2.publication, Publication::Silent),
+        "an observation with no fact and no source activity must publish nothing"
+    );
 
     // A real, later wall-clock query (mirroring shell::reclassify) still
     // correctly reads the session as stale -- rule 2 stops the metadata
@@ -2740,6 +2825,7 @@ fn session_metadata_observation_with_semantic_change_still_renews_lease() {
         observation(
             100,
             CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: None,
                 title: ObservedField::Keep,
                 model: ObservedField::Set("claude-opus".to_string()),
                 usage: ObservedField::Keep,
@@ -2750,6 +2836,70 @@ fn session_metadata_observation_with_semantic_change_still_renews_lease() {
     assert!(t2.semantic_change);
     assert!(t2.activity_advanced);
     assert_eq!(last_activity_at(&m), ts(100));
+}
+
+/// T18 acceptance 2: `observed_at` keeps its meaning. One metadata
+/// observation carries two independent time facts and each keeps its own
+/// authority — window freshness follows the source's activity time
+/// (`client.md` R1.4's `SessionInfo.time.updated`), while the liveness lease
+/// and eligibility keep reading the envelope's receipt instant. Neither
+/// substitutes for the other, and a companion with no source activity
+/// evidence moves neither.
+#[test]
+fn metadata_observation_freshness_follows_source_time_while_lease_follows_receipt() {
+    let mut m = fresh_machine();
+    let now = Instant::now();
+    m.apply(ev(CanonicalEventKind::TurnStarted, 0), now);
+
+    // Receipt 999, source activity 10 — deliberately far apart so a
+    // substitution either way is unmistakable.
+    let observed = m.apply(
+        observation(
+            999,
+            CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: Some(ts(10)),
+                title: ObservedField::Set("My Session".to_string()),
+                model: ObservedField::Keep,
+                usage: ObservedField::Keep,
+            },
+        ),
+        now,
+    );
+    let p = expect_snapshot(observed.publication);
+    assert_eq!(
+        p.wire_title.as_deref(),
+        Some("My Session"),
+        "the metadata facts still land"
+    );
+    assert_eq!(
+        p.freshness_at,
+        ts(10),
+        "window freshness reports the source's activity time, not receipt 999"
+    );
+    assert_eq!(
+        last_activity_at(&m),
+        ts(999),
+        "the liveness lease still reads the envelope's receipt instant"
+    );
+
+    // A companion that evidences no activity time leaves freshness exactly
+    // where the previous observation put it, and publishes nothing.
+    let later = MAX_LIFETIME_MILLIS + 9000;
+    let silent = m.apply(
+        observation(
+            later,
+            CanonicalEventKind::SessionMetadataUpdated {
+                source_updated_at: None,
+                title: ObservedField::Keep,
+                model: ObservedField::Keep,
+                usage: ObservedField::Keep,
+            },
+        ),
+        now,
+    );
+    assert!(matches!(silent.publication, Publication::Silent));
+    assert_eq!(m.state.freshness_at, ts(10));
+    assert_eq!(last_activity_at(&m), ts(999));
 }
 
 /// Same claim as the sibling test above (rule 2's narrowing is conditional,
