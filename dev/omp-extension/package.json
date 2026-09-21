@@ -1,0 +1,11 @@
+{
+  "name": "agentgrid-relay",
+  "version": "0.1.0",
+  "description": "Streams omp execution events to agentgrid dashboard over a unix socket",
+  "omp": {
+    "extensions": ["./agentgrid-relay.ts"]
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "latest"
+  }
+}

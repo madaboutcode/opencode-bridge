@@ -4,11 +4,11 @@
 # Where release binaries get installed. Override with `make install PREFIX=/usr/local/bin`.
 PREFIX ?= $(HOME)/.local/bin
 
-.PHONY: help build release install test clippy fmt fmt-fix clean
+.PHONY: help build release install test clippy fmt fmt-fix clean e2e-historical
 
 help: ## Show this help (default target)
 	@echo "Targets:"
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
 
 build: ## Debug build of all crates
 	cargo build --workspace
@@ -35,3 +35,7 @@ fmt-fix: ## Apply formatting
 
 clean: ## Remove build artifacts
 	cargo clean
+
+e2e-historical: ## Run the intentionally-red historical-session production-binary gate
+	cargo build -p dashboard --bin agentgrid
+	python3 dev/e2e/historical_session.py

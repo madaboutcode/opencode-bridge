@@ -17,6 +17,7 @@ Cargo.lock.bak
 *~
 
 # Tooling caches
+__pycache__/
 .cargo/
 .clippy.toml.bak
 rustfmt.toml.bak
