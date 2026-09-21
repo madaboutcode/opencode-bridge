@@ -75,6 +75,11 @@ distinction this fix introduces must survive Invariant 4's rewrite of how/when
    positive direction is unstated in `overview.md`.)
 7. Retest evidence, recorded in the gate report: the deterministic lane's exact test names and
    results, and the live lane's observations and caveat.
+8. `docs/specs/CLAUDE.md` — **only if** the new R-number for the explicit `unknown` state makes the
+   R-number allocation table's `visuals.md` row stale (it currently lists `R6, R6.1-R6.3, R6.7,
+   R6.8`), update that row to match. That table is the spec set's own convention index and is
+   otherwise out of scope; if the new number needs no table change, leave the file untouched and say
+   so in the gate report.
 
 **must not touch** — every requirement that describes the Claude heartbeat or the lease
 (`docs/specs/dashboard/claude.md` R16/R17, `visuals.md` R6.9's *stale* badge text as it concerns
@@ -119,7 +124,8 @@ spec write). `make build && make test && make clippy && make fmt` must stay clea
 
 1. All six spec items are fixed, each with the code path that justifies it, no R-number renumbered,
    no 4b-scope text altered.
-2. Every change is limited to the four named spec files plus the gate report.
+2. Every change is limited to the four named spec files, `docs/specs/CLAUDE.md`'s allocation row only
+   if item 8 requires it, and the gate report.
 3. The deterministic lane's six tests are recorded by name with results, all passing.
 4. The live lane's raw observations are pasted, with the caveat and the counts from the final record.
 5. Nothing in the diff asserts a claim the code cannot support — in particular the unknown-state
