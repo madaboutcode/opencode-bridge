@@ -1461,20 +1461,27 @@ fn resolve_project_id<R: DirResolver>(
 }
 
 /// The divergence checker's **read-only diagnostic** classification of one
-/// `GET /session/{id}/message?limit=1` probe: non-terminal REST evidence (a
-/// newest user message, a still-streaming assistant message, or nothing at
-/// all) versus a terminal assistant message. It exists solely to feed
+/// `GET /session/{id}/message?limit=1` probe. It consumes the same single
+/// typed reading as the ingest path (`opencode_client::latest_turn_evidence`,
+/// T19 v3 Rule 1) and attests a turn the same way the mapper does
+/// (`mapper::observation_kind`): only [`LatestTurnEvidence::UnfinishedAssistant`]
+/// is the wire attesting an open turn, and only
+/// [`LatestTurnEvidence::FinishedAssistant`] attests a finished one. An
+/// unattested reading — a newest non-assistant message, or an empty history —
+/// establishes nothing and becomes an unavailable observation whose `basis`
+/// names the shape seen, never a fabricated `Running`. It exists solely to feed
 /// `CheckerRestObservation` into the checker's comparison log; it decides no
-/// turn and attests nothing to `session_state` — the *turn* decision is the
-/// mapper's (`mapper::observation_kind`, T19 v3 Rule 1), which no longer shares
-/// this bias. Kept deliberately unchanged because the checker is a read-only
-/// instrument whose deletion T14 owns.
+/// turn and attests nothing to `session_state`.
 fn checker_probe_turn(messages: &[Message]) -> CheckerRestObservation {
     match opencode_client::latest_turn_evidence(messages) {
         LatestTurnEvidence::FinishedAssistant => CheckerRestObservation::Finished,
-        LatestTurnEvidence::UnfinishedAssistant
-        | LatestTurnEvidence::NonAssistantMessage
-        | LatestTurnEvidence::Absent => CheckerRestObservation::Running,
+        LatestTurnEvidence::UnfinishedAssistant => CheckerRestObservation::Running,
+        LatestTurnEvidence::NonAssistantMessage => CheckerRestObservation::Unavailable(
+            "latest-message probe: newest message is not an assistant message",
+        ),
+        LatestTurnEvidence::Absent => {
+            CheckerRestObservation::Unavailable("latest-message probe: empty history")
+        }
     }
 }
 

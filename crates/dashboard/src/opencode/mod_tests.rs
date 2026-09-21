@@ -124,6 +124,38 @@ fn finished_messages(text: &str) -> Vec<Message> {
     ]
 }
 
+/// A single still-streaming assistant message (no `finish`, no `error`): the
+/// one wire reading `latest_turn_evidence` attests as an open turn (T19 v3
+/// Rule 1).
+fn unfinished_messages() -> Vec<Message> {
+    vec![Message {
+        kind: "assistant".to_string(),
+        time: MessageTime { created: 2 },
+        content: vec![MessagePart {
+            kind: "text".to_string(),
+            text: Some("working".to_string()),
+        }],
+        error: None,
+        finish: None,
+    }]
+}
+
+/// A lone newest `user` message: the wire says nothing about whether a turn is
+/// running for an outstanding request, so `latest_turn_evidence` reads it as
+/// `NonAssistantMessage` and it attests nothing.
+fn user_only_messages() -> Vec<Message> {
+    vec![Message {
+        kind: "user".to_string(),
+        time: MessageTime { created: 2 },
+        content: vec![MessagePart {
+            kind: "text".to_string(),
+            text: Some("choose".to_string()),
+        }],
+        error: None,
+        finish: None,
+    }]
+}
+
 fn wire_messages(messages: &[Message]) -> serde_json::Value {
     serde_json::json!(messages
         .iter()
@@ -1969,6 +2001,72 @@ fn divergence_classification_keeps_all_five_classes_distinct() {
         ),
         DivergenceClass::Superseded
     );
+    // T13d acceptance 3: the directional classes stay reachable only from
+    // attested REST evidence — an attested-open reading blocks deletion for
+    // both Absent and Finished maintained turns, and agrees with Running;
+    // attested-finished agrees with Absent/Finished and flags Running.
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Absent,
+            CheckerRestObservation::Running,
+            false,
+        ),
+        DivergenceClass::UnderReport
+    );
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Running,
+            CheckerRestObservation::Running,
+            false,
+        ),
+        DivergenceClass::Agree
+    );
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Absent,
+            CheckerRestObservation::Finished,
+            false,
+        ),
+        DivergenceClass::Agree
+    );
+    assert_eq!(
+        classify_divergence(
+            MaintainedTurn::Finished,
+            CheckerRestObservation::Finished,
+            false,
+        ),
+        DivergenceClass::Agree
+    );
+}
+
+/// T13d acceptance 2: unattested REST evidence yields `INCOMPARABLE` (or
+/// `SUPERSEDED` when raced) for every maintained turn, and no path from it to
+/// `UNDER-REPORT`, `OVER-REPORT`, `AGREE` or `UNRESOLVED`.
+#[test]
+fn divergence_classification_unattested_evidence_never_attests() {
+    for maintained in [
+        MaintainedTurn::Absent,
+        MaintainedTurn::Finished,
+        MaintainedTurn::Running,
+        MaintainedTurn::Unknown,
+    ] {
+        for superseded in [false, true] {
+            let class = classify_divergence(
+                maintained,
+                CheckerRestObservation::Unavailable("probe unattested"),
+                superseded,
+            );
+            let expected = if superseded {
+                DivergenceClass::Superseded
+            } else {
+                DivergenceClass::Incomparable
+            };
+            assert_eq!(
+                class, expected,
+                "maintained={maintained:?} superseded={superseded}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2001,7 +2099,10 @@ async fn divergence_checker_is_read_only_and_counts_both_directions() {
     );
     routes.insert(
         "/api/session/idle/message?limit=1".to_string(),
-        serde_json::json!({"data": []}),
+        // T13d: only an attested-open REST reading blocks deletion, so the
+        // maintained-finished route must be compared against the wire's own
+        // open-turn reading (an unattested probe would be INCOMPARABLE).
+        serde_json::json!({"data": wire_messages(&unfinished_messages())}),
     );
     routes.insert(
         "/api/session/running/message?limit=1".to_string(),
@@ -2176,7 +2277,9 @@ async fn divergence_checker_logs_unknown_for_running_and_finished_rest() {
     );
     routes.insert(
         "/api/session/unknown-running/message?limit=1".to_string(),
-        serde_json::json!({"data": []}),
+        // T13d: an attested-open reading is required for this sample to reach
+        // UNRESOLVED; an empty history now yields INCOMPARABLE instead.
+        serde_json::json!({"data": wire_messages(&unfinished_messages())}),
     );
     routes.insert(
         "/api/session/unknown-finished/message?limit=1".to_string(),
@@ -2209,6 +2312,108 @@ async fn divergence_checker_logs_unknown_for_running_and_finished_rest() {
     assert_eq!(coverage.over_report, 0);
     server.abort();
 }
+
+/// T13d acceptance 1 and 4: each of the four typed readings is proven through
+/// the classification the checker actually logs, and coverage distinguishes
+/// attested from unattested samples with each `basis` naming its provenance.
+#[tokio::test]
+async fn divergence_checker_probes_each_typed_reading_through_the_log() {
+    let finished = info("finished", Some("success"), Some(1), 3, 1);
+    let open = info("open", Some("success"), Some(1), 4, 2);
+    let non_assistant = info("non-assistant", Some("success"), Some(1), 5, 3);
+    let absent = info("absent", Some("success"), Some(1), 6, 4);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/session?limit=500".to_string(),
+        serde_json::json!({
+            "data": [
+                wire_info(&finished),
+                wire_info(&open),
+                wire_info(&non_assistant),
+                wire_info(&absent),
+            ]
+        }),
+    );
+    routes.insert(
+        "/api/session/finished/message?limit=1".to_string(),
+        serde_json::json!({"data": wire_messages(&finished_messages("done"))}),
+    );
+    routes.insert(
+        "/api/session/open/message?limit=1".to_string(),
+        serde_json::json!({"data": wire_messages(&unfinished_messages())}),
+    );
+    routes.insert(
+        "/api/session/non-assistant/message?limit=1".to_string(),
+        serde_json::json!({"data": wire_messages(&user_only_messages())}),
+    );
+    routes.insert(
+        "/api/session/absent/message?limit=1".to_string(),
+        serde_json::json!({"data": []}),
+    );
+    let (base_url, server) = static_json_server(routes).await;
+    let client = checker_client(&base_url);
+    let shared = Arc::new(Shared::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+    for (native_id, session) in [
+        ("finished", &finished),
+        ("open", &open),
+        ("non-assistant", &non_assistant),
+        ("absent", &absent),
+    ] {
+        seed_checker_route(
+            &shared,
+            native_id,
+            session,
+            MessageFetch::Succeeded(finished_messages("prior")),
+            &tx,
+        );
+        mark_checker_unknown(&shared, native_id, &tx);
+    }
+    while rx.try_recv().is_ok() {}
+
+    let mut coverage = CheckerCoverage::default();
+    let mut log = Vec::new();
+    assert!(!run_divergence_check_once_to(&client, &shared, &mut coverage, &mut log).await);
+    let log = String::from_utf8(log).expect("checker log is UTF-8");
+    // FinishedAssistant -> Finished and UnfinishedAssistant -> Running: both
+    // attested, both compared as UNRESOLVED against the unknown maintained side.
+    assert!(
+        log.contains(
+            "native_session_id=finished class=UNRESOLVED maintained=unknown \
+             rest=finished basis=latest-message probe succeeded"
+        ),
+        "log: {log}"
+    );
+    assert!(
+        log.contains(
+            "native_session_id=open class=UNRESOLVED maintained=unknown \
+             rest=running basis=latest-message probe succeeded"
+        ),
+        "log: {log}"
+    );
+    // NonAssistantMessage and Absent -> unattested Unavailable, never Running.
+    assert!(
+        log.contains(
+            "native_session_id=non-assistant class=INCOMPARABLE maintained=unknown \
+             rest=unavailable basis=latest-message probe: newest message is not an assistant message"
+        ),
+        "log: {log}"
+    );
+    assert!(
+        log.contains(
+            "native_session_id=absent class=INCOMPARABLE maintained=unknown \
+             rest=unavailable basis=latest-message probe: empty history"
+        ),
+        "log: {log}"
+    );
+    assert_eq!(coverage.unresolved, 2);
+    assert_eq!(coverage.incomparable, 2);
+    assert_eq!(coverage.successful_comparisons, 0);
+    assert_eq!(coverage.under_report, 0);
+    assert_eq!(coverage.over_report, 0);
+    server.abort();
+}
+
 #[tokio::test]
 async fn divergence_checker_waits_for_initial_resync_baseline() {
     let (base_url, calls, server) = checker_gate_fixture().await;
@@ -2247,7 +2452,10 @@ async fn checker_first_pass_after_baseline_has_no_phantom_under_report() {
     );
     routes.insert(
         "/api/session/baseline/message?limit=1".to_string(),
-        serde_json::json!({"data": []}),
+        // T13d: an attested-open probe is what a first pass compares against a
+        // maintained open turn; an empty history is unattested (INCOMPARABLE),
+        // not a phantom agreement.
+        serde_json::json!({"data": wire_messages(&unfinished_messages())}),
     );
     let (base_url, server) = static_json_server(routes).await;
     let client = checker_client(&base_url);
