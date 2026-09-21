@@ -54,9 +54,18 @@ with T13b's selective-failure isolation), cold-start resync through the same
 mechanism, the permission backstop (Ajeesh's one approved periodic exception), and
 the unavailable-observation display.
 
-**Rollback trigger (binding)** — any single post-deletion instance of a session
-showing `Idle` or vanishing while genuinely running reverts this commit. One
-instance, not a pattern: the bar is a lost attention signal.
+**Rollback trigger (binding)** — two triggers, distinguished by cause (advisor ruling, 2026-09-22,
+after T21 amended the state-truth policy); one instance is enough for either:
+1. **This task's trigger:** authoritative reactive evidence says an OpenCode session is running or
+   attention-bearing, yet it shows `Idle` or vanishes because cold-start/reconnect/SSE maintenance
+   failed after the sweep deletion → revert this commit before any forward repair.
+2. **T21's posture trigger (not this task's failure):** a genuinely active or attention-bearing
+   session is hidden specifically because its evidence is stale and unattested at `W` → revert
+   T21's demotion for that class and restore visible `Unknown`; do not blame this deletion unless
+   investigation also shows reactive evidence was lost.
+The original single sentence ("any single post-deletion instance of a session showing `Idle` or
+vanishing while genuinely running reverts this commit") is superseded: it would treat T21's
+explicitly accepted false-negative risk as automatic evidence that the deletion failed.
 
 **Boundaries** — owns:
 

@@ -326,10 +326,20 @@ for this run):
    Idle/absent, sweep finds Running) blocks deletion outright and reopens
    the milestone. Over-reporting divergence is a finding to investigate, not
    a blocker.
-2. **After deletion**: any single instance of a session showing Idle or
-   vanishing while genuinely running reverts the deletion commit. One
-   instance, not a pattern — the bar is a lost attention signal, and
-   frequency never decides disposition in this run.
+2. **After deletion — two triggers, distinguished by cause (advisor ruling, 2026-09-22,
+   after T21 amended the state-truth policy).** One instance is enough for either; record the
+   cause, never a frequency threshold.
+   - **T14 transport/deletion trigger:** if authoritative reactive evidence says an OpenCode
+     session is running or attention-bearing, yet it shows `Idle` or vanishes because
+     cold-start/reconnect/SSE maintenance failed after the sweep deletion, revert T14 before any
+     forward repair.
+   - **T21 posture trigger:** if a genuinely active or attention-bearing session is hidden
+     specifically because its evidence is stale and unattested at `W`, revert T21's demotion for
+     that class and restore visible `Unknown`. Do not blame T14 unless investigation also shows
+     reactive evidence was lost.
+   The old single sentence ("any single instance of a session showing Idle or vanishing while
+   genuinely running reverts the deletion commit") is superseded because it would treat T21's
+   explicitly accepted risk as automatic evidence that T14 failed.
 3. **Invariant 4b specifically**: `kill(pid, 0)` returning success for a
    recycled PID (dead Claude process, PID reused) is a named falsification
    case for its fixture tests, directly fed by Reconciliation's `$PPID`
@@ -463,3 +473,4 @@ historical sessions now render as 9 `unknown` tiles) is being put to Ajeesh.
 | 2026-09-21 | Milestone 4a signed off by the advisor — the OpenCode reactive liveness milestone closes with every task gated (T10, T11, T12, T13a/b/c, T13, T18, T19 v2-v4, T13d, T14) and the deletion reviewed on its own terms. Recorded condition: the post-deletion trigger is live and unconditional — one genuinely running session shown Idle or vanished reverts T14 (7a265c0) before any forward diagnosis. 4b stays parked on T17 v5 pending real Claude hook traffic. Milestone 6's 4b-independent obligations are next (spec sync for the landed invariants and the `FirstObservedOpen` retest under the landed Invariant 4a regime). | milestone | 4a | this session |
 | 2026-09-21/22 | T21 sealed and dispatched (post-4a corrective, before Milestone 6's whole-run review): Ajeesh approved a posture amendment making stale unattested OpenCode observations `Idle` outside the active window `W` instead of visible `Unknown`, with `Unknown` retained inside `W` for transient unavailability. The amendment, the advisor's v1 Review Frame and the reversal trigger are recorded in `delivery-profile.md` and the contract; the advisor ruled the change must live in one shared effective classifier so TUI and JSON agree, and that the final review must revalidate 4a with it. Dispatched to coder-t21 with reviewer-t21. | decomposition | 6 | this session |
 | 2026-09-22 | T21 gated PASS at 2e2185b — the approved posture amendment is implemented in the one shared effective classifier (`shell/reclassify.rs`): adapter-produced unavailable observations, observation-only opens whose evidence has aged out, and rollup-inherited uncertainty are `Unknown` strictly inside `W` and `Idle` (hidden, counted idle) at and beyond it, with R3.3's effective last update deciding the age so a live child still protects its parent; attested running turns and live permission waits untouched, no projection-local filter, both projections agreeing by construction. Live corroboration: inventory `unknown` 16 → 0 and layout `unknown` 9 → 0, the +16 moving once into `idle`, every previously-unknown record now `idle` with `visible: false` and none tiled, `running`/`needs_you` unchanged at 0/0. Full gate clean (953 tests, clippy, fmt). Deferred with a promotion trigger: `Window::All` (the `a` key) still renders `unknown` at any age, since bounding it would widen the approved posture beyond `W`. | execution | 6 | this session |
+| 2026-09-22 | Milestone 4a revalidated after T21 and approved as amended by the advisor: T21 supersedes only T13c's visible-unavailable rule and T19 v3/v4's visible-Unknown-past-W outcome for the stale unattested OpenCode class, leaving T19's attestation rule, active-wait protection, rollup invariant, transport ownership, the permission exception and T14's deletion untouched. The post-deletion rollback trigger is now split by cause — a T14 transport/deletion trigger and a T21 posture trigger — so an observation caused by the accepted false-negative policy is not misread as a failed deletion. Milestone 6 now has four obligations: T17 v5/v6 implementation and its adequate live lifecycle window; the Claude-lane spec sync; the mandatory deferred Failed-tool human-wait callout; and final integration proof that T21 did not make T17's required visible `Unknown` past `W` for loss-blind-but-live Claude authority impossible — T17 must use the same shared classifier and prove both directions together, escalating if the shared surface cannot express both. T17's contract was bumped to v6 with that context and its frame is reissued before dispatch. | milestone | 4a/6 | this session |

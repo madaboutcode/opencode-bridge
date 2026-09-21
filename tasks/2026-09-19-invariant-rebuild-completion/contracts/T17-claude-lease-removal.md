@@ -1,5 +1,21 @@
 # T17 — Remove Claude's lease and synthetic heartbeat; PID probing becomes the reaper (Milestone 4b, step two)
 
+**Contract version** — **6** (sealed; v5 text retained below). **v5→v6 (advisor ruling, 2026-09-22,
+after T21 landed):** T21 (`2e2185b`, approved posture amendment) bounds the *visible* `Unknown`
+state by the active window `W` in the one shared effective classifier — stale **unattested**
+observations become `Idle` at and beyond `W`. This task requires the opposite outcome for a
+different provenance class: a **loss-blind but live** Claude ambiguity must remain **visibly
+`Unknown` past `W`**. That is now load-bearing context and a material requirement:
+- T17 must use the **same shared classifier** — no harness-name branch, no second predicate. If the
+  shared surface cannot express both outcomes together, **escalate before implementing** (this task
+  already required escalation rather than retention; the condition now names this case).
+- Acceptance must prove **both directions together**, in one test set: (a) stale unattested OpenCode
+  evidence → `Idle` at `W`; (b) loss-blind-but-live Claude ambiguity → visible `Unknown` past `W`.
+- The advisor's 4a revalidation (`decisions.md`, 2026-09-22) records that Milestone 6's whole-run
+  review must verify T21 did not make this outcome impossible. The Review Frame is reissued with T21
+  as context before dispatch.
+Everything below is v5 text, unamended.
+
 **Contract version** — 5 (sealed). **v4→v5 (advisor ruling, 2026-09-21, on the same report that
 produced T19 v3):** T17 must **consume** the authority/provenance model T19 v3 establishes rather
 than duplicate it, and the distinction is sharper than v4 wrote it. Claude's hook stream is
