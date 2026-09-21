@@ -1,7 +1,10 @@
 # T14 — Delete the opencode sweep and its divergence checker (Milestone 4a, step two)
 
-**Contract version** — 1 (sealed). Dispatch is additionally gated on Ajeesh's
-observation window permitting it.
+**Contract version** — **2** (v1 sealed 2026-09-19; re-cut 2026-09-21 on the advisor's ruling after
+the window exposed a defect in the checker — see Preconditions and "Why this task exists" in
+`T13d-divergence-probe-attestation.md`). Dispatch is gated on (a) T13d gating and (b) a **fresh
+post-fix** observation window permitting it. The Review Frame below is still the v1 text; the
+advisor issues the refreshed v2 frame before dispatch.
 
 **Review Frame (advisor, v1)** — Context: T14 irreversibly removes the last
 OpenCode reconciliation instrument after live evidence authorizes deletion; risk
@@ -21,9 +24,19 @@ active-wait rule, and the **attestation-aware R6 rollup**) are **unchanged** by 
 preserves that rollup and does not redesign it.
 T13 landed (8408434): the sweep is read-only, waits for the
 initial resync's baseline, classifies five ways and accounts for coverage.
-Ajeesh's window must show **zero `UNDER-REPORT` divergence, at least some
-successful comparisons, and no `UNRESOLVED` persisting past T13b's maximum retry
-interval** (PLAN's rollback triggers, binding).
+**T13d gates first** (`T13d-divergence-probe-attestation.md`): the checker's REST-side probe must
+consume the same attestation rule as the ingest path, otherwise this task's permission clause is
+unsatisfiable by construction — a stale probe manufactured eight persistent `UNRESOLVED`
+classifications on the merged tip on 2026-09-21, for sessions whose newest message is a user message
+or which have empty history.
+Ajeesh's window — **a fresh one, taken after T13d's fix lands** — must show **zero `UNDER-REPORT`
+divergence, at least some attested comparisons, and no `UNRESOLVED` persisting past T13b's maximum
+retry interval**, where `UNRESOLVED` counts only comparisons carrying **attested** REST evidence
+(`UNRESOLVED` is meaningless against unattested or unavailable evidence, which is `INCOMPARABLE`).
+The evidence already captured on the unfixed build is **supporting only** and grants no permission:
+its `under_report=0` is directionally conservative but was measured with the stale instrument, and
+its `UNRESOLVED` result is invalid (advisor's 2026-09-21 ruling). PLAN's rollback triggers are
+binding.
 
 **Why this task exists** — step two of 4a. The checker existed to falsify the
 reactive path while the old sweep was still available as a safety net; once the

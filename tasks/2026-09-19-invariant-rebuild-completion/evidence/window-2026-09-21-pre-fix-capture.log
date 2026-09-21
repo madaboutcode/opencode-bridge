@@ -1,0 +1,215 @@
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence summary: successful_comparisons=492 incomparable=0 superseded=0 unresolved=8 under_report=0 over_report=0 unresolved_active=8 unresolved_persisting=0 unresolved_persisting_ids=[]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence summary: successful_comparisons=984 incomparable=0 superseded=0 unresolved=16 under_report=0 over_report=0 unresolved_active=8 unresolved_persisting=8 unresolved_persisting_ids=["ses_f45ae0a9fffe6lt64GbF3wkX2I", "ses_f4c63275dffeclecphBQuQwFgV", "ses_f4f7356c1ffecxsXaeX13sdaLd", "ses_f570a9f9bffecQnzAUyMftiVNU", "ses_f5f702259ffeRyO2QxD7IOnVOz", "ses_f5f7d7d0fffeh6Df5BH1CWLPDL", "ses_f5f7d7d10ffeYmMuqISBKilJNn", "ses_f7e5bcb98ffeKPMQk2E9z8cVU8"]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence summary: successful_comparisons=1476 incomparable=0 superseded=0 unresolved=24 under_report=0 over_report=0 unresolved_active=8 unresolved_persisting=8 unresolved_persisting_ids=["ses_f45ae0a9fffe6lt64GbF3wkX2I", "ses_f4c63275dffeclecphBQuQwFgV", "ses_f4f7356c1ffecxsXaeX13sdaLd", "ses_f570a9f9bffecQnzAUyMftiVNU", "ses_f5f702259ffeRyO2QxD7IOnVOz", "ses_f5f7d7d0fffeh6Df5BH1CWLPDL", "ses_f5f7d7d10ffeYmMuqISBKilJNn", "ses_f7e5bcb98ffeKPMQk2E9z8cVU8"]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence summary: successful_comparisons=1968 incomparable=0 superseded=0 unresolved=32 under_report=0 over_report=0 unresolved_active=8 unresolved_persisting=8 unresolved_persisting_ids=["ses_f45ae0a9fffe6lt64GbF3wkX2I", "ses_f4c63275dffeclecphBQuQwFgV", "ses_f4f7356c1ffecxsXaeX13sdaLd", "ses_f570a9f9bffecQnzAUyMftiVNU", "ses_f5f702259ffeRyO2QxD7IOnVOz", "ses_f5f7d7d0fffeh6Df5BH1CWLPDL", "ses_f5f7d7d10ffeYmMuqISBKilJNn", "ses_f7e5bcb98ffeKPMQk2E9z8cVU8"]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] opencode divergence: native_session_id=ses_f45ae0a9fffe6lt64GbF3wkX2I class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4c63275dffeclecphBQuQwFgV class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f4f7356c1ffecxsXaeX13sdaLd class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f570a9f9bffecQnzAUyMftiVNU class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f702259ffeRyO2QxD7IOnVOz class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d0fffeh6Df5BH1CWLPDL class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f5f7d7d10ffeYmMuqISBKilJNn class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence: native_session_id=ses_f7e5bcb98ffeKPMQk2E9z8cVU8 class=UNRESOLVED maintained=unknown rest=running basis=latest-message probe succeeded
+[dashboard] opencode divergence summary: successful_comparisons=2460 incomparable=0 superseded=0 unresolved=40 under_report=0 over_report=0 unresolved_active=8 unresolved_persisting=8 unresolved_persisting_ids=["ses_f45ae0a9fffe6lt64GbF3wkX2I", "ses_f4c63275dffeclecphBQuQwFgV", "ses_f4f7356c1ffecxsXaeX13sdaLd", "ses_f570a9f9bffecQnzAUyMftiVNU", "ses_f5f702259ffeRyO2QxD7IOnVOz", "ses_f5f7d7d0fffeh6Df5BH1CWLPDL", "ses_f5f7d7d10ffeYmMuqISBKilJNn", "ses_f7e5bcb98ffeKPMQk2E9z8cVU8"]
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease summary: PID_DEAD_WHILE_ATTENTION_BEARING=0 RECYCLED_PID_WHILE_ATTENTION_BEARING=0 PID_ALIVE_WHILE_EXPIRED_OR_STALE=0
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_ALIVE lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=PID_DEAD lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=attention_bearing count=0 disposition=BLOCKS_T17
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=RECYCLED_PID lease=unknown count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=attention_bearing count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=expired_or_stale count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=idle count=0 disposition=RECORDED_ONLY
+[dashboard] claude PID-vs-lease cell probe=INCOMPARABLE lease=unknown count=0 disposition=RECORDED_ONLY

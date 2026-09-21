@@ -5,8 +5,9 @@ touches: none
 operates in: source
 run branch: feat/invariant-rebuild-completion
 operating mode: source (single-developer local tool; no workspace isolation needed)
-delivery profile: `delivery-profile.md` v1 (draft — advisor-drafted 2026-09-19,
-awaiting Ajeesh's material approval)
+delivery profile: `delivery-profile.md` v1 (approved 2026-09-19 by Ajeesh — the
+header's earlier "draft, awaiting approval" wording was stale; corrected
+2026-09-21 against `delivery-profile.md`'s own status line and `decisions.md`)
 source design: `tmp/state-tracking-invariants-design.md` (four invariants: Containment,
 Monotonic Epoch, Authoritative Resync, Reactive Transport Liveness — zero sweeps,
 zero heartbeats), refined into `tasks/2026-09-14-invariant-rebuild/design.md`
@@ -277,24 +278,26 @@ call), not as unstarted work.
 
 ## Roles (this run's config)
 
-- **advisor** — persistent `advisor` agent; respawned this session on `sol`
-  (the Opus advisor from the 2026-09-19 session is gone). Caller protocol:
-  `advisor` skill; seed: `advisor-brief.md` + `delivery-profile.md` +
-  `decisions.md` + `deferred.md`. 2026-09-19: unavailable (sol provider usage
-  limit); Ajeesh chose to wait for the reset rather than switch models — do not
-  substitute a weaker model for advisor judgment. If a gate needs the advisor
-  before it recovers, pause and tell him.
-- **implementer** — one spawned per reviewed task; this session's binding is
-  `sol` (earlier sessions used `coder` — role unchanged, agent type differs in
-  this harness). Reads `refine-loop` itself and spawns its own reviewer.
-- **reviewer** — spawned by each implementer per `refine-loop`'s own rules
-  (`reviewer` agent); this session the conductor performs the spawn (subagents
-  cannot spawn agents here); the implementer `coder-t11` conducts the loop and
-  owns fixes.
-- **bookkeeper** — persistent `bookkeeper` agent for the run, respawned this
-  session on `deepseek-flash` (a `sonic` clerk-class spawn failed at the
-  provider with an HTTP 400 before writing anything). Seeded from
-  `references/bookkeeper.md` + this run's dir + state file path.
+Bindings for the 2026-09-21 session (Ajeesh's choice): implementer
+`deepseek-flash`, reviewer `luna`, advisor `sol`, bookkeeper `luna`. Earlier
+sessions used `coder`/`coder-t##` implementers and a `deepseek-flash`
+bookkeeper; the roles are unchanged, only the agent type differs per session.
+
+- **advisor** — persistent `advisor` agent, respawned each session from
+  `advisor-brief.md` + `delivery-profile.md` + `decisions.md` + `deferred.md` +
+  the session handoff. Seat is `sol` by Ajeesh's standing choice: wait for its
+  provider limit rather than substituting a weaker model; if a gate needs it
+  before it recovers, pause and say so.
+- **implementer** — one spawned per reviewed task; reads `refine-loop` itself and
+  conducts the loop. In this harness subagents cannot spawn subagents, so the
+  **conductor spawns the task's reviewer** and hands its agent id to the
+  implementer, which still drives the loop and owns the fixes — separation is
+  preserved (independent reviewer agent), only the spawn call moved.
+- **reviewer** — spawned by the conductor per task on `luna`.
+- **bookkeeper** — persistent `bookkeeper` agent on `luna` (a clerk-class `sonic`
+  spawn failed at the provider with HTTP 400 in an earlier session before
+  writing anything), seeded from `references/bookkeeper.md` + this run's dir +
+  the state-file path.
 
 ## Git policy
 
@@ -331,19 +334,33 @@ for this run):
 
 ## Next action
 
-Milestone 4a: T11 (reconnect-resync mechanism) is a **restart**, not a continuation. The 2026-09-19
-session ended with T11's implementer mid-flight; its work sits ungated and uncommitted in the working
-tree (`crates/dashboard/src/opencode/{mod,mod_tests,mapper,mapper_tests}.rs`,
-`docs/specs/dashboard/client.md`, snapshot `evidence/T11-wip-unreviewed.diff`). That tree state is
-**untrusted input** to the new implementer, not a result: it must be audited against contract v2
-(the predecessor's epoch handling may still implement v1's reset, which v2 forbids) and the only gate
-is the new implementer's own refine-loop report. Blocking prerequisite: the advisor re-issues T11's
-Review Frame for contract v2 — the v1-labelled frame's expectation 2 still said "epoch reset",
-contradicting v2 acceptance criterion 4 (preserve). Implementer binding for this session: `sol`
-(recorded in Roles below; was `coder`). Gate report-only (refine-loop), not eligible for
-review-skipping. T12 (permission backstop) sealed and queued, starts once T11 gates. After both:
-T13 (demote run_reconcile_sweep to non-mutating divergence-logging checker) and the observation
-window, then T14 (delete the sweep).
+Milestones 4a and 4b are both parked on **one** observation window, and both
+step-two deletion contracts are sealed and undispatched:
+
+- **T14** (`contracts/T14-sweep-deletion.md`, opencode 4a step two) — permission:
+  zero `UNDER-REPORT`, at least some successful comparisons, no `UNRESOLVED`
+  persisting for one session past T13b's retry cadence.
+- **T17 v5** (`contracts/T17-claude-lease-removal.md`, Claude 4b step two) —
+  permission: adequate comparable coverage with zero
+  `PID_DEAD_WHILE_ATTENTION_BEARING` and zero
+  `RECYCLED_PID_WHILE_ATTENTION_BEARING`.
+
+The window is allocated to Ajeesh by this run's record ("Ajeesh, for a window he
+chooses") and, per the advisor's 2026-09-21 ruling, a conductor-run capture is
+**supporting evidence only** unless Ajeesh explicitly authorizes it; that
+authorization is being requested. T17 additionally needs a live Claude Code
+session with the dashboard hooks firing — a window with zero comparable Claude
+sessions permits nothing, and synthetic fixtures are not a substitute.
+
+When the window permits: dispatch T14, then T17 v5, then the Milestone 4a and 4b
+reviews, then Milestone 6 (which must call out the deferred `Failed`-tool wait
+item, retest the `FirstObservedOpen` display fix under the landed Invariant 4
+regime, and complete the spec audit). Everything else in 4a/4b is gated: T10-T13,
+T13a/b/c, T18, T19 (T19 v4 at `f8fd0ae`, re-measured live: 0 running of 500, 16
+visible `unknown`, 0 of 7 parent/child edges with a running side), T15, T16.
+
+Also open, not blocking either deletion: the visible-Unknown question (16 stale
+historical sessions now render as 9 `unknown` tiles) is being put to Ajeesh.
 
 ## Run log
 
@@ -425,3 +442,9 @@ window, then T14 (delete the sweep).
 | 2026-09-21 | T19 amended v3→v4 (Rule 3, attestation-aware rollup) on runtime evidence obtained by instrumenting two throwaway worktrees pre- and post-T19 and running them read-only against Ajeesh's server: pre-T19 500 idle/0 visible/0 rows versus post-T19 16 running/all visible; 22 NotRequested→is_running=true observations in 1000 (Rule 1's door) explain 11 of the 16, and the remaining 5 are their parents, promoted to Running by reclassify's R6 stage from a child's live basis after their own ClosedNow observations had been applied and published as NeedsYou (epoch guard proven innocent: 0 StaleTurnEpoch drops; keys stable). The advisor ruled the rollup a third consumer of attestation rather than a separate defect, added Rule 3 (promotion consumes post-attestation effective classification; monotonic-evidence invariant), restated Rule 1 (no boolean collapse; NotRequested is fetch-control, not liveness), and extended the frame, boundaries, behaviours and acceptance (five rollup directions plus a per-record-and-per-relationship live proof). T14's precondition now requires the attestation-aware rollup to be preserved unchanged; T17 consumes it for Claude subagent hierarchies with no second promotion rule. Handed to coder-t19 mid-flight; its reviewer must pass against v4 | execution | 4a/4b | this session |
 | 2026-09-21 | T19 gated PASS at f8fd0ae (v4) — the fix-forward completes the source-truth repair: typed wire evidence replacing the boolean collapse, attestation-bounded open assertions, and an attestation-aware rollup whose invariant is that aggregation may preserve or weaken a child's certainty but never strengthen Unknown into Running. The conductor re-measured with the same instrument that found the defect: a worktree at f8fd0ae run read-only against Ajeesh's server showed running 0 across the full 500 (16 unknown), 0 running rows in the layout model, and 0 of 7 parent/child edges with a running side, at every step of the 13-record ramp — independently confirming the gate report. Disclosures recorded by the implementer: the divergence checker's probe helper was renamed because it referenced the deleted client function (it decides no turn; T14 deletes it), and the Rule 2 expiry runs in the windowed arm only because Window::All carries no numeric bound. T14 and T17 remain sealed and blocked on Ajeesh's window | execution | 4a/4b | this session |
 | 2026-09-21 | Session end — handoff written and the branch left at f8fd0ae (T19 gated at v4, independently verified against the live server: 0 running of 500, 16 visible unknown, 0 of 7 layout edges with a running side). Carried forward in the brief: the debugging chain that produced T19 v3/v4 and the instrumented-worktree method that verified it; the note that the divergence window cannot falsify classification bugs because both sides share the mapper (so T14's window evidence is its zero-write and permission conditions only); the spawn-policy fix in the user-level agent definitions; the unresolved UX question of nine visible unknown tiles where the old build hid those rows; the oh-my-pi workstream's branch recommendation; and the Milestone 6 obligations (deferred Failed-tool wait, FirstObservedOpen retest, and the json_stream_state_change failures diagnosed as a non-reproducing SIGINT shutdown race). T14 and T17 v5 stay sealed and blocked on the observation window | execution | 4a/4b | this session |
+| 2026-09-21 | session start — bindings verified; resumed execution at Milestone 4a/4b as “this session” | execution | 4a/4b | this session |
+| 2026-09-21 | Ajeesh directed committing the pending working tree and merging to main; tree committed at 2652a8e (Makefile e2e target, dev/ scripts, prior run records) and main fast-forwarded c5e5a74 → 2652a8e (91 commits); the run continues on feat/invariant-rebuild-completion | execution | 4a/4b | this session |
+| 2026-09-21 | Session resumed under a fresh conductor; advisor (sol) and bookkeeper (luna) respawned from advisor-brief.md + delivery-profile.md v1 + decisions.md + deferred.md + the session handoff, and the bookkeeper reconciled the git log against gates/ (every gated report has a matching commit, no gate missing one). The merged tree was verified on the merge target: 984 tests passed / 0 failed / 1 ignored across all targets, clippy -D warnings clean, fmt clean; the merged build was installed at ~/.local/bin/agentgrid. Five stale read-only capture processes left running by the previous session were stopped (two /tmp worktree probes and the installed-binary sample, whose provenance predates T19 v4). The advisor ruled the window is Ajeesh's to authorize and that T17 cannot be satisfied by fixtures, so both deletions wait on an explicit authorization request put to Ajeesh this session. | execution | 4a/4b | this session |
+| 2026-09-21 | session end — awaiting Ajeesh's explicit authorization to gather the observation window (or his own window run); this is the only blocker for T14, then T17 v5, then the Milestone 4a and 4b reviews, then Milestone 6 | execution | 4a/4b | this session |
+| 2026-09-21 | Ajeesh reported old sessions still visible in the TUI on the freshly installed merged build; measured from the conductor's own authorized read-only capture: inventory 500 sessions — running 0, needs_you 0, idle 484, unknown 16 — with the layout rendering 9 `unknown` tiles and 120 idle rows, i.e. exactly the stale-unknown posture question, not a regression. The same capture's divergence checker reports `successful_comparisons=492 unresolved=8 under_report=0 over_report=0 unresolved_persisting=0` on the first pass, and Ajeesh's own TUI log (/tmp/agentgrid-window.log, 17:05) reaches `unresolved_persisting=8` on a later pass — 8 sessions persist as UNRESOLVED (maintained=unknown / rest=running), which T14's permission condition forbids, so the deletion is not yet permitted; a read-only diagnostic agent is determining whether those verdicts are truthful open turns or a stale-probe artifact in the checker. Ajeesh authorized conductor-run observation windows going forward. | execution | 4a/4b | this session |
+| 2026-09-21 | T13d sealed and dispatched (Milestone 4a, T14's precondition): the divergence checker's REST-side probe still carried the pre-T19 boolean collapse, so it manufactured eight persistent UNRESOLVED classifications for sessions whose newest message is a user message or which have empty history — measured on the merged tip at 2652a8e, corroborated in Ajeesh's own TUI log, and traced read-only to `checker_probe_turn` (opencode/mod.rs:1463-1479) against the ingest rule (mapper.rs:2203-2273, T19 v4). The advisor ruled the window evidence supporting-only, created the correction task as a reviewed task (report-only refine loop) rather than amending landed T13, and required the permission clause's domain to be restated: UNRESOLVED counts only attested REST evidence, unattested evidence is INCOMPARABLE, and coverage must state attested comparisons separately so zero blockers cannot be confused with zero opportunity. T14's contract was re-cut to v2 with that precondition (its v2 Review Frame is issued before dispatch); the pre-fix window capture is archived as supporting evidence at evidence/window-2026-09-21-pre-fix-capture.{md,log}. Implementer coder-t13d, reviewer reviewer-t13d, both running. | execution | 4a | this session |
