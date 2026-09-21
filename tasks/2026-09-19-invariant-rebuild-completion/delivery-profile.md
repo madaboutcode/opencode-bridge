@@ -119,6 +119,27 @@ establishes its current state; this marker is distinct from global connection
 health. This amendment affects T13c. No other release context, supported
 workflow, release bar, deferral posture, or rollback trigger changes.
 
+**Approved amendment — stale unattested OpenCode observations (2026-09-21/22, Ajeesh;
+T21).** When OpenCode's current turn cannot be attested from the available REST evidence, the
+shared effective classification uses the existing active window W. Inside W, the session remains
+visibly `Unknown` in TUI and JSON so a newly submitted prompt or transient observation failure does
+not disappear while truth is being established. Outside W, that stale unattested observation is
+effectively `Idle`: it is hidden and counted Idle consistently across TUI layout/counts and JSON
+inventory/layout/per-session records. This is an uncertainty policy, not a claim that the harness
+reported the turn closed. Accepted risk: because OpenCode may be silent beyond W and its API omits
+persisted terminal truth (live measurement 2026-09-21/22: the session object does not serialize
+`outcome`/`time.idle` at all, and `time.updated` is a creation timestamp that does not advance during
+a turn), a genuinely active or attention-bearing but unattested session may be demoted and hidden.
+Ajeesh accepts that false-negative risk to prevent unbounded historical Unknown records occupying the
+dashboard. It narrowly supersedes T13c's rule that unavailable state remains visible until newer
+evidence, only for stale OpenCode unattested observations outside W, and T19 v3/v4's
+visible-Unknown-past-W outcome and "hidden-by-age" blocker for that same class. It does not supersede
+T19's typed attestation rule, active-wait liveness, the attestation-aware rollup invariant, or T17
+v5's pending loss-blind Claude semantics. Reversal: one observed genuinely active or
+attention-bearing session hidden by this rule restores visible Unknown for the stale-unattested class
+and reopens the evidence basis. Affects T21 and the final Milestone 6 review, which must revalidate
+4a with this amendment.
+
 ---
 
 ## Advisor's note on this draft (resolved during scoping)
