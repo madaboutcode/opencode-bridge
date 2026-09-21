@@ -601,9 +601,16 @@ current truncation behavior.
 
 ## Unknown observation tiles (R5.2 / R9)
 
-A session carrying an unavailable current-turn observation remains an active
+A session carrying an unavailable current-turn observation, while that
+observation's evidence is inside the active window `W`, remains an active
 tile with an explicit `unknown` state. It contributes a conservative
 non-zero tile weight and sorts after confirmed `running` but before ordinary
-`idle`; an unknown session is never hidden in the `+N idle` summary and never
+`idle`; such a session is never hidden in the `+N idle` summary and never
 promotes its parent as a confirmed running child. A project containing only
 unknown sessions therefore remains visible in the layout.
+
+The tile itself is bounded by `W` (2026-09-22, T21 — the delivery profile
+carries the approved amendment): at and outside `W` the session is ordinary
+`idle`, so it takes R5.2's idle treatment like any other aged-out session
+(kept as context inside a project with live work, or collapsed into the
+`+N idle` summary) and is never counted or drawn as `unknown`.

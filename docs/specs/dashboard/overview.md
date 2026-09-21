@@ -159,20 +159,28 @@ pointers below for detail this file doesn't carry.
   rollup can only preserve or weaken a child's certainty — never strengthen
   it. A parent whose child is a currently-attested open turn is shown
   `running`. A parent whose child's current-turn observation is **uncertain
-  or expired** — the explicit unknown state (`visuals.md` R6.10) — is shown
+  or expired** — the explicit unknown state (`visuals.md` R6.10) while that
+  child's evidence is inside `W` — is shown
   that visible `unknown` state, and is **never** promoted to `running`: a
   child the dashboard cannot establish as running must not make its parent
-  claim to be. The rollup can only replace a parent that would otherwise be
-  ordinary `idle`; it never overwrites the parent's own current attention
+  claim to be. A child whose uncertainty has itself aged past `W` is ordinary
+  `idle` and contributes nothing to its parent at all (2026-09-22, T21 — the
+  delivery profile carries the approved amendment), so uncertainty can only
+  reach a parent from a child that is still inside the window. The rollup can
+  only replace a parent that would otherwise be ordinary `idle`; it never
+  overwrites the parent's own current attention
   (its own `running`, its own `needs-you` verdict, or its own lease-derived
   `stale`). (`layout.md`'s trailing "Unknown observation tiles" section states
   the never-promotes half from the layout side.)
 
   Scenario: Given a parent session with one child whose only open-turn
-  evidence is a REST observation now older than `W`, when agentgrid renders
-  the parent, then the parent shows the visible `unknown` state — never
+  evidence is a REST observation whose own evidence is still inside `W` and
+  which has not established the turn, when agentgrid renders the
+  parent, then the parent shows the visible `unknown` state — never
   `running` — while a parent with a child still attesting an open turn is
-  shown `running`.
+  shown `running`; given the same uncertain child once its evidence has aged
+  past `W`, then the child is ordinary `idle` and the parent is neither
+  promoted nor shown as unknown.
 
   Scenario: Given a top-level session last updated 88 minutes ago (`W` = 15
   minutes) with one subagent last updated 3 minutes ago, when agentgrid
@@ -207,14 +215,18 @@ pointers below for detail this file doesn't carry.
     triggers an authoritative re-check) or the terminal itself ends it.
   - A turn a source **observation** merely reported open is that reading and
     nothing more. It is current while the reading's own evidence is inside
-    `W`; past `W` with nothing newer attesting it, the session is shown as
-    **unknown** — an explicit, visible "this session's current turn cannot be
-    established" — rather than left looking current, and rather than hidden as
-    idle. Nothing about a session's age, on its own, ever hides it: an expired
-    reading changes what the session is shown *as*, not whether it is shown.
+    `W`; past `W` with nothing newer attesting it, the reading is retired —
+    and, from 2026-09-22 (T21), a session with nothing attesting its turn is
+    **`idle`**: hidden from the active display and counted idle, exactly like
+    any other session that has aged out, never rendered as `unknown` and never
+    left looking current. The delivery profile carries that approved amendment,
+    its accepted false-negative risk (an unattested session that is genuinely
+    active past `W` is demoted and hidden) and its reversal trigger.
   - A reading that could not establish the turn's state at all is **never**
     read as an open turn. "Cannot establish" is its own outcome, at any age,
-    however recently it was taken.
+    however recently it was taken — what changes with age is only what the
+    session is reported *as*: the explicit `unknown` state (`visuals.md`
+    R6.10) inside `W`, ordinary `idle` at and outside it.
 
   Scenario: Given a session whose adapter still vouches for an open turn or
   tool call — including one showing `NeedsYou` because a question or
@@ -224,9 +236,9 @@ pointers below for detail this file doesn't carry.
   its last real activity, and its displayed age keeps counting; given instead
   a session whose adapter has stopped vouching for it and whose last update is
   older than `W`, then it is `idle` and out of view as before; given a session
-  whose only evidence that a turn is open is a source reading older than `W`,
-  then it is shown as unknown — still visible — until newer evidence attests
-  it again.
+  whose only evidence that a turn is open is a source reading at or beyond
+  `W`, then it is `idle` and out of view until newer evidence attests it
+  again.
 
   A REST observation that reports a turn open is itself an adapter
   observation of an open turn, so it vouches like any other; what it cannot do

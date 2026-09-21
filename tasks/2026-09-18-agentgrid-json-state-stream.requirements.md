@@ -61,7 +61,8 @@ a dump of raw OpenCode events or internal Rust structures.
   null, activity age or null, lifecycle, and public classification.
 - R22: Session classification exposes the result used by the TUI, including
   visibility and the relevant state (`running`, `needs_you`, `idle`, `stale`, or
-  `unknown` for an unavailable current-turn observation), plus
+  `unknown` for an unavailable current-turn observation whose evidence is still
+  inside the active window), plus
   aggregate-compatible booleans where useful to clients.
 - R23: Recent terminal sessions may be visible but are never classified as
   `running`.
@@ -72,7 +73,8 @@ a dump of raw OpenCode events or internal Rust structures.
 - R26: Layout entries include nested visible subagents in TUI display order.
 - R27: Hidden inventory records remain available in `inventory` but are absent
 - R28: `inventory.counts` describes all discovered records, including a distinct
-  `unknown` count for unavailable current-turn observations. Its states are
+  `unknown` count for unavailable current-turn observations that are still
+  inside the active window. Its states are
   computed after the same active-window reclassification used by the TUI; its
   population includes nested subagent records.
 - R29: `layout.counts` uses the same state and active-window semantics as the
@@ -92,6 +94,20 @@ derives `sse_reconnecting` from the reconnect transport flag alone. The
 transitional `sweep_only` state and `sweep_age_secs`/`sweep_at` fields are
 removed because the demoted checker never writes sweep freshness; per R15,
 the implementation schema version is now `3`.
+
+**2026-09-22 amendment (invariant-rebuild-completion T21):** The `unknown`
+classification, and both `unknown` counts, are bounded by the active window.
+An unavailable current-turn observation is `unknown` only while its evidence is
+inside `W`; at and outside `W` the same observation is classified `idle`,
+hidden and counted idle, by exactly the same shared reclassification that
+produces the TUI's states (R41) — so `inventory` classification, `layout`
+entries and both count folds move together. This changes no field, type or
+value set: the state names, the counts and the schema shape are unchanged, and
+`visibility` keeps its non-`idle` definition, so R15's *breaking*-change
+qualifier does not apply and `schema_version` stays `3`. The narrower meaning
+of `unknown` is recorded here and in `docs/specs/dashboard/visuals.md` R6.10;
+the run's delivery profile carries the approved amendment, its accepted
+false-negative risk and its reversal trigger.
 - R30: Snapshot health includes derived OpenCode and Claude state plus nullable
   latest-observation timestamps and ages. OpenCode exposes the latest SSE frame
   age; it has no sweep-freshness state or sweep-age fields.

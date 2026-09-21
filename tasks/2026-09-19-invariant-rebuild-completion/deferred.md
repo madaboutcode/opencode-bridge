@@ -83,3 +83,17 @@
   spec or harness evidence that a failure terminates the request, or a live
   stale-permission observation. Must be called out at Milestone 6; it does not
   block T19. **Source task:** T19.
+
+## T21 show-all (`a`) still renders `unknown` at any age
+
+- **Scenario:** Ajeesh presses `a` (`R8`'s show-all). `shell::reclassify` treats `Window::All` as
+  "every session counts as active regardless of age" and reclassifies nothing, so a days-old session
+  whose current turn cannot be attested still renders as a visible `unknown` tile. **Consequence:**
+  the unbounded-`unknown` clutter T21 removed from the default window is still reachable in show-all
+  mode. **Assumption:** show-all is an explicit "show everything at face value" override (`R8`,
+  pinned by the pre-existing `show_all_never_reclassifies_anything_regardless_of_age` test), and the
+  approved amendment is phrased over the active window `W` — which `All` makes effectively unbounded,
+  so nothing is "outside `W`" there and the amendment's premise never holds; bounding `All` too would
+  have been a widening of the approved posture, which the contract forbids. **Promotion trigger:**
+  show-all becoming a routine mode, or a live observation of stale `unknown` tiles there being read
+  as current activity. **Source task:** T21.

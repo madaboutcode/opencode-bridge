@@ -236,7 +236,8 @@ omitted rather than splitting the group.
   **Superseded in part (2026-09-21):** the "exactly one of three" claim
   above predates two landed visible states that are not attention states —
   the explicit `unknown` state (R6.10), shown when a session's current turn
-  cannot be established, and `stale` (R6.9), a `running` session whose lease
+  cannot be established and its evidence is still inside the active window
+  `W`, and `stale` (R6.9), a `running` session whose lease
   lapsed with no honest close evidence. Each renders as its own visibly
   distinct card (its own glyph and its own word, never one of the three
   attention words), so a session is in exactly one of these three attention
@@ -475,19 +476,33 @@ R6.8's word-list rule above.
 
 ## Explicitly unknown session state
 
-- **R6.10** — A session whose current turn cannot be established is rendered
-  as a distinct `unknown`/degraded session card, with a `?` glyph, dim
+- **R6.10** — A session whose current turn cannot be established is rendered,
+  while that observation's evidence is inside the active window `W`, as a
+  distinct `unknown`/degraded session card, with a `?` glyph, dim
   styling, the word `unknown`, and a short `current turn unavailable` detail
   line. It remains tiled and visible; it is not rendered as `running`,
   `stale`, `needs-you`, or ordinary `idle`, and it is never hidden in the
   `+N idle` summary. The card may retain the last known action and text as
   detail, but those details do not change the marker's meaning. The marker
-  clears only when newer harness evidence establishes the current turn state.
+  clears as soon as newer harness evidence establishes the current turn state.
   It is a per-session state, separate from the global `opencode-degraded`
   health label.
 
+  **Bounded by `W` (2026-09-22, T21).** This marker is a *window-bounded*
+  uncertainty state, not an unbounded one: at and outside `W` a session whose
+  current turn cannot be established is ordinary `idle` — out of the tiles and
+  counted with the idle sessions — and never `unknown`. That is the approved
+  interpretation of the delivery profile's "No false state" bar for stale
+  OpenCode observations (the profile carries the amendment, its accepted
+  false-negative risk and its reversal trigger; the run's `decisions.md` records
+  the approval). Inside `W` the marker behaves exactly as described above, so a
+  just-submitted prompt or a transient observation failure does not disappear
+  while truth is being established.
+
   Scenario: Given a session whose turn was attested open only by a REST
-  observation whose own source activity is now older than `W`, when agentgrid
+  observation and whose message probe then failed a moment ago, when agentgrid
   renders it, then it shows a dim, tiled, visible card with a `?` glyph, the
   word `unknown`, and a `current turn unavailable` line — not `running`, not
-  `stale`, not `needs-you`, and not ordinary `idle`.
+  `stale`, not `needs-you`, and not ordinary `idle`; given the same session
+  with no newer evidence once `W` has passed, then it is ordinary `idle` and
+  out of the active display, with no `unknown` card anywhere.

@@ -739,23 +739,25 @@ async fn admit_route_then_detail_observation_publishes_first_snapshot() {
     );
     assert!(matches!(snapshot.attention, AttentionState::Running { .. }));
 
-    // T19 v3 Rule 2: this open turn came from a point-in-time source reading
-    // and no event has attested the work, so it is current only while its own
-    // evidence is. Past `W` it must become the *visible* unknown state — not
-    // hidden as `Idle`, and not still claimed as current.
+    // T19 v3 Rule 2 with T21's bound: this open turn came from a point-in-time
+    // source reading and no event has attested the work, so it is current only
+    // while its own evidence is. At and past `W` the reading is retired and the
+    // session is `Idle` — hidden and counted idle, never `Unknown`, and never
+    // left looking current.
+    let cutoff_ms = 15 * 60_000;
     let classified = reclassify(
         vec![(*snapshot).clone()],
-        Timestamp::from_epoch_millis(running.time.updated + 16 * 60_000),
+        Timestamp::from_epoch_millis(running.time.updated + cutoff_ms),
         Window::Minutes(15),
     );
     assert_eq!(
         classified[0].observation,
-        ObservationStatus::Unavailable,
-        "an observation-only open past `W` must not still be asserted as current"
+        ObservationStatus::Current,
+        "an expired observation-only open is not the unknown state"
     );
     assert!(
-        matches!(classified[0].attention, AttentionState::Running { .. }),
-        "and it must not be rewritten into a hidden `Idle`"
+        matches!(classified[0].attention, AttentionState::Idle { .. }),
+        "it is retired to `Idle`, so the stale tile leaves the layout"
     );
     assert_eq!(
         classified[0].last_updated,
@@ -986,7 +988,7 @@ async fn opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals(
 }
 
 /// T19 acceptance 6, outcome "resync says open ⇒ remains visible", under v3's
-/// Rule 2.
+/// Rule 2, as bounded by T21.
 ///
 /// The facts it rests on: the reconnect resync's cheap probe reads the newest
 /// message, and only unfinished assistant work attests an open turn
@@ -994,11 +996,11 @@ async fn opencode_publishes_nothing_on_the_clock_across_two_heartbeat_intervals(
 /// `AttentionState::Running` on the untimed basis this adapter admits with
 /// (`admit_route` passes `None`). Its authority is `Observed` — a source
 /// reading, not an event — so it is current while its own evidence is inside
-/// `W` (Rule 2): inside the window the snapshot is untouched; past it the same
-/// assertion becomes the *visible* unknown state, never a silent claim of
-/// currentness and never a hidden `Idle`.
+/// `W` (Rule 2): inside the window the snapshot is untouched; at and past it
+/// the assertion is retired and the session is `Idle` (T21), never a silent
+/// claim of currentness and never a visible `Unknown`.
 #[tokio::test]
-async fn resync_says_open_stays_visible_and_expires_into_unknown() {
+async fn resync_says_open_stays_visible_and_expires_into_idle() {
     let session = info("ses_1", None, None, 1_000, 1_000);
     let shared = Shared::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
@@ -1039,22 +1041,23 @@ async fn resync_says_open_stays_visible_and_expires_into_unknown() {
     );
 
     // Sixteen minutes of silence past a 15-minute window: the reading has
-    // outlived its own evidence, so it is no longer asserted — but it is
-    // still shown, as the established per-session unknown.
+    // outlived its own evidence, so it is no longer asserted — and with
+    // nothing attesting the turn, the session is `Idle`: hidden, counted idle,
+    // never `Unknown`.
     let past = reclassify(
         vec![(*snapshot).clone()],
         Timestamp::from_epoch_millis(session.time.updated + 16 * 60_000),
         Window::Minutes(15),
     );
-    assert_eq!(past[0].observation, ObservationStatus::Unavailable);
+    assert_eq!(past[0].observation, ObservationStatus::Current);
     assert!(
-        matches!(past[0].attention, AttentionState::Running { .. }),
-        "the retained details are not rewritten into a hidden `Idle`"
+        matches!(past[0].attention, AttentionState::Idle { .. }),
+        "the expired reading is retired to `Idle`"
     );
     assert_eq!(
         crate::json_stream::dto::from_observation(past[0].observation, &past[0].attention).0,
-        crate::json_stream::dto::SessionState::Unknown,
-        "and the projections render it as the visible unknown state"
+        crate::json_stream::dto::SessionState::Idle,
+        "and the projections classify it idle, i.e. not visible"
     );
 }
 
@@ -1096,16 +1099,17 @@ async fn resync_says_closed_demotes_and_is_not_visible() {
 }
 
 /// T19 acceptance 4, outcome "resync cannot observe ⇒ the established
-/// per-session `Unknown`/unavailable outcome, never `Gone`".
+/// per-session `Unknown` outcome inside `W`, `Idle` outside it, and never
+/// `Gone`".
 ///
 /// The fact it rests on: a failed message fetch for an already-tracked route
 /// maps `MessageFetch::Failed` to `SessionObservationUnavailable`
 /// (`mapper::observation_kind`), which the machine publishes as
-/// `ObservationStatus::Unavailable` — T13c's marker. `shell::reclassify`
-/// leaves such a snapshot untouched, and the `--json` projection reports
-/// `unknown`; nothing on this path fabricates a close or a `Gone`.
+/// `ObservationStatus::Unavailable` — T13c's marker. `shell::reclassify` keeps
+/// that marker while the evidence is inside `W` and closes it to `Idle` past
+/// `W` (T21); nothing on this path fabricates a close or a `Gone`.
 #[tokio::test]
-async fn resync_unobservable_turn_is_unknown_and_never_gone() {
+async fn resync_unobservable_turn_is_unknown_inside_w_idle_outside_and_never_gone() {
     let session = info("ses_1", None, None, 1_000, 1_000);
     let shared = Shared::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
@@ -1130,13 +1134,195 @@ async fn resync_unobservable_turn_is_unknown_and_never_gone() {
     let snapshot = published.expect("the unobservable observation still publishes its state");
     assert_eq!(snapshot.observation, ObservationStatus::Unavailable);
 
-    let now = Timestamp::from_epoch_millis(session.time.updated + 16 * 60_000);
-    let out = reclassify(vec![(*snapshot).clone()], now, Window::Minutes(15));
+    // A minute after the failed probe: inside `W`, so the transient failure
+    // still shows as the visible unknown state.
+    let inside = Timestamp::from_epoch_millis(session.time.updated + 60_000);
+    let out = reclassify(vec![(*snapshot).clone()], inside, Window::Minutes(15));
     assert_eq!(
         crate::json_stream::dto::from_observation(out[0].observation, &out[0].attention).0,
         crate::json_stream::dto::SessionState::Unknown,
-        "an unobservable session reads `unknown`, not `idle` and not gone"
+        "inside `W` an unobservable session reads `unknown`, not `idle` and not gone"
     );
+
+    // Sixteen minutes on: the evidence has aged out, so the same observation
+    // is `Idle` — still never `Gone`.
+    let stale = Timestamp::from_epoch_millis(session.time.updated + 16 * 60_000);
+    let out = reclassify(vec![(*snapshot).clone()], stale, Window::Minutes(15));
+    assert_eq!(
+        crate::json_stream::dto::from_observation(out[0].observation, &out[0].attention).0,
+        crate::json_stream::dto::SessionState::Idle,
+        "past `W` a stale unattested observation is idle, not unknown and not gone"
+    );
+}
+
+/// One unattested evidence class's producer: a full message response whose
+/// newest message is an ordinary `user` message (the request the wire says
+/// nothing about).
+fn user_message(created: i64) -> Message {
+    Message {
+        kind: "user".to_string(),
+        time: MessageTime { created },
+        content: vec![MessagePart {
+            kind: "text".to_string(),
+            text: Some("please".to_string()),
+        }],
+        error: None,
+        finish: None,
+    }
+}
+
+/// Both projections of one snapshot set, from the one shared pass — the
+/// `--json` inventory classification per session id, the TUI model's tiled
+/// set, and both aggregate counts. T21 acceptance 1's agreement is asserted
+/// through this: neither projection classifies anything itself.
+fn projected_views(
+    sessions: Vec<crate::snapshot::SessionSnapshot>,
+    window: Window,
+    now: Timestamp,
+) -> (
+    Vec<(String, crate::json_stream::dto::ClassificationDto)>,
+    Vec<String>,
+    crate::json_stream::dto::CountsDto,
+    crate::json_stream::dto::CountsDto,
+) {
+    let mut naming = crate::naming::NamingClaimMap::new();
+    naming.claim_batch(
+        sessions
+            .iter()
+            .map(|s| crate::naming::LiveSession {
+                project_id: s.project_id.clone(),
+                session_id: s.session_id.clone(),
+                created_at: s.created_at,
+            })
+            .collect(),
+    );
+    let health = crate::health::HealthSnapshot {
+        opencode_state: OpencodeState::SseLive,
+        claude_state: crate::health::ClaudeState::Listening,
+        frame_age: Some(Duration::from_secs(3)),
+        claude_envelope_age: None,
+    };
+    let core = crate::json_stream::comparable::build_snapshot_core(
+        sessions,
+        &naming,
+        window,
+        &health,
+        now,
+        "0.1.0-test",
+    );
+    let inventory = core
+        .inventory
+        .sessions
+        .iter()
+        .map(|s| (s.id.clone(), s.classification))
+        .collect();
+    let tiled = core
+        .layout
+        .projects
+        .iter()
+        .flat_map(|project| project.sessions.iter())
+        .map(|session| session.id.clone())
+        .collect();
+    (inventory, tiled, core.inventory.counts, core.layout.counts)
+}
+
+/// T21 acceptance 3, driven from the classes the wire can actually produce:
+/// every way an observation can establish *nothing* about the turn is the
+/// visible unknown state inside `W` and `Idle` — hidden, counted idle — at and
+/// outside it, on both projections.
+///
+/// The five producers are `mapper::observation_kind`'s unavailable outcomes: a
+/// full response whose newest message is a user request, a cheap probe whose
+/// newest message is not assistant work, an empty history, a failed probe and
+/// a probe that was never made. Only unfinished assistant work attests an open
+/// turn (`LatestTurnEvidence::UnfinishedAssistant`, T19 v3 Rule 1); none of
+/// these five does, at any age.
+#[tokio::test]
+async fn every_unattested_evidence_class_is_unknown_inside_w_and_idle_outside() {
+    let cases: [(&str, MessageFetch); 5] = [
+        (
+            "newest user message",
+            MessageFetch::Succeeded(vec![user_message(1)]),
+        ),
+        (
+            "non-assistant newest",
+            MessageFetch::Probed(LatestTurnEvidence::NonAssistantMessage),
+        ),
+        ("empty history", MessageFetch::Succeeded(vec![])),
+        ("failed probe", MessageFetch::Failed(RestFailure::Transport)),
+        ("unissued probe", MessageFetch::NotRequested),
+    ];
+
+    for (label, fetch) in cases {
+        let session = info("ses_1", None, None, 1_000, 1_000);
+        let shared = Shared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+        seed_checker_route(&shared, "ses_1", &session, fetch, &tx);
+
+        let mut published = None;
+        while let Ok(event) = rx.try_recv() {
+            if let SessionEvent::Snapshot(snapshot) = event {
+                published = Some(snapshot);
+            }
+        }
+        let snapshot = published.unwrap_or_else(|| panic!("{label}: publishes its state"));
+        assert_eq!(
+            snapshot.observation,
+            ObservationStatus::Unavailable,
+            "{label}: establishes nothing about the turn"
+        );
+
+        // Inside `W`: the explicit unknown state, visible on both projections.
+        let inside = Timestamp::from_epoch_millis(session.time.updated + 60_000);
+        let (inventory, tiled, inventory_counts, layout_counts) =
+            projected_views(vec![(*snapshot).clone()], Window::Minutes(15), inside);
+        let classification = inventory
+            .iter()
+            .find(|(id, _)| id == "opencode:ses_1")
+            .unwrap_or_else(|| panic!("{label}: inventory record"))
+            .1;
+        assert_eq!(
+            classification.state,
+            crate::json_stream::dto::SessionState::Unknown,
+            "{label}: unknown inside `W`"
+        );
+        assert!(classification.visible, "{label}: and visible");
+        assert!(
+            tiled.contains(&"opencode:ses_1".to_string()),
+            "{label}: and tiled: {tiled:?}"
+        );
+        assert_eq!(inventory_counts.unknown, 1, "{label}");
+        assert_eq!(layout_counts.unknown, 1, "{label}");
+
+        // At and past `W`: `Idle` — no state, no tile, counted idle.
+        for (boundary, frame_ms) in [
+            ("at `W`", session.time.updated + 15 * 60_000),
+            ("past `W`", session.time.updated + 16 * 60_000),
+        ] {
+            let frame = Timestamp::from_epoch_millis(frame_ms);
+            let (inventory, tiled, inventory_counts, layout_counts) =
+                projected_views(vec![(*snapshot).clone()], Window::Minutes(15), frame);
+            let classification = inventory
+                .iter()
+                .find(|(id, _)| id == "opencode:ses_1")
+                .unwrap_or_else(|| panic!("{label}: inventory record"))
+                .1;
+            assert_eq!(
+                classification.state,
+                crate::json_stream::dto::SessionState::Idle,
+                "{label} {boundary}: idle, never unknown"
+            );
+            assert!(!classification.visible, "{label} {boundary}");
+            assert!(
+                !tiled.contains(&"opencode:ses_1".to_string()),
+                "{label} {boundary}: no tile"
+            );
+            assert_eq!(inventory_counts.unknown, 0, "{label} {boundary}");
+            assert_eq!(inventory_counts.idle, 1, "{label} {boundary}");
+            assert_eq!(layout_counts.unknown, 0, "{label} {boundary}");
+            assert_eq!(layout_counts.idle, 1, "{label} {boundary}");
+        }
+    }
 }
 
 /// The retained permission backstop must operate from the already-tracked

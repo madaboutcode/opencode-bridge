@@ -446,8 +446,203 @@ fn r6_promoted_parent_carries_the_earliest_running_childs_turn_started() {
         AttentionState::running_at(Timestamp::from_epoch_millis(10))
     );
 }
+
+/// T21, at the classifier and on both projections: an unattested observation
+/// is the visible `Unknown` state strictly inside `W`, and `Idle` — hidden,
+/// counted idle — at and outside it.
+///
+/// The bound is decided once, in the shared pass: the `--json` inventory
+/// classification and the TUI model's tiled set are both built from it
+/// (`build_snapshot_core` runs `reclassify` exactly once), so the state,
+/// visibility and counts they report cannot disagree.
 #[test]
-fn unavailable_observation_is_not_demoted_or_parent_promoted() {
+fn unavailable_observation_is_unknown_just_inside_w_and_idle_at_and_outside_it() {
+    let within = Window::Minutes(15);
+    let cutoff = 15 * 60_000;
+    let frame_ms = 60 * 60_000;
+    let frame = Timestamp::from_epoch_millis(frame_ms);
+
+    // One session's own activity, placed at each of the three boundary
+    // points relative to this frame, always an unavailable current-turn
+    // observation.
+    let unobserved = |id: &'static str, age_ms: i64| {
+        let mut s = snap_child(
+            id,
+            None,
+            frame_ms - age_ms,
+            AttentionState::Idle {
+                last_update: Timestamp::from_epoch_millis(0),
+            },
+        );
+        s.observation = ObservationStatus::Unavailable;
+        s
+    };
+
+    let inside = reclassify(vec![unobserved("s1", cutoff - 1)], frame, within);
+    assert_eq!(
+        inside[0].observation,
+        ObservationStatus::Unavailable,
+        "one millisecond inside `W` the reading is still the visible unknown state"
+    );
+    let (inventory, tiled) = projected(vec![inside[0].clone()], frame);
+    assert_eq!(
+        classification_of(&inventory, "s1").state,
+        SessionState::Unknown
+    );
+    assert!(classification_of(&inventory, "s1").visible);
+    assert!(tiled.contains(&"test:s1".to_string()));
+
+    // At `W` and past it the reading has outlived its evidence (T21's bound is
+    // strict: at `W` is already outside).
+    for (label, age_ms) in [("at `W`", cutoff), ("past `W`", cutoff + 1)] {
+        let (inventory, tiled) = projected(vec![unobserved("s1", age_ms)], frame);
+        let classification = classification_of(&inventory, "s1");
+        assert_eq!(
+            classification.state,
+            SessionState::Idle,
+            "an unattested observation at or outside `W` is idle ({label})"
+        );
+        assert!(!classification.visible, "and hidden ({label})");
+        assert!(
+            !tiled.contains(&"test:s1".to_string()),
+            "and has no tile ({label})"
+        );
+    }
+
+    // Counts agree with the states, under one population for both projections.
+    let mixed = vec![
+        unobserved("fresh", cutoff - 1),
+        unobserved("stale", cutoff + 1),
+    ];
+    let naming = naming_for(&mixed);
+    let core = build_snapshot_core(mixed, &naming, within, &healthy(), frame, "0.1.0-test");
+    assert_eq!(core.inventory.counts.unknown, 1, "only the in-`W` record");
+    assert_eq!(
+        core.layout.counts.unknown, core.inventory.counts.unknown,
+        "both projections count the same unknown population here"
+    );
+    assert_eq!(
+        core.inventory.counts.idle, 1,
+        "the stale record is counted idle"
+    );
+    assert_eq!(core.layout.counts.idle, core.inventory.counts.idle);
+}
+
+/// T21 acceptance 1: one shared classifier, two projections that cannot
+/// disagree.
+///
+/// The same input — one session for each class the bound touches — is read
+/// back from all three consumer-facing surfaces the one pass produces: the
+/// `--json` inventory classification, the `--json` layout entry, and the TUI
+/// model's tiled set. State, visibility and counts must match everywhere,
+/// which is only possible because `build_snapshot_core` runs `reclassify`
+/// exactly once and neither projection classifies anything itself.
+#[test]
+fn both_projections_agree_on_the_bounded_unknown_state() {
+    let within = Window::Minutes(15);
+    let frame_ms = 60 * 60_000;
+    let frame = Timestamp::from_epoch_millis(frame_ms);
+    let age = |age_ms: i64| frame_ms - age_ms;
+
+    let unobserved = |id: &'static str, age_ms: i64| {
+        let mut s = snap_child(
+            id,
+            None,
+            age(age_ms),
+            AttentionState::Idle {
+                last_update: Timestamp::from_epoch_millis(0),
+            },
+        );
+        s.observation = ObservationStatus::Unavailable;
+        s
+    };
+    let sessions = vec![
+        // Inside `W`: the visible unknown state.
+        unobserved("fresh_unknown", 60_000),
+        // Outside `W`: the same marker, aged out to idle.
+        unobserved("stale_unknown", 20 * 60_000),
+        // Event-attested liveness, untouched by `W` (T19 acceptance 2).
+        snap_child(
+            "attested_running",
+            None,
+            age(20 * 60_000),
+            AttentionState::running_at(Timestamp::from_epoch_millis(age(20 * 60_000))),
+        ),
+        // An ordinary quiet session, still demoted by age as always.
+        snap_child(
+            "quiet",
+            None,
+            age(20 * 60_000),
+            AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
+        ),
+    ];
+    let naming = naming_for(&sessions);
+    let core = build_snapshot_core(sessions, &naming, within, &healthy(), frame, "0.1.0-test");
+
+    let inventory: Vec<(String, crate::json_stream::dto::ClassificationDto)> = core
+        .inventory
+        .sessions
+        .iter()
+        .map(|s| (s.id.clone(), s.classification))
+        .collect();
+    let tiled: Vec<String> = core
+        .layout
+        .projects
+        .iter()
+        .flat_map(|project| project.sessions.iter())
+        .map(|session| session.id.clone())
+        .collect();
+    let layout: Vec<(String, SessionState)> = core
+        .layout
+        .projects
+        .iter()
+        .flat_map(|project| project.sessions.iter())
+        .map(|session| (session.id.clone(), session.state))
+        .collect();
+
+    for (expected_id, expected_state, expected_visible) in [
+        ("test:fresh_unknown", SessionState::Unknown, true),
+        ("test:stale_unknown", SessionState::Idle, false),
+        ("test:attested_running", SessionState::Running, true),
+        ("test:quiet", SessionState::Idle, false),
+    ] {
+        let classification = classification_of(&inventory, &expected_id["test:".len()..]);
+        assert_eq!(classification.state, expected_state, "{expected_id}: state");
+        assert_eq!(
+            classification.visible, expected_visible,
+            "{expected_id}: visibility"
+        );
+        let layout_state = layout
+            .iter()
+            .find(|(id, _)| id == expected_id)
+            .map(|(_, state)| *state);
+        assert_eq!(
+            layout_state,
+            expected_visible.then_some(expected_state),
+            "{expected_id}: the layout projection carries exactly the tiled states"
+        );
+        assert_eq!(
+            tiled.contains(&expected_id.to_string()),
+            expected_visible,
+            "{expected_id}: and the TUI model agrees on visibility"
+        );
+    }
+
+    // Counts are equal under one population (no subagents in this fixture) and
+    // agree with the per-session states above.
+    assert_eq!(core.inventory.counts, core.layout.counts);
+    assert_eq!(core.inventory.counts.projects, 1);
+    assert_eq!(core.inventory.counts.sessions, 4);
+    assert_eq!(core.inventory.counts.running, 1);
+    assert_eq!(core.inventory.counts.needs_you, 0);
+    assert_eq!(core.inventory.counts.idle, 2);
+    assert_eq!(core.inventory.counts.unknown, 1);
+}
+
+/// T21: outside `W` an uncertainty inherited from a child is `Idle` too, and
+/// an uncertain child that is itself stale contributes nothing at all.
+#[test]
+fn unavailable_observation_outside_the_window_is_idle_and_promotes_nobody() {
     let now = Timestamp::from_epoch_millis(90 * 60_000);
     let mut parent = snap_child(
         "parent",
@@ -465,13 +660,23 @@ fn unavailable_observation_is_not_demoted_or_parent_promoted() {
     );
     parent.observation = ObservationStatus::Unavailable;
     child.observation = ObservationStatus::Unavailable;
-    let out = reclassify(vec![parent, child], now, Window::Minutes(1));
-    let parent_out = out
-        .iter()
-        .find(|s| s.session_id.native_id == "parent")
-        .unwrap();
-    assert_eq!(parent_out.observation, ObservationStatus::Unavailable);
-    assert!(matches!(parent_out.attention, AttentionState::Idle { .. }));
+    let (inventory, tiled) = projected(vec![parent, child], now);
+
+    assert_eq!(
+        classification_of(&inventory, "parent").state,
+        SessionState::Idle,
+        "a stale unattested observation is idle outside `W`"
+    );
+    assert!(!classification_of(&inventory, "parent").visible);
+    assert!(
+        !tiled.contains(&"test:parent".to_string()),
+        "and it is never rendered as `Unknown` past `W`: {tiled:?}"
+    );
+    assert_eq!(
+        classification_of(&inventory, "child").state,
+        SessionState::Idle,
+        "and the child that carried the observation ages out with it"
+    );
 }
 
 // --- T19 v4 Rule 3 (`T19-opencode-heartbeat-removal.md`), the rollup stage.
@@ -576,71 +781,117 @@ fn rollup_promotes_running_from_a_currently_running_child() {
     }
 }
 
-/// Rule 3(b): a child whose open assertion expired to visible `Unknown` rolls
-/// up **at most `Unknown`** — it may never be upgraded back to `Running` at
-/// the parent, and the parent is shown as unknown rather than hidden.
+/// Rule 3(b): a child whose current turn cannot be established rolls up **at
+/// most `Unknown`** — it may never be upgraded back to `Running` at the
+/// parent. The child must be inside `W` for that to reach the parent at all
+/// (T21): a child that is itself stale outside `W` is `Idle` and contributes
+/// nothing, which is the second half of this test.
 #[test]
-fn rollup_weakens_a_stale_observation_only_child_to_unknown_at_the_parent() {
+fn rollup_weakens_an_uncertain_child_to_unknown_at_the_parent() {
     let now = Timestamp::from_epoch_millis(20 * 60_000);
-    let parent = snap_child(
-        "parent",
-        None,
-        0,
-        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
-    );
-    // Observation-only open with days-old evidence: Rules 1-2 leave it the
-    // visible unknown state.
-    let child = snap_child(
-        "child",
-        Some("parent"),
-        0,
-        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
-    );
-    let (inventory, tiled) = projected(vec![parent, child], now);
-    let parent = classification_of(&inventory, "parent");
+    // The parent has nothing current of its own (an ordinary settled `Idle`),
+    // so the rollup is what decides what it displays.
+    let parent = || {
+        snap_child(
+            "parent",
+            None,
+            0,
+            AttentionState::Idle {
+                last_update: Timestamp::from_epoch_millis(0),
+            },
+        )
+    };
+    // A fresh observation that could not establish the turn — inside `W`.
+    let uncertain = |last_updated_ms: i64| {
+        let mut child = snap_child(
+            "child",
+            Some("parent"),
+            last_updated_ms,
+            AttentionState::Idle {
+                last_update: Timestamp::from_epoch_millis(last_updated_ms),
+            },
+        );
+        child.observation = ObservationStatus::Unavailable;
+        child
+    };
+
+    let (inventory, tiled) = projected(vec![parent(), uncertain(20 * 60_000)], now);
+    let parent_classification = classification_of(&inventory, "parent");
     assert_ne!(
-        parent.state,
+        parent_classification.state,
         SessionState::Running,
         "an uncertain child may not hand its parent `Running`"
     );
     assert_eq!(
-        parent.state,
+        parent_classification.state,
         SessionState::Unknown,
         "it rolls up as uncertainty at most"
     );
-    assert!(parent.visible, "and stays visible, never hidden by age");
+    assert!(
+        parent_classification.visible,
+        "and the parent stays visible inside `W`"
+    );
     assert!(tiled.contains(&"test:parent".to_string()), "{tiled:?}");
     // The uncertain child itself is the visible unknown state too.
     let child = classification_of(&inventory, "child");
     assert_eq!(child.state, SessionState::Unknown);
     assert!(child.visible);
+
+    // The same shape a window later: the child's evidence has aged out, so it
+    // is `Idle` — out of the rollup entirely — and never `Unknown` at the
+    // parent either.
+    let later = Timestamp::from_epoch_millis(20 * 60_000 + 16 * 60_000);
+    let (inventory, tiled) = projected(vec![parent(), uncertain(20 * 60_000)], later);
+    assert_eq!(
+        classification_of(&inventory, "parent").state,
+        SessionState::Idle,
+        "a stale uncertain child contributes nothing"
+    );
+    assert!(!classification_of(&inventory, "parent").visible);
+    assert!(!tiled.contains(&"test:parent".to_string()), "{tiled:?}");
+    assert_eq!(
+        classification_of(&inventory, "child").state,
+        SessionState::Idle,
+        "and the child itself is idle, not unknown"
+    );
 }
 
 /// Rule 3(c): with mixed children a truthfully `Running` child always wins
 /// `Running`; with no such child but at least one uncertain one, the parent
-/// inherits `Unknown`.
+/// inherits `Unknown`. Both children are inside `W` — outside it the uncertain
+/// one is simply `Idle` and drops out of the rollup (T21).
 #[test]
 fn rollup_prefers_a_truthful_running_child_over_an_uncertain_one() {
     let now = Timestamp::from_epoch_millis(20 * 60_000);
-    let parent = snap_child(
-        "parent",
-        None,
-        0,
-        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
-    );
-    let uncertain = snap_child(
-        "child_a",
-        Some("parent"),
-        0,
-        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
-    );
+    let parent = || {
+        snap_child(
+            "parent",
+            None,
+            0,
+            AttentionState::Idle {
+                last_update: Timestamp::from_epoch_millis(0),
+            },
+        )
+    };
+    let uncertain = || {
+        let mut child = snap_child(
+            "child_a",
+            Some("parent"),
+            20 * 60_000,
+            AttentionState::Idle {
+                last_update: Timestamp::from_epoch_millis(20 * 60_000),
+            },
+        );
+        child.observation = ObservationStatus::Unavailable;
+        child
+    };
     let running = snap_child(
         "child_b",
         Some("parent"),
         19 * 60_000,
         AttentionState::running_at(Timestamp::from_epoch_millis(19 * 60_000)),
     );
-    let (inventory, tiled) = projected(vec![parent, uncertain, running], now);
+    let (inventory, tiled) = projected(vec![parent(), uncertain(), running], now);
     assert_eq!(
         classification_of(&inventory, "parent").state,
         SessionState::Running,
@@ -649,19 +900,7 @@ fn rollup_prefers_a_truthful_running_child_over_an_uncertain_one() {
     assert!(tiled.contains(&"test:parent".to_string()));
 
     // Drop the running child: uncertainty is the most that may roll up.
-    let parent = snap_child(
-        "parent",
-        None,
-        0,
-        AttentionState::needs_you_at(NeedsKind::Nudge, Timestamp::from_epoch_millis(0)),
-    );
-    let uncertain = snap_child(
-        "child_a",
-        Some("parent"),
-        0,
-        AttentionState::running_first_observed_at(Timestamp::from_epoch_millis(0)),
-    );
-    let (inventory, _) = projected(vec![parent, uncertain], now);
+    let (inventory, _) = projected(vec![parent(), uncertain()], now);
     assert_eq!(
         classification_of(&inventory, "parent").state,
         SessionState::Unknown

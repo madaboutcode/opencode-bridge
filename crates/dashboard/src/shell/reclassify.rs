@@ -26,13 +26,32 @@
 //! a standing assertion, so the adapter's own liveness judgment bounds it and
 //! `W` does not override it. A turn only ever *observed* open is the reading
 //! and nothing more, so it is current while its own evidence is inside `W` —
-//! past that it becomes the **visible `Unknown`** state, never `Idle`-hidden
-//! and never still asserted current. A closed-verdict `NeedsYou` carries a
+//! past that its open claim is retired — and, from T21, the session is then
+//! the **`Idle`** state: hidden and counted idle, never `Unknown` and never
+//! still asserted current. A closed-verdict `NeedsYou` carries a
 //! basis that vouches for nothing open, so it ages out exactly as before: this
 //! rule never keeps a historical badge current. Like every other pass in this
 //! module it is a projection-time judgment only — no publication, no freshness
 //! write, displayed age still advancing truthfully — and nothing else exempts
 //! a session from `W`.
+//!
+//! T21 (`tasks/2026-09-19-invariant-rebuild-completion/contracts/
+//! T21-stale-unknown-becomes-idle.md`) bounds the visible `Unknown` state
+//! itself. The delivery profile's approved amendment is the spec: when the
+//! current turn cannot be attested, inside `W` the session stays visibly
+//! `Unknown` so a freshly submitted prompt or a transient observation failure
+//! does not disappear while truth is being established; outside `W` that
+//! stale unattested observation is effectively `Idle` — hidden and counted
+//! idle, in the TUI layout/counts and in every JSON projection. It is an
+//! uncertainty policy, not a claim that the harness reported the turn closed,
+//! and it accepts a named false-negative risk: an unattested session that is
+//! genuinely active past `W` is demoted and hidden (reversal trigger stated in
+//! the profile). Bounded here means: every `Idle` decision in this pass uses
+//! R3.3's effective last update — the newer of a session's own activity and
+//! its freshest child's — so a live child still keeps its parent visible, and
+//! every `Unavailable` this function returns is inside `W` on that same basis.
+//! Event-attested liveness (T19 Rule 1) and a live `NeedsYou` wait are
+//! untouched: only unattested or stale-attested material moves.
 //!
 //! v4 adds Rule 3 to the same stage that promotes a parent whose child is
 //! `Running` (R6): that stage now consumes each child's post-attestation
@@ -86,8 +105,10 @@ use crate::snapshot::{
 /// basis still categorizes its open turn live is kept when that liveness is
 /// event-attested (the adapter's own judgment bounds it) or when an observed
 /// assertion's evidence is still inside `W`; an observed assertion whose
-/// evidence has aged out becomes the visible `Unknown` state rather than a
-/// silent `Running` or a hidden `Idle` (T19 v3 Rules 1-2, see the module doc).
+/// evidence has aged out is retired — outside `W` the session is then `Idle`
+/// (hidden, counted idle, T21), and inside it only because a live child keeps
+/// it there it is the visible `Unknown` state (T19 v3 Rules 1-2; see the
+/// module doc).
 ///
 /// For a top-level session, "effective" is the newer of its own
 /// `last_updated` and its freshest subagent's `last_updated` — not just its
@@ -177,6 +198,15 @@ pub fn reclassify(
     let demoted = match window {
         Window::All => lease_checked,
         Window::Minutes(w) => {
+            // `W` in milliseconds. Two boundary conventions meet here, both
+            // deliberate: the ordinary age demotion below keeps R3.2's
+            // historical "more than `W` minutes old" reading (a session
+            // exactly `W` old is still active — `exactly_at_the_boundary_is_
+            // still_active_not_idle`), while the uncertainty bound this task
+            // adds is *strict*: a reading taken exactly `W` ago has already
+            // outlived its own evidence, so `Unknown` renders strictly inside
+            // `W` and everything at or past it is `Idle`
+            // (`T21-stale-unknown-becomes-idle.md`, acceptance 2).
             let cutoff_ms = i64::from(w) * 60_000;
 
             let mut freshest_child: HashMap<SessionId, Timestamp> = HashMap::new();
@@ -192,7 +222,29 @@ pub fn reclassify(
             lease_checked
                 .into_iter()
                 .map(|mut s| {
+                    // R3.3's effective last update, the basis of *every* `Idle`
+                    // decision below: the newer of this session's own activity
+                    // and its freshest child's, so a live subagent keeps its
+                    // parent on screen.
+                    let effective_updated = freshest_child
+                        .get(&s.session_id)
+                        .map(|child_freshest| s.last_updated.max(*child_freshest))
+                        .unwrap_or(s.last_updated);
+                    let age_ms = now.epoch_millis() - effective_updated.epoch_millis();
+
+                    // T21 (`T21-stale-unknown-becomes-idle.md`): the visible
+                    // unknown state is bounded by `W`. A session whose turn
+                    // the adapter could not establish is `Unknown` only while
+                    // its evidence is inside `W` (a just-submitted prompt
+                    // whose turn has not registered, or a transient
+                    // observation failure); outside it, that stale unattested
+                    // observation is `Idle` — hidden, counted idle, on every
+                    // projection. This is an uncertainty policy, never a claim
+                    // that the harness reported the turn closed.
                     if s.observation == ObservationStatus::Unavailable {
+                        if age_ms >= cutoff_ms {
+                            close_stale_unknown(&mut s);
+                        }
                         return s;
                     }
                     // T19 v3 (`T19-opencode-heartbeat-removal.md` Rule 2):
@@ -223,28 +275,32 @@ pub fn reclassify(
                     match open_authority {
                         Some(OpenAuthority::EventAttested) => return s,
                         Some(OpenAuthority::Observed)
-                            if now.epoch_millis() - s.last_updated.epoch_millis() <= cutoff_ms =>
+                            if now.epoch_millis() - s.last_updated.epoch_millis() < cutoff_ms =>
                         {
                             return s;
                         }
                         Some(OpenAuthority::Observed) => {
                             // The reading outlived its own evidence and no
-                            // newer attestation arrived, so the turn cannot
-                            // be claimed current any more — but nothing says
-                            // it ended either. The honest state is the
-                            // established per-session unknown: visible and
-                            // attention-preserving, never `Idle`-hidden and
-                            // never still asserted as current.
-                            s.observation = ObservationStatus::Unavailable;
+                            // newer attestation arrived, so the turn cannot be
+                            // claimed current any more — but nothing says it
+                            // ended either. T21: outside `W` the honest
+                            // effective state for a stale unattested
+                            // observation is `Idle`, the same result every
+                            // other aged-out session gets; inside `W` on this
+                            // session's effective age (a live child, R3.3)
+                            // the session stays on screen, and what it stays
+                            // on screen as is T19 v3's visible unknown state.
+                            // Both are projections of one judgment, decided
+                            // here once.
+                            if age_ms >= cutoff_ms {
+                                close_stale_unknown(&mut s);
+                            } else {
+                                s.observation = ObservationStatus::Unavailable;
+                            }
                             return s;
                         }
                         None => {}
                     }
-                    let effective_updated = freshest_child
-                        .get(&s.session_id)
-                        .map(|child_freshest| s.last_updated.max(*child_freshest))
-                        .unwrap_or(s.last_updated);
-                    let age_ms = now.epoch_millis() - effective_updated.epoch_millis();
                     if age_ms > cutoff_ms {
                         s.attention = AttentionState::Idle {
                             last_update: s.last_updated,
@@ -262,7 +318,13 @@ pub fn reclassify(
         .into_iter()
         .map(|mut s| {
             // A session that is already the visible unknown state stays
-            // exactly as it is.
+            // exactly as it is. T21 needs no second bound here: the only
+            // uncertainty a rollup can inherit comes from a child still
+            // carrying it, and a child carries it only while its own evidence
+            // is inside `W` — which, through R3.3's effective-last-update
+            // basis, bounds this parent's age inside `W` too. Every
+            // `Unavailable` this function returns is therefore inside `W`,
+            // which is exactly the rule the W arm enforces above.
             if s.observation == ObservationStatus::Unavailable {
                 return s;
             }
@@ -301,6 +363,25 @@ pub fn reclassify(
             }
         })
         .collect()
+}
+
+/// T21's one bound on the visible unknown state: an unattested observation is
+/// `Unknown` only inside `W`, so past it the classifier emits the ordinary
+/// demotion every consumer already understands — the observation marker is
+/// cleared and the badge becomes `Idle`, which hides the tile from the layout
+/// and counts the record idle.
+///
+/// This is the classifier's *effective* answer, not a claim about what the
+/// adapter observed: `observation` is part of the pair the projections read,
+/// so clearing it is how "effectively `Idle`" is expressed without any
+/// consumer needing a second rule. It is a projection-time judgment like every
+/// other pass here — nothing is published, no freshness is written, and the
+/// displayed age still advances truthfully.
+fn close_stale_unknown(s: &mut SessionSnapshot) {
+    s.observation = ObservationStatus::Current;
+    s.attention = AttentionState::Idle {
+        last_update: s.last_updated,
+    };
 }
 
 /// What one child may contribute to its parent's badge (T19 v4 Rule 3),

@@ -641,16 +641,18 @@ fn lease_bound_active_wait_stays_visible_inside_its_lease_and_demotes_after_expi
     );
 }
 
-/// T19 v3 acceptance 13, direction one: an **observation-only** open.
+/// T19 v3 acceptance 13 direction one as amended by T21: an **observation-only**
+/// open.
 ///
 /// A source reading (`SessionObserved`/`OpenNow`, the shape the OpenCode REST
 /// paths emit) opens a `FirstObservedOpen` turn with no event attesting the
 /// work, so its authority is `Observed`. Inside `W` it is a current claim and
-/// shows as `Running`; past `W` the reading has outlived its own evidence, so
-/// the honest state is the *visible* `Unknown` — never `Idle`-hidden and never
-/// still asserted as current — on both projections.
+/// shows as `Running`; at and past `W` the reading has outlived its own
+/// evidence, and since nothing attests the turn the session is **`Idle`** —
+/// hidden and counted idle on both projections, never `Unknown` and never
+/// still asserted as current (`T21-stale-unknown-becomes-idle.md`).
 #[test]
-fn observation_only_open_becomes_visible_unknown_past_the_window_on_both_projections() {
+fn observation_only_open_expires_into_idle_past_the_window_on_both_projections() {
     let now = Instant::now();
     let mut machine = opencode_machine();
     let projection = expect_snapshot(
@@ -675,7 +677,11 @@ fn observation_only_open_becomes_visible_unknown_past_the_window_on_both_project
     assert_eq!(liveness.open_authority(), Some(OpenAuthority::Observed));
 
     let snapshot = snapshot_from(projection, ts(2));
-    let inside_frame = ts(2 + 60_000);
+    let cutoff_ms = 15 * 60_000;
+
+    // Inside `W` — down to the last millisecond before the boundary — the
+    // reading is still current and `W` leaves the snapshot completely alone.
+    let inside_frame = ts(2 + cutoff_ms - 1);
     let inside = reclassify(vec![snapshot.clone()], inside_frame, Window::Minutes(15));
     assert_eq!(
         inside[0], snapshot,
@@ -686,35 +692,41 @@ fn observation_only_open_becomes_visible_unknown_past_the_window_on_both_project
     assert!(classification.visible);
     assert!(tiled.contains(&"test:s1".to_string()));
 
-    let past_frame = ts(2 + 16 * 60_000);
-    let past = reclassify(vec![snapshot.clone()], past_frame, Window::Minutes(15));
-    assert_eq!(
-        past[0].observation,
-        ObservationStatus::Unavailable,
-        "past `W` the unsupported assertion must stop being asserted"
-    );
-    assert!(
-        matches!(past[0].attention, AttentionState::Running { .. }),
-        "and must not be rewritten into a hidden `Idle`"
-    );
-    assert_eq!(
-        past[0].last_updated, snapshot.last_updated,
-        "nothing refreshed its recorded activity time"
-    );
-    let (classification, tiled) = projections(snapshot, past_frame);
-    assert_eq!(
-        classification.state,
-        SessionState::Unknown,
-        "both projections render the visible unknown state"
-    );
-    assert!(
-        classification.visible,
-        "which is visible, never hidden by age"
-    );
-    assert!(
-        tiled.contains(&"test:s1".to_string()),
-        "and it keeps its tile: {tiled:?}"
-    );
+    // At `W` and past it the claim is retired and the session is `Idle`.
+    for (label, frame_ms) in [
+        ("exactly at `W`", 2 + cutoff_ms),
+        ("past `W`", 2 + cutoff_ms + 1),
+        ("well past `W`", 2 + 16 * 60_000),
+    ] {
+        let frame = ts(frame_ms);
+        let out = reclassify(vec![snapshot.clone()], frame, Window::Minutes(15));
+        assert_eq!(
+            out[0].observation,
+            ObservationStatus::Current,
+            "an expired reading is not the unknown state any more ({label})"
+        );
+        assert!(
+            matches!(out[0].attention, AttentionState::Idle { .. }),
+            "the unsupported assertion is retired, and the session is idle ({label}): {:?}",
+            out[0].attention
+        );
+        assert_eq!(
+            out[0].last_updated, snapshot.last_updated,
+            "nothing refreshed its recorded activity time ({label})"
+        );
+
+        let (classification, tiled) = projections(snapshot.clone(), frame);
+        assert_eq!(
+            classification.state,
+            SessionState::Idle,
+            "both projections classify it idle ({label})"
+        );
+        assert!(!classification.visible, "and it is hidden ({label})");
+        assert!(
+            !tiled.contains(&"test:s1".to_string()),
+            "with no tile in the TUI model ({label}): {tiled:?}"
+        );
+    }
 }
 
 /// T19 v3 acceptance 13, direction two: an **event-attested** turn.

@@ -35,7 +35,10 @@ use super::comparable;
 pub const SCHEMA_VERSION: u32 = 3;
 
 /// The five states a consumer can see (R22). `Unknown` is an explicit
-/// unavailable-observation marker; it is not folded into `Idle`.
+/// unavailable-observation marker; while its evidence is inside the active
+/// window it is rendered as itself and not folded into `Idle`, and once that
+/// evidence has aged out the shared classifier emits `Idle` instead (T21 —
+/// `shell::reclassify` decides, this enum only names the result).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
@@ -367,6 +370,11 @@ fn decorate_inventory_session(
 /// Maps the retained attention state and its observation marker to the
 /// consumer-visible classification. `Unavailable` takes precedence over the
 /// retained state so an unknown observation cannot leak as `running`/`idle`.
+///
+/// This is a translation, not a second classifier: `shell::reclassify` has
+/// already bounded the marker, so an observation that has aged past the active
+/// window arrives here as `Current` + `Idle` (T21) and only an in-window
+/// uncertainty still reads as `unknown`.
 pub(crate) fn from_observation(
     observation: ObservationStatus,
     attention: &AttentionState,

@@ -315,8 +315,9 @@ final on-screen form.
   it: a turn attested by a real event on a channel that reports every
   completion lasts until its terminal arrives, even if that terminal is lost,
   while a turn only ever seen open by a point-in-time REST reading lasts while
-  that reading is inside `W` — afterwards the session is shown as unknown, not
-  assumed still current (R4). The opencode adapter runs no periodic session
+  that reading is inside `W` — afterwards it is not assumed still current:
+  with nothing attesting the turn it is `idle` and out of the active display
+  (R4). The opencode adapter runs no periodic session
   reconciliation: a dropped SSE connection self-corrects through the
   reconnect-triggered resync (idle-timeout-driven, typically within 60s).
   The opt-in Claude hook adapter is push-only: it has no REST to reconcile
@@ -512,12 +513,18 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
   assistant message the wire has not marked terminal. A newest **user**
   message (a request the wire says nothing about), a session whose history is
   empty, a probe that was not made and a probe that failed all establish
-  **nothing** about the turn — they are reported as the explicit unknown state
-  (`visuals.md` R6.10), never assumed open, at any age: how recent an
-  observation is cannot turn an unsupported assertion into evidence. An open
+  **nothing** about the turn — they are never assumed open, at any age: how
+  recent an observation is cannot turn an unsupported assertion into evidence.
+  While such an observation's evidence is inside `W` the session is reported
+  as the explicit unknown state (`visuals.md` R6.10) rather than `running` or
+  ordinary `idle`, so a just-submitted prompt or a transient observation
+  failure does not disappear; at and outside `W` it is ordinary `idle`, out of
+  the active display and counted idle (2026-09-22, T21 — the delivery profile
+  carries the approved amendment and its accepted false-negative risk). An open
   turn so established is a reading, not a promise — it stays current only
   while its own source activity time is inside `W`, and past that the session
-  is shown as unknown rather than still running (`overview.md` R3.4). An open
+  is no longer asserted as running: with no event attesting it, it is `idle`
+  and leaves the view (`overview.md` R3.4). An open
   turn attested by a real SSE event is the standing exception: a healthy SSE
   stream reports every completion, so such a turn stays current until its
   terminal arrives or a reconnect resync re-derives it.
@@ -557,12 +564,12 @@ R1.3's boundary above.** It describes how the opencode adapter meets the
 
   Scenario: Given a session whose newest message is a user message the
   assistant never answered, when the adapter reads that session over REST,
-  then it reports the turn as unknown rather than running, however recently
-  the request was sent; given a session whose newest message is an assistant
-  message still being produced, then it reports the turn open; given such an
-  observation-only open turn and no further activity for longer than `W`,
-  then the session is shown as unknown until a newer observation or event
-  attests it again.
+  then it reports the turn as unknown rather than running while that reading is
+  inside `W`, however recently the request was sent; given a session whose
+  newest message is an assistant message still being produced, then it reports
+  the turn open; given such an observation-only open turn and no further
+  activity for longer than `W`, then it is idle and out of the active display
+  until a newer observation or event attests it again.
 
   Scenario: Given a session has one open tool and an active turn, when a
   REST response reports the turn's terminal, then the tool closes along with
