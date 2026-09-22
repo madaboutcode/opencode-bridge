@@ -83,7 +83,8 @@ fn main() -> ExitCode {
     };
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let (opencode_reporter, claude_reporter, health_rx) = dashboard::health::health_channel();
+    let (opencode_reporter, claude_reporter, omp_reporter, health_rx) =
+        dashboard::health::health_channel();
 
     // T04: bind the Claude listener and start the Claude adapter before
     // either the Claude or OpenCode adapter work begins. A bind/path failure

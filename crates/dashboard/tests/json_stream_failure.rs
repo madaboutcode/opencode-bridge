@@ -166,7 +166,7 @@ fn json_flag_injected_channel_disconnect_emits_an_error_record_and_exits_nonzero
 /// rather than a subprocess (see this file's module doc comment for why).
 #[test]
 fn degraded_harness_health_is_a_snapshot_field_never_an_error_record() {
-    use dashboard::health::{ClaudeState, HealthSnapshot, OpencodeState};
+    use dashboard::health::{ClaudeState, HealthSnapshot, OmpState, OpencodeState};
     use dashboard::json_stream::build_snapshot;
     use dashboard::json_stream::dto::OpencodeStateDto;
     use dashboard::shell::window::Window;
@@ -175,6 +175,7 @@ fn degraded_harness_health_is_a_snapshot_field_never_an_error_record() {
     let degraded_health = HealthSnapshot {
         opencode_state: OpencodeState::Unavailable,
         claude_state: ClaudeState::Unavailable,
+        omp_state: OmpState::Unavailable,
         frame_age: None,
         claude_envelope_age: None,
     };

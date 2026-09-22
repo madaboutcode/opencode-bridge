@@ -225,7 +225,7 @@ impl ClaudeListener {
     /// existing callers/tests; normal startup uses [`Self::run_with_health`]
     /// so Claude health is published on the shared dashboard channel.
     pub fn run(self, sender: UnboundedSender<ClaudeIpcEnvelope>) -> JoinHandle<()> {
-        let (_, reporter, _) = health_channel();
+        let (_, reporter, _, _) = health_channel();
         self.run_with_health(sender, reporter)
     }
 

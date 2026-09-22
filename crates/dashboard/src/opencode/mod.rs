@@ -218,7 +218,7 @@ pub struct OpencodeAdapter {
 
 impl OpencodeAdapter {
     pub fn new(client: Client) -> Self {
-        let (health, _, _receiver) = health_channel();
+        let (health, _, _, _receiver) = health_channel();
         Self::with_health_reporter(client, health)
     }
 

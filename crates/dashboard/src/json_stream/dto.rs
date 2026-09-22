@@ -644,6 +644,7 @@ mod tests {
         HealthSnapshot {
             opencode_state: OpencodeState::SseLive,
             claude_state: ClaudeState::Listening,
+            omp_state: crate::health::OmpState::Listening,
             frame_age: Some(Duration::from_secs(3)),
             claude_envelope_age: None,
         }

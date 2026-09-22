@@ -1,4 +1,5 @@
 use super::*;
+use crate::health::OmpState;
 use crate::mosaic::fixtures;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
@@ -32,6 +33,7 @@ fn health(opencode_state: OpencodeState, claude_state: ClaudeState) -> HealthSna
     HealthSnapshot {
         opencode_state,
         claude_state,
+        omp_state: OmpState::Listening,
         frame_age: None,
         claude_envelope_age: None,
     }

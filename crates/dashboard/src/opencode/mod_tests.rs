@@ -682,7 +682,7 @@ fn kind_is_opencode() {
 
 #[test]
 fn reconnecting_transport_flag_derives_reconnecting() {
-    let (opencode, _, receiver) = health_channel();
+    let (opencode, _, _, receiver) = health_channel();
     let now = Instant::now();
 
     opencode.set_reconnecting(true);
@@ -1199,6 +1199,7 @@ fn projected_views(
     let health = crate::health::HealthSnapshot {
         opencode_state: OpencodeState::SseLive,
         claude_state: crate::health::ClaudeState::Listening,
+        omp_state: crate::health::OmpState::Listening,
         frame_age: Some(Duration::from_secs(3)),
         claude_envelope_age: None,
     };
@@ -1469,7 +1470,7 @@ async fn initial_resync_admits_preexisting_session_before_sse() {
             password: "p".to_string(),
         },
     ));
-    let (health, _, _receiver) = health_channel();
+    let (health, _, _, _receiver) = health_channel();
     let shared = Arc::new(Shared::new());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
     let loop_handle = tokio::spawn(run_sse_loop(
@@ -1550,7 +1551,7 @@ async fn reconnect_resync_fully_completes_before_the_new_sse_subscription_begins
             password: "p".to_string(),
         },
     ));
-    let (health, _, _receiver) = health_channel();
+    let (health, _, _, _receiver) = health_channel();
     let shared = Arc::new(Shared::new());
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
 
@@ -1602,7 +1603,7 @@ async fn reconnect_resync_global_list_failure_is_retried_before_sse_resubscripti
             password: "p".to_string(),
         },
     ));
-    let (health, _, _receiver) = health_channel();
+    let (health, _, _, _receiver) = health_channel();
     let shared = Arc::new(Shared::new());
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
     let loop_handle = tokio::spawn(run_sse_loop(client, shared, tx, health));
@@ -1655,7 +1656,7 @@ async fn selective_reconnect_failure_commits_healthy_and_reopens_sse() {
             password: "p".to_string(),
         },
     ));
-    let (health, _, _receiver) = health_channel();
+    let (health, _, _, _receiver) = health_channel();
     let shared = Arc::new(Shared::new());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
     {

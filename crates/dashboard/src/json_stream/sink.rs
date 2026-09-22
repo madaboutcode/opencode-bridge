@@ -377,7 +377,7 @@ mod tests {
             .unwrap();
         tx.send(SessionEvent::Snapshot(Box::new(fixture_snapshot("b"))))
             .unwrap();
-        let (_opencode_reporter, _claude_reporter, health_rx) = health_channel();
+        let (_opencode_reporter, _claude_reporter, _omp_reporter, health_rx) = health_channel();
         let mut live = LiveState::new();
 
         let (_core, record) = build_turn(
@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn first_turn_with_no_events_is_a_valid_empty_snapshot() {
         let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-        let (_opencode_reporter, _claude_reporter, health_rx) = health_channel();
+        let (_opencode_reporter, _claude_reporter, _omp_reporter, health_rx) = health_channel();
         let mut live = LiveState::new();
 
         let (_core, record) = build_turn(
@@ -429,7 +429,7 @@ mod tests {
     #[test]
     fn second_turn_with_unchanged_state_does_not_emit() {
         let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-        let (_opencode_reporter, _claude_reporter, health_rx) = health_channel();
+        let (_opencode_reporter, _claude_reporter, _omp_reporter, health_rx) = health_channel();
         let mut live = LiveState::new();
 
         let (first_core, first_record) = build_turn(
@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn second_turn_emits_when_a_new_event_changes_state() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let (_opencode_reporter, _claude_reporter, health_rx) = health_channel();
+        let (_opencode_reporter, _claude_reporter, _omp_reporter, health_rx) = health_channel();
         let mut live = LiveState::new();
 
         let (first_core, first_record) = build_turn(
@@ -504,7 +504,7 @@ mod tests {
     /// trailing `write_all(b"\n")` or double-writing would fail.
     #[test]
     fn write_line_emits_exactly_one_flushed_json_line() {
-        let (_opencode_reporter, _claude_reporter, health_rx) = health_channel();
+        let (_opencode_reporter, _claude_reporter, _omp_reporter, health_rx) = health_channel();
         let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
         let mut live = LiveState::new();
         let (_core, record) = build_turn(
@@ -638,7 +638,7 @@ mod tests {
     #[test]
     fn degraded_health_state_reaches_the_snapshot_never_an_error_record() {
         let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-        let (_opencode_reporter, _claude_reporter, health_rx) = health_channel();
+        let (_opencode_reporter, _claude_reporter, _omp_reporter, health_rx) = health_channel();
         let mut live = LiveState::new();
 
         // No `note_frame` call: `derive_opencode`'s default `RawObs` yields

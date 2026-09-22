@@ -64,7 +64,7 @@ pub(crate) fn should_emit(previous: Option<&SnapshotCore>, next: &SnapshotCore) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
+    use crate::health::{ClaudeState, HealthSnapshot, OmpState, OpencodeState};
     use crate::json_stream::dto::SessionState;
     use crate::naming::{LiveSession, NamingClaimMap};
     use crate::shell::window::Window;
@@ -123,6 +123,7 @@ mod tests {
         HealthSnapshot {
             opencode_state: opencode,
             claude_state: claude,
+            omp_state: OmpState::Listening,
             frame_age: Some(Duration::from_secs(3)),
             claude_envelope_age: None,
         }

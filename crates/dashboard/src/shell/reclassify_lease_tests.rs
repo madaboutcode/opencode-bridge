@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::reclassify;
-use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
+use crate::health::{ClaudeState, HealthSnapshot, OmpState, OpencodeState};
 use crate::json_stream::comparable::build_snapshot_core;
 use crate::json_stream::dto::SessionState;
 use crate::naming::{LiveSession, NamingClaimMap};
@@ -471,6 +471,7 @@ fn healthy() -> HealthSnapshot {
     HealthSnapshot {
         opencode_state: OpencodeState::SseLive,
         claude_state: ClaudeState::Listening,
+        omp_state: OmpState::Listening,
         frame_age: Some(Duration::from_secs(3)),
         claude_envelope_age: None,
     }
