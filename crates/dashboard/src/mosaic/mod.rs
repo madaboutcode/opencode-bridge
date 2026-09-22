@@ -48,7 +48,7 @@ use report::{AggregateReport, EmptyStateReport, HeaderCounts};
 use text::truncate_ellipsis;
 use view::{ProjectView, State};
 
-use crate::health::{ClaudeState, HealthSnapshot, OpencodeState};
+use crate::health::{ClaudeState, HealthSnapshot, OmpState, OpencodeState};
 use crate::naming::NamingClaimMap;
 use crate::quota::model::AccountQuota;
 use crate::snapshot::{SessionId, SessionSnapshot, Timestamp};
@@ -348,16 +348,35 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts, health: Option<&Hea
             ClaudeState::Listening => ("● claude", palette::STATUS_RUNNING),
             ClaudeState::Unavailable => ("○ claude-off", palette::TEXT_DIM),
         };
-        (opencode, claude)
+        let omp = match snapshot.omp_state {
+            OmpState::Listening => ("● omp", palette::STATUS_RUNNING),
+            OmpState::Unavailable => ("○ omp-off", palette::TEXT_DIM),
+        };
+        (opencode, claude, omp)
     });
-    let health_len = health_parts.map(|(opencode, claude)| {
+    let health_len = health_parts.map(|(opencode, claude, _omp)| {
         opencode.0.chars().count() + gap.len() + claude.0.chars().count()
     });
+    let omp_len = health_parts.map(|(_, _, omp)| omp.0.chars().count());
     let show_health =
         health_len.is_some_and(|len| count_len + gap.len() + len < rect.width as usize);
+    // The omp pair is admitted only once its own complete text plus the gap
+    // separating it from the claude pair also fits, so narrowing can only
+    // drop it whole — never leave a clipped `omp`/`omp-` tail behind.
+    let show_omp = if show_health {
+        let omp_len = omp_len.expect("show_health implies health parts");
+        count_len + gap.len() + health_len.unwrap() + gap.len() + omp_len < rect.width as usize
+    } else {
+        false
+    };
     let right_len = count_len
         + if show_health {
             gap.len() + health_len.unwrap()
+        } else {
+            0
+        }
+        + if show_omp {
+            gap.len() + omp_len.unwrap()
         } else {
             0
         };
@@ -379,7 +398,7 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts, health: Option<&Hea
             ),
         ];
         if show_health {
-            let (opencode, claude) = health_parts.expect("show_health implies health parts");
+            let (opencode, claude, omp) = health_parts.expect("show_health implies health parts");
             spans.extend([
                 Span::raw(gap),
                 Span::styled(
@@ -392,6 +411,15 @@ fn draw_header(f: &mut Frame, rect: Rect, hc: &HeaderCounts, health: Option<&Hea
                     Style::new().fg(claude.1).add_modifier(Modifier::BOLD),
                 ),
             ]);
+            if show_omp {
+                spans.extend([
+                    Span::raw(gap),
+                    Span::styled(
+                        omp.0,
+                        Style::new().fg(omp.1).add_modifier(Modifier::BOLD),
+                    ),
+                ]);
+            }
         }
         f.buffer_mut()
             .set_line(x, rect.y, &Line::from(spans), right_len as u16);
