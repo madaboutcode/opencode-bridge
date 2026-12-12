@@ -1,0 +1,5 @@
+tmux e2e-cc pane/claude pid 90363
+tmux e2e-omp pane/omp pid 90387
+grid /tmp/e2e-grid-qxQABR
+omp-sd /tmp/e2e-omp-x7T56z
+recorded: killing stand-in inbox 29725 (spawned by my claude-plugin in session e2e-cc)

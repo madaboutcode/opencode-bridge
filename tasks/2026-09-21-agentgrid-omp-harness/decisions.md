@@ -33,3 +33,21 @@ on 2026-09-22 the Advisor approved stable inserted task T4A, the provider-neutra
 ## SEAL: 2026-09-22 — Contract versions T00–T12 + T4A
 
 seal these exact advisor-approved contracts: T00 v1, T01 v2, T02 v1, T03 v3, T04 v1, T04A v2, T05 v3, T06 v2, T07 v2, T08 v1, T09 v3, T10 v2, T11 v2, T12 v2. Advisor supplied version-matched Review Frames and explicitly recommended sealing; architect's independent luna-high Pass 3 is overall PASS with no unresolved finding.
+
+## APPROVAL: 2026-09-22 — Reviewer model binding (RV-1)
+
+on 2026-09-22 the user approved RV-1: the reviewer role spawns as registered agent `luna-high` (raw model selectors are not valid spawn names); that registration now maps to exact model `openai-codex/gpt-5.6-luna:xhigh`, replacing the exhausted prior route to `openai-codex-2/gpt-5.6-luna` that failed with usage_limit_reached. Applies to the T3/T4A retry reviews and all remaining task reviewers; implementer remains deepseek-flash and reviewer instances remain distinct.
+
+## DECISION: 2026-09-22 — T04 contract revised to v2 (T04/T03 disconnect escalation closed)
+
+**Disposition** — Advisor: DECOMPOSITION FLAW. Correct now by removing unreachable T04 physical-liveness state/API.
+
+**Chosen** — Revise the T04 contract to v2, touching `state.rs` only: remove `live`, `on_disconnect`, and `is_owner`; current-owner bye uses ownership+tombstone state; silent close emits no record and mutates nothing; preserve all fencing/publication/Gone/retirement/capacity behavior. T03/T05 gates remain valid. PLAN.md and decomposition.md authority wording already corrected.
+
+**Rationale** — T04's physical-liveness transition (`on_disconnect` → `live=false`) has no landed caller: T03 emits only admitted wire records and no connection-close record, and T05 consumes only those records, so wiring the module produces dead_code warnings (T12 requires clippy with warnings denied) and an unreachable transition. Silent close publishes nothing and invents no closure, so removing the state/API is the smallest truthful correction; `is_owner` was unused and duplicated T04 gate ownership decisions.
+
+**Escalation** — closed: `tasks/2026-09-21-agentgrid-omp-harness/escalation-T04-disconnect.md`; run log records the Escalation → Decomposition transition.
+
+## SEAL: 2026-09-22 — T04 contract v2 (supersedes T04 v1)
+
+Advisor approved and sealed T04 contract v2 with a version-matched Review Frame. T03 v3 and T05 v3 gates remain valid. The T04 v1 gate/commit d670f36559cda5555a24487e23f00c8494fb6bfb is superseded pending the narrow correction (remove unreachable disconnect state/API under sealed v2, re-gate, land one superseding T04 commit); its history stands and is not erased.

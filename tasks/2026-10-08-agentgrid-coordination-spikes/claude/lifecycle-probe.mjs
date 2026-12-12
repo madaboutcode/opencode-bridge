@@ -1,0 +1,15 @@
+import {spawn} from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+const root=path.dirname(new URL(import.meta.url).pathname),cwd=process.argv[2],resume=process.argv[3];
+if(!cwd?.startsWith('/tmp/agentgrid-claude-'))throw Error('disposable cwd required');
+const log=(event,data={})=>fs.appendFileSync(path.join(root,'lifecycle-evidence.jsonl'),JSON.stringify({at:new Date().toISOString(),event,...data})+'\n');
+const args=['-p','--verbose','--input-format','stream-json','--output-format','stream-json','--model','sonnet','--effort','low','--max-budget-usd','0.5','--setting-sources','','--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--plugin-dir',path.join(root,'plugin'),'--tools','','--no-chrome','--resume',resume];
+log('launch',{cwd,args});const p=spawn('claude',args,{cwd,stdio:['pipe','pipe','pipe']});log('tracked-process',{pid:p.pid});
+let buf='',cleared=false,done=false;
+p.stdout.on('data',c=>{buf+=c;let i;while((i=buf.indexOf('\n'))>=0){let e;try{e=JSON.parse(buf.slice(0,i))}catch{}buf=buf.slice(i+1);if(!e)continue;if(e.type==='system')log('system',{subtype:e.subtype,session:e.session_id,cwd:e.cwd,model:e.model});if(e.type==='assistant')for(const b of e.message?.content??[])if(b.type==='text')log('assistant-text',{session:e.session_id,text:b.text.slice(0,300)});if(e.type==='result'){log('result',{session:e.session_id,subtype:e.subtype,result:e.result});if(!cleared){cleared=true;fs.writeFileSync(path.join(cwd,'control.json'),JSON.stringify({id:'clear-test',action:'clear'}));log('clear-request')}else{done=true;p.stdin.end()}}}});
+p.stderr.on('data',c=>log('stderr',{text:String(c).replace(/(?:sk-|Bearer\s+)\S+/g,'[REDACTED]').slice(0,500)}));
+const poll=setInterval(()=>{const f=path.join(cwd,'clear-result.json');if(cleared&&!done&&fs.existsSync(f)){done=true;log('clear-result',{data:JSON.parse(fs.readFileSync(f,'utf8'))});p.stdin.end()}},200);
+const timeout=setTimeout(()=>{log('deadline');p.kill('SIGTERM');setTimeout(()=>{if(p.exitCode===null&&p.signalCode===null)p.kill('SIGKILL')},2000).unref()},25000);
+p.on('exit',(code,signal)=>{clearInterval(poll);clearTimeout(timeout);log('exit',{pid:p.pid,code,signal});console.log(JSON.stringify({code,signal}))});
+p.stdin.write(JSON.stringify({type:'user',message:{role:'user',content:'Reply RESUMED only. No tools.'}})+'\n');

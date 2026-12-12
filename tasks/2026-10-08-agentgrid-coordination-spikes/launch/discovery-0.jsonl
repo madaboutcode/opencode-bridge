@@ -1,0 +1,1 @@
+{"timestamp": "2026-10-08T04:21:02.780535+00:00", "argv": ["claude", "auth", "status", "--json"], "cwd": "/tmp/agentgrid-launch.ANHWQU", "pid": 62941, "exit": 0, "timeout": false, "cleanup": "tracked process reaped", "metadata": {"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"}}

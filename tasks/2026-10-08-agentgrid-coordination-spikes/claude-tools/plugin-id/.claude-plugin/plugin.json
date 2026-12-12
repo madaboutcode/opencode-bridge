@@ -1,0 +1,1 @@
+{"name":"cc-tools-id","version":"0.0.1","description":"Disposable identity probe","mcpServers":{"idstub":{"command":"env","args":["-u","NODE_OPTIONS","node","${CLAUDE_PLUGIN_ROOT}/../mcp-stub.mjs","idstub"]}}}

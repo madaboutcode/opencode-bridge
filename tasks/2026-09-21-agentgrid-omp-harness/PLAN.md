@@ -193,8 +193,7 @@ struct OmpCheckpoint { relay_id: String,
 struct OmpRawEvent { kind: String /* native omp name */, session_id: String,
   fields: BoundedRawFields /* large bodies already stripped ext-side */ }
 // omp/state.rs — pure lifecycle (receipt-order authority, no wall-clock order)
-struct OmpSessionState { owner: ConnId, live: bool, retired: bool,
-  last_projection: SessionProjection /* cache for re-admission gating */ }
+struct OmpSessionState { owner: ConnId, published_for_owner: bool }
 struct OmpLifecycle { sessions: HashMap<String, OmpSessionState>,
   retired: BoundedRetirementSet /* 1,024 retired ids, least-recently-used, no age cap
     (R21.1); behavior specified, std-only, no new dependency */ }
@@ -301,7 +300,9 @@ fold feeds the checkpoint, never bypasses the adapter).
 - One commit per gated task on the run branch; gate report on disk +
   bookkeeper ack before dependent spawns.
 - Run role bindings: advisor `sol-medium`; bookkeeper `mimo`; architect
-  `sol-high`; implementer `deepseek-flash`; reviewer `luna-high`.
+  `sol-high`; implementer `deepseek-flash`; reviewer `luna-high` (RV-1:
+  registered name maps to exact model `openai-codex/gpt-5.6-luna:xhigh`,
+  replacing the exhausted route to `openai-codex-2/gpt-5.6-luna`).
 - Every role uses a distinct agent instance; implementer and reviewer are
   never the same instance.
 
@@ -416,10 +417,12 @@ fold feeds the checkpoint, never bypasses the adapter).
 ### T4: Lifecycle registry (capacity owner for retirements; checkpoint-gated)
 - **What:** Pure per-session owner map: hello-gated admission, fence-at-hello
   with publish-on-checkpoint (or first state-changing live event when no
-  checkpoint was sent), owner-only mutation/`Gone`, silent disconnect
-  (orphan, no timers, no invented closure), hello-gated re-admission as
-  fresh session, receipt-order authority throughout. Tombstones block
-  checkpoint/raw/bye without a new owning hello (R21.1). Holds no
+  checkpoint was sent), owner-only mutation/`Gone`, hello-gated re-admission
+  as a fresh session, and receipt-order authority throughout. A silent close
+  emits no ingress record and causes no lifecycle mutation, terminal, timer,
+  or invented closure; the last publication merely ages in core until a new
+  hello transfers ownership. Tombstones block checkpoint/raw/bye without a
+  new owning hello (R21.1). Holds no
   turn/tool/text/usage state — lifecycle only. OWNS the retirement bound
   and no other capacity: at most 1,024 retired ids,
   least-recently-used, no age cap (R21.1). The 1,024-live-session / 64-open-
@@ -676,8 +679,8 @@ T1 ─────────────────────────�
   checkpoint drop).
 - G3 (post-T4): lifecycle matrix green (R20–R21.1; 1,024 retired LRU;
   1,024-live/64-tool capacities at the shared reducer boundary;
-  checkpoint-gated publish; tombstone-blocks-checkpoint; silent disconnect
-  claims nothing).
+  checkpoint-gated publish; tombstone-blocks-checkpoint; silent close emits
+  no record and causes no lifecycle mutation).
 - G3A (post-T4A, pre-T5): provider-neutral atomic checkpoint event matrix
   green: explicit receipt freshness without generic fallback; one atomic
   replacement/Snapshot even unchanged; exact field ownership + file clear;
@@ -795,3 +798,19 @@ T1 ─────────────────────────�
 | 2026-09-22 | decision: Advisor granted DECOMPOSITION-PLAN APPROVAL for decomposition.md; no blockers remain, architect contract authoring may proceed | Decomposition | M0 | Bookkeeper |
 | 2026-09-22 | decision: Advisor approved stable inserted task T4A (provider-neutral atomic checkpoint event/reducer seam) with boundary/dependency/G3A corrections in PLAN.md and decomposition.md; corrected decomposition remains approved for contract authoring | Decomposition | M0 | Bookkeeper |
 | 2026-09-22 | decision: contracts sealed at exact advisor-approved versions (T00 v1, T01 v2, T02 v1, T03 v3, T04 v1, T04A v2, T05 v3, T06 v2, T07 v2, T08 v1, T09 v3, T10 v2, T11 v2, T12 v2); advisor recommended sealing, architect luna-high Pass 3 overall PASS with no unresolved finding — stage transition Decomposition → Execution | Execution | M0 | Bookkeeper |
+| 2026-09-22 | session-start | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T0 · verdict: PASS · commit 311cf9daf7923db4c7bb4a699407dc525b2de02d (fast-forward); decision: none; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T1 · verdict: PASS · commit 64d03fdbb5ab0b29b32b16228639533d727d58fe (fast-forward, rebased onto T0); decision: none; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T2 · verdict: PASS · commit e3a57ba891e90e1039a82b04954999044799569f; decision: none; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T6 · verdict: PASS · commit 32c0d44a737611f3cdf42729fa41584a755294ad; decision: none; deferred: none; scoped checks green; one pre-existing environment-coupled json_stream_state_change flake was reproduced without T6 and is not a T6 finding | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | decision: user approved RV-1 — registered reviewer spawn name luna-high maps to exact model openai-codex/gpt-5.6-luna:xhigh (raw model selectors are not valid spawn names), replacing the exhausted prior route to openai-codex-2/gpt-5.6-luna (usage_limit_reached); applies to T3/T4A retry reviews and all remaining task reviewers; implementer remains deepseek-flash, reviewer instances remain distinct | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T8 · verdict: PASS · commit ee63fad5912adeee2ea47c8acd4633fdd6cc27f4 (registered reviewer luna-high routed to openai-codex/gpt-5.6-luna:xhigh); decision: none; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T4A · verdict: PASS · commit bda57e29d7d88a6adebc6c0a65364ca71850b37c (fast-forwarded after T8; definitive reviewer registered luna-high routed to openai-codex/gpt-5.6-luna:xhigh; prior failed routes/substitute history preserved in report); decision: none beyond RV-1; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T3 · verdict: PASS · commit a144a15cc6b0f70eb8f7cef98cecc3110d4be16a (fast-forwarded after T4A; definitive registered luna-high reviewer routed to openai-codex/gpt-5.6-luna:xhigh found a High F8 sanitizer leak missed by the substitute; correction verified with decoder 29-case and socket 102-check harnesses; no residual/deferral; RV-1 T3 retry complete); decision: none; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T4 · verdict: PASS · commit d670f36559cda5555a24487e23f00c8494fb6bfb (fast-forwarded; registered reviewer luna-high routed to openai-codex/gpt-5.6-luna:xhigh, one clean pass); decision: none; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T5 · verdict: PASS · commit b0cb5474ab4afddec2aadc9fd0abd37701a8e3dc (fast-forwarded; registered reviewer luna-high routed to openai-codex/gpt-5.6-luna:xhigh; 10 findings corrected); decision: none; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | escalation open (not a T5 defect): landed T04 methods `OmpLifecycle::on_disconnect` and `is_owner` have no caller; T03 emits no connection-close record, so wiring the module causes dead_code warnings and no explicit disconnect transition · brief: tasks/2026-09-21-agentgrid-omp-harness/escalation-T04-disconnect.md — stage transition Execution → Escalation | Escalation | M0 | BookkeeperExec |
+| 2026-09-22 | escalation close (brief escalation-T04-disconnect.md): Advisor disposition DECOMPOSITION FLAW — correct now by removing unreachable T04 physical-liveness state/API; revise T04 contract to v2 touching `state.rs` only (remove `live`, `on_disconnect`, `is_owner`; current-owner bye uses ownership+tombstone state; silent close emits no record and mutates nothing; preserve fencing/publication/Gone/retirement/capacity behavior); T03/T05 gates remain valid; PLAN.md and decomposition.md authority wording already corrected — stage transition Escalation → Decomposition | Decomposition | M0 | BookkeeperExec |
+| 2026-09-22 | decision: Advisor approved and sealed T04 contract v2 with version-matched Review Frame; T03 v3 and T05 v3 gates remain valid; T04 prior gate/commit d670f36559cda5555a24487e23f00c8494fb6bfb superseded pending narrow correction, history preserved — stage transition Decomposition → Execution | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T4 v2 (superseding) · verdict: PASS · commit 5516986a705a9dffbf04d8240f98e2a042e7b97f (fast-forwarded after T5; registered reviewer luna-high routed to openai-codex/gpt-5.6-luna:xhigh, one clean pass); v1 gate/commit d670f36559cda5555a24487e23f00c8494fb6bfb retained as history; decision: none; deferred: none | Execution | M0 | BookkeeperExec |
+| 2026-09-22 | gate T7 · verdict: PASS · commit 8bb67a155f2661918c455fcb8637d94bd3e44ae0 (fast-forwarded; registered reviewer luna-high routed to openai-codex/gpt-5.6-luna:xhigh, one clean pass; 18/18 actual runtime/socket smoke); decision: none; deferred: none | Execution | M0 | BookkeeperExec |

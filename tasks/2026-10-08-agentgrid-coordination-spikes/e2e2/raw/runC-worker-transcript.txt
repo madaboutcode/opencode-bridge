@@ -1,0 +1,8 @@
+04:38:17.290 USER [launched by leadC (id=46585.1791520679) through Agentgrid] | Task (deliberately wrong, for an interrupt/correction test): First, run the shell command `sleep 120` and wait for it to finish. Only after it finishes, create the file result.txt in this directory containing exactly the word WRONG. Report back when done.
+04:38:20.163 CALL bash {"i": "Waiting Before Writing Result", "command": "sleep 120", "timeout": 150, "cwd": null, "pty": null, "async": null, "name": null, "ready": null}
+04:38:25.052 TOOLRESULT Command aborted
+04:38:25.052 RESULT [{"type": "text", "text": "Command aborted"}]
+04:38:29.513 CALL write {"i": "Writing Corrected Result", "path": "result.txt", "content": "CORRECTED"}
+04:38:29.523 TOOLRESULT [result.txt#4807] | Successfully wrote 9 bytes to result.txt
+04:38:29.523 RESULT [{"type": "text", "text": "[result.txt#4807]\nSuccessfully wrote 9 bytes to result.txt"}]
+04:38:31.511 ASSISTANT Created `result.txt` containing exactly `CORRECTED`.

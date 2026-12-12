@@ -1,0 +1,20 @@
+// F16: extension-side abort during model-driven Bash in interactive TUI. Usage: node q1.mjs <session> <socket>
+import {spawnSync} from 'node:child_process';
+import path from 'node:path';
+import {rec, ipc, type, extLog, until, delay, pane} from './ctl.mjs';
+const [session, socket] = process.argv.slice(2);
+const logPath = path.join(path.dirname(new URL(import.meta.url).pathname), 'evidence.jsonl');
+const tree = (label) => { const p = spawnSync('ps',['-axo','pid=,ppid=,stat=,command='],{encoding:'utf8'}).stdout.split('\n').filter(l=>/sleep 30|omp-control/.test(l)&&!/ps -axo/.test(l)).map(l=>l.trim().slice(0,140)); rec('ps_snapshot',{label,rows:p}); return p; };
+const t0 = new Date().toISOString();
+const after = (kind, pred=()=>true) => extLog(logPath).find(e=>e.src==='ext'&&e.time>=t0&&e.kind===kind&&pred(e));
+type(session, 'Call bash exactly once with command="sleep 30; echo Q1_SLEEP_FINISHED" and timeout=40. Then reply DONE.');
+const start = await until(()=>after('tool_execution_start',e=>e.toolName==='bash'), 60000);
+await delay(1500); tree('before-abort');
+const ack = await ipc(socket, {id:'q1-abort', op:'abort'});
+const end = await until(()=>after('tool_execution_end',e=>e.toolCallId===start.toolCallId), 15000).catch(()=>null);
+await delay(1500); tree('after-abort');
+rec('q1_result',{toolStart:start.time, abortAck:ack.at, toolEnd:end?.time ?? null, toolEndIsError:end?.isError, agentEndSeen:!!extLog(logPath).find(e=>e.kind==='agent_end'&&e.time>=ack.at)});
+const t1 = new Date().toISOString();
+await ipc(socket, {id:'q1-status', op:'status'});
+type(session, 'Reply exactly: Q1_AFTER_ABORT_OK');
+await until(()=>extLog(logPath).find(e=>e.src==='ext'&&e.time>=t1&&e.kind==='message_end'&&e.role==='assistant'&&/Q1_AFTER_ABORT_OK/.test(e.text||'')), 60000).then(e=>rec('q1_followup',{ok:true,text:e.text,sessionId:e.sessionId}),()=>rec('q1_followup',{ok:false,pane:pane(session).split('\n').filter(l=>l.trim()).slice(-15)}));

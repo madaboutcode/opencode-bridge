@@ -1,0 +1,1 @@
+You are the lead. Use Agentgrid to launch an OMP reviewer in /Users/ajeesh/projects/madaboutcode/opencode-mcp/tasks/2026-10-08-agentgrid-coordination-spikes/e2e2/scratch/runA-rev, ask it to review the file average.py there and report back to you. Then summarize its findings for me.

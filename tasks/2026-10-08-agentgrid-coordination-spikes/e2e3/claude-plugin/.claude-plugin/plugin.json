@@ -1,0 +1,1 @@
+{"name":"e2e-grid","version":"0.0.2","description":"Walking-skeleton Claude adapter and agent tools for the Agentgrid coordination bus","mcpServers":{"agentgrid":{"command":"env","args":["-u","NODE_OPTIONS","node","${CLAUDE_PLUGIN_ROOT}/../mcp.mjs"]}}}

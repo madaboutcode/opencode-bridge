@@ -1,0 +1,5 @@
+{"step":"setup","note":"separate session agentgrid-probe via `herdr --session agentgrid-probe server` (own daemon + socket ~/.config/herdr/sessions/agentgrid-probe/herdr.sock); default session untouched","ids":{"workspace":"w1","tab":"w1:t1","panes":["w1:p1","w1:p2"]}}
+{"step":"q1","launcher_pid":40117,"launcher_alive_after_exit":false,"sleep_pid":40326,"sleep_ppid":40119,"shell_pid":40119,"sleep_alive_after_launcher_exit":true,"process_info_fg":"sleep 120 pid 40326"}
+{"step":"q3","before":"40326 sleep 120","action":"pane send-keys w1:p2 ctrl+c","after":"no sleep process; shell prompt shows ^C","verdict":"yes"}
+{"step":"q2","before":"41709 ppid1 pgid41708 sleep 121; 41766 ppid40119 pgid41766 sleep 120; shell 40119","action":"pane close w1:p2","after":"none of 40119,41709,41766 alive","verdict":"yes, both killed"}
+{"step":"cleanup","action":"herdr session stop agentgrid-probe; default session still running"}

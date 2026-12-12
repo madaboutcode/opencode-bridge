@@ -1,0 +1,1 @@
+{"time":"2026-10-09T04:43:30.775Z","src":"send","as":"46585.1791520679","cmd":"kill","to":"workerC","outcome":"killed","target":"48041.1791520693","target_name":"workerC","via":"pane-close","pid_gone":true,"registry_entry_gone":true,"steps":[{"step":"pane-check","pane":"w1:pB","holds":true},{"step":"pane-close"}],"ms":716}

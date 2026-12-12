@@ -1,0 +1,1 @@
+{"launch-probe":{"description":"Harmless launch selection probe","prompt":"You are launch-probe. Reply exactly LAUNCH_SELECTION_OK. Do not use tools or spawn agents.","model":"haiku","tools":[]}}

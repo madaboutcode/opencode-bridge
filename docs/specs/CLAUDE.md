@@ -36,7 +36,7 @@ the implementation, not here.
 
 ## File organization
 
-Six spec files under `docs/specs/dashboard/`:
+Seven spec files under `docs/specs/dashboard/`:
 
 | File | Covers |
 |---|---|
@@ -46,10 +46,22 @@ Six spec files under `docs/specs/dashboard/`:
 | `visuals.md` | R6, R6.1-R6.3, R6.7-R6.10 |
 | `interactions.md` | R7-R7.2, R8-R8.2 |
 | `claude.md` | R11-R17 (the opt-in Claude-monitoring capability: hook ingress, privacy boundary, local socket) |
+| `omp.md` | R18-R24.1 (the opt-in omp-monitoring capability: cooperative push, hello plus one recovery checkpoint per (re)connect then incremental raw events, checkpoint-plus-raw mapping, receipt-ordered lifecycle, bounded ingress, omp health) |
 
 No `docs/specs/glossary.md` and no `docs/specs/interfaces/` — the
 `writing-specs` skill treats both as fixed locations, but they exist to serve
 the `greybeard`/QA-agent process, which this project isn't using; see
 `tasks/2026-09-02-opencode-dashboard/decisions.md`'s "M2 decomposition" entry.
+New file reconciliation: the skill pins `docs/specs/interfaces/` for feature-area boundaries, but this project's authoritative convention (this table plus `README.md`'s file map) organizes harness capabilities as dashboard leaf specs — `claude.md` R11-R17 is the precedent. `omp.md` R18-R24.1 therefore follows `dashboard/omp.md`, not `interfaces/`, and the skill's fixed-location rule is explicitly set aside for the same recorded reason as glossary/interfaces.
 
 Read `README.md` in this directory for the spec index.
+
+## Coordination specification
+
+`coordination.md` is a separate product-area spec for local Claude Code/OMP
+coordination, not a dashboard leaf. Its R1-R25 identifiers are local to that
+file; references must include the filename to avoid ambiguity with dashboard
+requirements. It uses the same consumer lens and co-located scenario format.
+Explicit review markers distinguish unsettled product choices and technical
+verification gaps from agreed requirements. Its source brief is
+`../agentgrid-coordination-product-brief.md`.

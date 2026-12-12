@@ -5,7 +5,7 @@
 **Architect** — `Architect` (`sol-high` role)  
 **Delivery profile** — version 1  
 **Review scope** — document and production-structure inspection only; no build, test, formatter, linter, runtime, or source-execution claim  
-**Passes used** — 3
+**Passes used** — 3 full-set passes plus 1 fresh superseding T04-v2 review
 **Final verdict** — **PASS**
 
 ## Reviewed authority
@@ -17,13 +17,13 @@
 
 ## Current contract versions
 
-| Contract | Version | Pass-3 verdict |
+| Contract | Version | Current review verdict |
 |---|---:|---|
 | T00 — QA plan | 1 | PASS |
 | T01 — relay fold/checkpoint/raw | 2 | PASS |
 | T02 — socket path/safety | 1 | PASS |
 | T03 — ingress/wire | 3 | PASS |
-| T04 — lifecycle/tombstones | 1 | PASS |
+| T04 — lifecycle/tombstones | 2 | PASS — superseding narrow review |
 | T04A — atomic shared checkpoint | 2 | PASS |
 | T05 — mapper/adapter | 3 | PASS |
 | T06 — health | 2 | PASS |
@@ -34,7 +34,7 @@
 | T11 — design/protocol prose | 2 | PASS |
 | T12 — final verification | 2 | PASS |
 
-All Review Frame sections remain reserved and empty for the persistent advisor. These contracts are reviewed but not advisor-sealed.
+All non-T04 contracts retain their recorded advisor seals. T04 v2 has passed the fresh independent contract review, but its untouched Review Frame still says version 1 and awaits advisor replacement/explicit v2 sealing.
 
 ## Pass 1 findings and dispositions
 
@@ -108,6 +108,18 @@ After Pass 2, the advisor withheld sealing for three bounded corrections:
 
 The same `Architect.ContractReviewerLunaHigh` instance re-read these four corrected contracts in all-14-contract context. Pass 3 reported no finding, **PASS for every contract and overall PASS**, and confirmed prior boundary/dependency/R18–R24.1/T4A coverage remains valid.
 
+## Superseding T04 v2 disconnect-seam review
+
+**Authority correction** — `decisions.md` records the advisor's DECOMPOSITION FLAW disposition: remove T04's unreachable physical-liveness state/API because T03 emits no connection-close record and T05 has no disconnect consumer. Silent close therefore makes no T04 call or mutation; current-owner bye is determined by ownership plus tombstone state.
+
+**Contract correction** — T04 v2 removes the `live` field, `on_disconnect`, and `is_owner`; preserves hello admission/fence, checkpoint/first-state-changing publication gate, old-owner drops, owner-only exactly-once Gone, fresh re-admission, 1,024-retired-id LRU/no age cap, and capacity separation; forbids a hidden/fifth disconnect ingress seam. The existing version-1 Review Frame text remains untouched pending advisor replacement, as instructed.
+
+**Fresh reviewer** — `Architect.T04V2ContractReviewer`, registered `luna-high`, exact binding `openai-codex/gpt-5.6-luna:xhigh`; static contract/relevant-structure review only.
+
+**Reviewer result** — **PASS**, no findings and no correction pass required. The reviewer confirmed no physical-liveness or duplicate owner-query API remains; silent close has no record/call/mutation/terminal/timer; core alone ages prior publication; bye terminality uses owner+tombstone state; all retained T04 boundaries, dependencies, transitions, capacities, evidence, and one-task commit instruction conform.
+
+**Unresolved contract risk** — none. A future internal disconnect control record would cross T03/T04/T05 and require a coordinated authority/contract revision; current authority explicitly forbids that seam. No execution validation was performed, by scope.
+
 ## Deferred, skipped, residual, and contested findings
 
 - **Deferred** — none.
@@ -117,4 +129,4 @@ The same `Architect.ContractReviewerLunaHigh` instance re-read these four correc
 
 ## Gate decision
 
-**PASS — current contract versions listed above have no unresolved consequential contract-review finding.** Review is limited to document and production-structure inspection. Contracts remain unsealed until the persistent advisor supplies and approves each reserved Review Frame.
+**PASS — current contract versions listed above have no unresolved consequential contract-review finding.** Review is limited to document and production-structure inspection. T04 v2 remains intentionally unsealed only because its version-1 Review Frame awaits advisor replacement and explicit v2 sealing; this is not a contract-review defect.
